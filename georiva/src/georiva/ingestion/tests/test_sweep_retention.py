@@ -16,7 +16,7 @@ from georiva.core import retention
 from georiva.core.models import Catalog, Collection, Item, Unit, Variable
 from georiva.core.storage import BucketType
 from georiva.core.tasks import prune_forecast_items
-from georiva.ingestion.models import FileIngestion
+from georiva.ingestion.models import FileIngestion, RunIngestion
 from georiva.ingestion.unprocessed import find_unprocessed
 from georiva.organisations.testing import make_organisation
 
@@ -77,9 +77,12 @@ class SweepRetentionTests(RetentionFixture, TestCase):
         future = self.now + timedelta(days=2)
         old = self._ingested("old.grib2", future, reference_time=self.now - timedelta(hours=12))
         new = self._ingested("new.grib2", future + timedelta(hours=3), reference_time=self.now)
+        run, _ = RunIngestion.record_file(self.collection, self.now)
+        run.close(RunIngestion.Closer.MANUAL)
 
         prune_forecast_items()
 
+        self.assertEqual(Item.objects.get().reference_time, self.now)
         self.assertEqual(_scan([old, new]), {})
 
     def test_a_file_whose_items_vanished_while_retention_keeps_them_is_reingested(self):

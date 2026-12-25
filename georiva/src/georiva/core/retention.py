@@ -66,8 +66,9 @@ def _latest_run(collection, now: datetime) -> datetime | None:
     with every file its fetches declared, come before the close: a pull feed's run closes
     without the files that failed, and one step of a new run must not replace the whole of the one before.
     Of a forecast a per-run product makes, it is the newest run whose units have ended with every
-    output it was to give. A collection with neither run records nor such a product can only say
-    which run it holds is newest.
+    output it was to give. In a collection with neither run records nor such a product (the outputs
+    kept of a deleted one, files from before runs were recorded) no run is known to be complete.
+    None is arriving there either: every file a run brings records it.
     """
     from georiva.ingestion.models import RunIngestion
     from georiva.ingestion.run_closers import runs_closed_without_declared_files
@@ -76,8 +77,6 @@ def _latest_run(collection, now: datetime) -> datetime | None:
     if _is_made_per_run(collection):
         return max(_whole_runs(collection, held, now), default=None)
     runs = RunIngestion.objects.filter(collection=collection)
-    if not runs.exists():
-        return held.order_by("-reference_time").values_list("reference_time", flat=True).first()
     closings = dict(
         runs.filter(Exists(held.filter(reference_time=OuterRef("reference_time"))), status=RunIngestion.COMPLETE_STATUS)
         .order_by()

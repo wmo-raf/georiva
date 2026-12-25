@@ -341,13 +341,21 @@ step or two until the new run arrived, or for good if it did not. Retention (`co
     keeps failing keeps that run until a later run is whole.
   - A parked unit lacks its output only if its forecast was to give that day. A product may ask for three days of a
     forecast two days long, so a day past the run's last step is not waited for, provided the forecast holds that run
-    whole by the rules above. Nor is a day whose first steps the forecast has let go of for their age, nor any day of
-    a run it holds nothing of any more. A day in the middle of the run that could not be made is.
+    whole by the rules above. The run's last step is that of the Variables the product reads: temperature may go on
+    for days after rain ends. Nor is a day waited for whose first steps the forecast, still holding the run whole, has
+    let go of for their age. A day in the middle of the run that could not be made is.
+  - Once the forecast holds nothing of the run, it excuses no missing day: a partial run does not become whole because
+    its input was dropped. A run that was whole but for days past its forecast's end is then no longer known to be. It
+    stays until the next whole run, one run too many at most times, and what it had replaced stays retired.
   - An output past its time, where past forecasts are not kept, is not asked about.
   - A run that is open again, or is being made anew, deletes nothing. What it had already replaced stays retired, so
     neither catching up nor a reader further down the chain takes those outputs for lost. An output of the older run
     that is still there is not withdrawn on that ground.
-- **A collection with neither run records nor such a product** holds its newest run, as before.
+- **A collection with neither run records nor such a product** drops no run for another: none is known to be complete.
+  Before, it held its newest run. No run arrives there: every forecast file ingested records its run. What is left is
+  the outputs kept of a deleted product, whose newest run may have been half made; a collection last fed before runs
+  were recorded, or before it was made a forecast; and what a deleted harvest feed left. If files come again, their
+  first complete run replaces the older ones.
 - **The two settings are independent.** *Keep past forecasts* says whether a step stays once its valid time has passed;
   *Keep the latest run only* whether an older run does. With both, the latest run is held whole, its past steps
   included, and STAC serves them. Before, the first setting switched the second off.

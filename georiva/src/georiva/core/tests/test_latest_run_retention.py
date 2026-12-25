@@ -130,14 +130,23 @@ class WhichRunIsKeptTests(LatestRunCase):
 
         self.assertEqual(self.held(), {0: 1})
 
-    def test_without_run_records_the_newest_run_held_is_the_latest(self):
+    def test_without_run_records_no_run_is_known_to_be_complete_and_none_is_dropped(self):
         self.hold(0, 24)
         self.hold(1, 24)
 
         prune_forecast_items()
 
-        self.assertEqual(self.held(), {1: 1})
-        self.assertTrue(self.retires(0))
+        self.assertEqual(self.held(), {0: 1, 1: 1})
+        self.assertFalse(self.retires(0))
+
+    def test_runs_from_before_run_records_go_once_a_recorded_one_is_complete(self):
+        self.hold(0, 24)
+        self.hold(1, 24)
+        self.hold(2, 24, closed=True)
+
+        prune_forecast_items()
+
+        self.assertEqual(self.held(), {2: 1})
 
     def test_items_of_no_run_are_not_an_older_run(self):
         self.hold(0, 24, closed=True)
