@@ -9,7 +9,7 @@ STAC hierarchy:
               └── Assets (for that variable only)
 
 Each GeoRiva Variable becomes a STAC Collection.
-STAC Collection ID = {collection.slug}/{variable.slug}
+STAC Collection ID = {catalog.slug}/{collection.slug}/{variable.slug} (ADR 0072)
 STAC Collection URL = /collections/{catalog.slug}/{collection.slug}/{variable.slug}
 
 If a GeoRiva Collection has 4 variables, it appears as 4 STAC Collections.
@@ -33,7 +33,7 @@ from georiva.core.models import Asset, Variable, visible_q
 from georiva.core.utils import get_base_stac_api_url, get_full_url_by_request
 from georiva.downloads.access import is_gated, is_restricted
 from georiva.geoprocessing import slots
-from georiva.stac.ids import stac_item_id
+from georiva.stac.ids import stac_collection_id, stac_item_id
 from georiva.stac.paging import next_link
 
 #: The standard Render extension (ADR 0023): named styles are discovered
@@ -291,8 +291,8 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
     """
     Serializes GeoRiva Item to STAC Item format.
 
-    Expects context to include 'variable' — only assets for that variable
-    are included in the output.
+    Expects context to include 'variable', which the document is served under:
+    only its assets are included in the output.
     """
 
     type = serializers.SerializerMethodField()
@@ -307,7 +307,7 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
     collection = serializers.SerializerMethodField()
 
     def _get_variable(self):
-        return self.context.get("variable")
+        return self.context["variable"]
 
     def get_type(self, obj):
         return "Feature"
@@ -324,29 +324,23 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         ]
         if obj.is_forecast:
             extensions.append("https://stac-extensions.github.io/forecast/v0.1.0/schema.json")
-        variable = self._get_variable()
-        if variable is not None and variable.styles.all():
+        if self._get_variable().styles.all():
             extensions.append(RENDER_EXTENSION_SCHEMA)
         if self._has_restricted_asset(obj):
             extensions.append(AUTHENTICATION_EXTENSION_SCHEMA)
         return extensions
 
     def _served_assets(self, obj):
-        """The Item's assets this document carries: the context Variable's, or those of
-        every active one. A Variable switched off is offered nowhere (#1080).
+        """The Item's assets this document carries: the context Variable's.
 
         Each is handed the context Variable itself, which arrived with its
         collection and catalog, so asking an asset's Download access reads no row.
         """
         variable = self._get_variable()
         for asset in obj.assets.all():
-            if variable is not None:
-                if asset.variable_id != variable.id:
-                    continue
+            if asset.variable_id == variable.id:
                 asset.variable = variable
-            elif not asset.variable.is_active:
-                continue
-            yield asset
+                yield asset
 
     def _has_restricted_asset(self, obj) -> bool:
         return any(is_restricted(asset) for asset in self._served_assets(obj))
@@ -396,18 +390,15 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
 
     def get_properties(self, obj):
         variable = self._get_variable()
-        variable_name = variable.name if variable else obj.collection.name
         time_resolution = obj.collection.time_resolution or ""
         slot = obj.calendar_slot
         time_label = obj.display_time(time_resolution)
         if obj.is_forecast:
             ref_label = obj.reference_time.strftime("%d %b %Y %H:%M")
-            title = f"{variable_name} (Ref {ref_label}) (Valid {time_label})"
+            title = f"{variable.name} (Ref {ref_label}) (Valid {time_label})"
         else:
-            title = f"{variable_name} ({time_label})"
-        description = (variable.description if variable and variable.description else None) or (
-            obj.collection.description or None
-        )
+            title = f"{variable.name} ({time_label})"
+        description = variable.description or obj.collection.description or None
         if slot:
             # A normal over a baseline is of no one date: its Item's time is a storage key only (ADR 0066 §17).
             start_dt, end_dt = (moment.isoformat() for moment in slots.baseline_span(slot[1]))
@@ -442,10 +433,9 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
 
         # Render extension — the same names the parent collection's
         # `renders` enumerates, without repeating its colormaps.
-        if variable is not None:
-            renders = build_style_renders(variable, with_colormap=False, asset_key=self._data_asset_key(obj, variable))
-            if renders:
-                props["renders"] = renders
+        renders = build_style_renders(variable, with_colormap=False, asset_key=self._data_asset_key(obj, variable))
+        if renders:
+            props["renders"] = renders
 
         # Authentication extension: what opens a restricted asset's href (ADR 0057 §5).
         if self._has_restricted_asset(obj):
@@ -528,14 +518,8 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
 
     def get_links(self, obj):
         base_url = self._get_base_url()
-        variable = self._get_variable()
-        catalog_slug = obj.collection.catalog.slug
-        collection_slug = obj.collection.slug
-        variable_slug = variable.slug if variable else collection_slug
-        item_id = self.get_id(obj)
-
-        collection_url = f"{base_url}collections/{catalog_slug}/{collection_slug}/{variable_slug}/"
-        item_url = f"{collection_url}items/{item_id}/"
+        collection_url = f"{base_url}collections/{self.get_collection(obj)}/"
+        item_url = f"{collection_url}items/{self.get_id(obj)}/"
 
         return [
             {"rel": "self", "href": item_url, "type": "application/geo+json"},
@@ -558,7 +542,7 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         # (ADR 0021): the colorized thumbnail and the value-encoded texture
         # WeatherLayers unscales client-side. Drawn from a data asset, so an
         # Item holding none (a product's GeoJSON areas) offers neither.
-        if variable and self._data_asset_key(obj, variable):
+        if self._data_asset_key(obj, variable):
             request = self.context.get("request")
             thumb_href = self._build_thumbnail_href(obj, variable, request)
             if thumb_href:
@@ -600,10 +584,7 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         return path
 
     def get_collection(self, obj):
-        variable = self._get_variable()
-        collection_slug = obj.collection.slug
-        variable_slug = variable.slug if variable else collection_slug
-        return f"{collection_slug}/{variable_slug}"
+        return stac_collection_id(self._get_variable())
 
 
 # =============================================================================
@@ -619,7 +600,8 @@ class STACVariableCollectionSerializer(serializers.Serializer, STACBaseURLMixin)
     each Variable becomes its own STAC Collection.
 
     Expects the object to be a Variable instance with its collection
-    and catalog accessible via variable.collection.catalog.
+    and catalog accessible via variable.collection.catalog, and
+    ``first_time`` and ``last_time``, the valid times its Items run between.
     """
 
     type = serializers.SerializerMethodField()
@@ -679,7 +661,7 @@ class STACVariableCollectionSerializer(serializers.Serializer, STACBaseURLMixin)
         return cache[obj.pk]
 
     def get_id(self, obj):
-        return f"{obj.collection.slug}/{obj.slug}"
+        return stac_collection_id(obj)
 
     def get_title(self, obj):
         collection = obj.collection
@@ -701,11 +683,8 @@ class STACVariableCollectionSerializer(serializers.Serializer, STACBaseURLMixin)
         collection = obj.collection
         spatial_bbox = collection.spatial_extent or [-180, -90, 180, 90]
 
-        temporal_interval = [None, None]
-        if collection.time_start:
-            temporal_interval[0] = collection.time_start.isoformat()
-        if collection.time_end:
-            temporal_interval[1] = collection.time_end.isoformat()
+        # Of the Items this Variable is in: the collection's own is that of all its Variables.
+        temporal_interval = [time and time.isoformat() for time in (obj.first_time, obj.last_time)]
 
         return {
             "spatial": {"bbox": [spatial_bbox]},
@@ -787,11 +766,8 @@ class STACVariableCollectionSerializer(serializers.Serializer, STACBaseURLMixin)
 
     def get_links(self, obj):
         base_url = self._get_base_url()
-        catalog_slug = obj.collection.catalog.slug
-        collection_slug = obj.collection.slug
-
-        catalog_url = f"{base_url}collections/{catalog_slug}/"
-        collection_url = f"{base_url}collections/{catalog_slug}/{collection_slug}/{obj.slug}/"
+        catalog_url = f"{base_url}collections/{obj.collection.catalog.slug}/"
+        collection_url = f"{base_url}collections/{stac_collection_id(obj)}/"
 
         links = [
             {"rel": "self", "href": collection_url, "type": "application/json"},
@@ -1119,9 +1095,10 @@ class STACVariableCollectionListSerializer(serializers.Serializer, STACBaseURLMi
 
 class STACItemCollectionSerializer(serializers.Serializer):
     """
-    Serializes a list of Items to STAC ItemCollection (FeatureCollection).
+    Serializes ``features``, pairs of an Item and the Variable it is served under,
+    to STAC ItemCollection (FeatureCollection).
 
-    Expects context to include 'variable' for asset filtering.
+    ``variable`` is the one whose Items are listed; a search has none.
     """
 
     type = serializers.SerializerMethodField()
@@ -1135,8 +1112,12 @@ class STACItemCollectionSerializer(serializers.Serializer):
         return "FeatureCollection"
 
     def get_features(self, obj):
-        items = obj.get("items", [])
-        return [STACItemSerializer(item, context=self.context).data for item in items]
+        # Whether an Item's assets are on several grids is asked once, however many of its Variables are here.
+        context = {**self.context, "_several_grids": {}}
+        return [
+            STACItemSerializer(item, context={**context, "variable": variable}).data
+            for item, variable in obj["features"]
+        ]
 
     def get_links(self, obj):
         request = self.context.get("request")
@@ -1153,11 +1134,9 @@ class STACItemCollectionSerializer(serializers.Serializer):
             )
 
             # Collection link
-            variable = self.context.get("variable")
-            collection = obj.get("collection")
-            if collection and variable:
-                base_url = get_base_stac_api_url(request)
-                collection_url = f"{base_url}collections/{collection.catalog.slug}/{collection.slug}/{variable.slug}/"
+            variable = obj.get("variable")
+            if variable:
+                collection_url = f"{get_base_stac_api_url(request)}collections/{stac_collection_id(variable)}/"
                 links.append(
                     {
                         "rel": "collection",
@@ -1174,10 +1153,10 @@ class STACItemCollectionSerializer(serializers.Serializer):
 
     def get_context(self, obj):
         return {
-            "returned": len(obj.get("items", [])),
+            "returned": len(obj["features"]),
             "matched": obj.get("total_count"),
             "limit": obj.get("limit", 100),
         }
 
     def get_numberReturned(self, obj):
-        return len(obj.get("items", []))
+        return len(obj["features"])

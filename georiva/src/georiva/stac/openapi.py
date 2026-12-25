@@ -2,7 +2,7 @@
 GeoRiva STAC API OpenAPI Schema
 
 Generates OpenAPI 3.0 specification for the STAC API.
-Access via: GET /stac/api
+Access via: GET /stac/openapi/, the landing page's `service-desc` link
 """
 
 from rest_framework.decorators import api_view
@@ -54,7 +54,7 @@ def get_openapi_schema(request: Request) -> dict:
                     },
                 }
             },
-            "/conformance": {
+            "/conformance/": {
                 "get": {
                     "tags": ["Core"],
                     "summary": "Conformance Classes",
@@ -67,7 +67,7 @@ def get_openapi_schema(request: Request) -> dict:
                     },
                 }
             },
-            "/collections": {
+            "/collections/": {
                 "get": {
                     "tags": ["Collections"],
                     "summary": "List Collections",
@@ -80,7 +80,7 @@ def get_openapi_schema(request: Request) -> dict:
                     },
                 }
             },
-            "/collections/{catalogId}/{collectionId}/{variableId}": {
+            "/collections/{catalogId}/{collectionId}/{variableId}/": {
                 "get": {
                     "tags": ["Collections"],
                     "summary": "Get Collection",
@@ -99,7 +99,7 @@ def get_openapi_schema(request: Request) -> dict:
                     },
                 }
             },
-            "/collections/{catalogId}/{collectionId}/{variableId}/items": {
+            "/collections/{catalogId}/{collectionId}/{variableId}/items/": {
                 "get": {
                     "tags": ["Items"],
                     "summary": "List Items",
@@ -124,7 +124,7 @@ def get_openapi_schema(request: Request) -> dict:
                     },
                 }
             },
-            "/collections/{catalogId}/{collectionId}/{variableId}/items/{itemId}": {
+            "/collections/{catalogId}/{collectionId}/{variableId}/items/{itemId}/": {
                 "get": {
                     "tags": ["Items"],
                     "summary": "Get Item",
@@ -144,7 +144,7 @@ def get_openapi_schema(request: Request) -> dict:
                     },
                 }
             },
-            "/search": {
+            "/search/": {
                 "get": {
                     "tags": ["Search"],
                     "summary": "Search Items (GET)",
@@ -256,7 +256,10 @@ def get_openapi_schema(request: Request) -> dict:
                     "in": "query",
                     "required": False,
                     "schema": {"type": "array", "items": {"type": "string"}},
-                    "description": "Collection IDs to search",
+                    "description": (
+                        "Collection IDs to search: `{catalog}/{collection}/{variable}`, or a catalog's own id for all "
+                        "of its variables"
+                    ),
                     "style": "form",
                     "explode": False,
                 },
@@ -347,7 +350,7 @@ def get_openapi_schema(request: Request) -> dict:
                         "type": {"type": "string", "enum": ["FeatureCollection"]},
                         "features": {"type": "array", "items": {"$ref": "#/components/schemas/Item"}},
                         "links": {"type": "array", "items": {"$ref": "#/components/schemas/Link"}},
-                        "numberMatched": {"type": "integer", "description": "Items matching over all pages"},
+                        "numberMatched": {"type": "integer", "description": "Features matching over all pages"},
                         "numberReturned": {"type": "integer"},
                         "context": {
                             "type": "object",

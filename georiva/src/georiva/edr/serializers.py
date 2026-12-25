@@ -31,6 +31,7 @@ from rest_framework import serializers
 from georiva.core.machine_plane.render_contract import render_contract
 from georiva.core.models import Collection, Item, Variable
 from georiva.core.utils import get_base_stac_api_url, get_full_url_by_request
+from georiva.stac.ids import stac_collection_id
 
 from .ids import edr_collection_href, edr_collection_id
 
@@ -381,12 +382,6 @@ class EDRCollectionSerializer(serializers.Serializer, EDRBaseURLMixin):
                 "type": "application/json",
                 "title": "All EDR collections",
             },
-            {
-                "rel": "canonical",
-                "href": f"{stac_base_url}collections/{catalog.slug}/{collection.slug}/",
-                "type": "application/json",
-                "title": "STAC Collection",
-            },
         ]
 
         if has_reference_time:
@@ -403,6 +398,19 @@ class EDRCollectionSerializer(serializers.Serializer, EDRBaseURLMixin):
                     "title": f"{collection.name} model runs",
                 }
             )
+
+        # STAC has a Collection for each Variable, so none is this one's `canonical`, which holds all it does.
+        links += [
+            {
+                "rel": "related",
+                "href": f"{stac_base_url}collections/{stac_collection_id(variable)}/",
+                "type": "application/json",
+                "title": f"{variable.name} as a STAC Collection",
+            }
+            for variable in collection.variables.filter(is_active=True)
+            .select_related("collection__catalog")
+            .order_by(*Variable.display_order())
+        ]
 
         if catalog.license and catalog.provider_url:
             links.append(

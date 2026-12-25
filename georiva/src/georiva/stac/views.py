@@ -11,7 +11,7 @@ Hierarchical structure:
 - GET/POST /stac/search                                                   → Cross-collection search
 
 STAC Collection = (Catalog, Collection, Variable)
-STAC Collection ID = {collection.slug}/{variable.slug}
+STAC Collection ID = {catalog.slug}/{collection.slug}/{variable.slug} (ADR 0072)
 URL pattern: /collections/{catalog.slug}/{collection.slug}/{variable.slug}
 
 The collection slug is required in the URL because multiple GeoRiva collections within
@@ -20,7 +20,7 @@ chirps-monthly and chirps-dekadal).
 
 Every root here is one organisation's whole STAC service, and which organisation
 is decided by the hostname the request arrived on — never by a path segment and
-never by a query parameter. That is why the ids stay bare (#271): `forecast` means
+never by a query parameter. That is why no id names it (#271): `forecast` means
 Kenya's forecast catalog on Kenya's host and Uganda's on Uganda's, the two roots
 never meet, and a client that only ever talks to one host cannot tell this
 instance from a single-tenant one.
@@ -32,7 +32,9 @@ that exists in two organisations starts answering with the wrong one's data.
 Implements STAC API v1.0.0
 """
 
-from django.db.models import Q
+from collections import defaultdict
+
+from django.db.models import Exists, F, OuterRef, Subquery
 from rest_framework import status
 from rest_framework.parsers import JSONParser
 from rest_framework.renderers import JSONRenderer
@@ -42,17 +44,17 @@ from rest_framework.views import APIView
 
 from georiva.accounts.authentication import ApiKeyAuthentication, ReadOnlySessionAuthentication
 from georiva.core import retention
-from georiva.core.models import Catalog, Collection, Item, Variable
+from georiva.core.models import Asset, Catalog, Collection, Item, Variable
 from georiva.core.utils import get_full_url_by_request
 from georiva.organisations.access import (
     get_org_object_or_404,
     require_active_org,
     scoped_queryset,
 )
-from georiva.stac.ids import parse_stac_item_id
+from georiva.stac.ids import parse_stac_item_id, stac_collection_id
 
 from .filters import items_asked_for, items_searched_for, read_ids, read_parameters
-from .paging import paginate, read_limit
+from .paging import ITEM_KEY, PageKey, paginate, read_limit
 from .renderers import GeoJSONRenderer, STACJSONRenderer
 from .serializers import (
     STACCatalogAsCollectionSerializer,
@@ -93,19 +95,40 @@ def _org_items(request: Request):
     )
 
 
-def _resolve_variable(request: Request, catalog_slug: str, collection_slug: str, variable_slug: str) -> Variable:
+def _holds(variable) -> Exists:
+    """Whether an Item holds ``variable``, in any format. Another of its collection may lack it: a run's total has no
+    step 0 (#896)."""
+    return Exists(Asset.objects.filter(item=OuterRef("pk"), variable=variable))
+
+
+def _with_all_served(variables):
+    """``variables`` with all that their Items' documents say of them, read in the same few queries for any number."""
+    return variables.select_related("collection__catalog__organisation", "unit", "source_unit").prefetch_related(
+        # The Render extension enumerates the styles; a vector's Download access asks its siblings.
+        "styles",
+        "collection__variables",
+    )
+
+
+def _with_times(variables):
+    """``variables``, each with the ``first_time`` and ``last_time`` of the Items that hold it."""
+    held = Item.objects.filter(_holds(OuterRef(OuterRef("pk"))), collection=OuterRef("collection")).values("time")
+    return variables.annotate(
+        first_time=Subquery(held.order_by("time")[:1]), last_time=Subquery(held.order_by("-time")[:1])
+    )
+
+
+def _resolve_variable(
+    request: Request, catalog_slug: str, collection_slug: str, variable_slug: str, *, with_times: bool = False
+) -> Variable:
     """Resolve a Variable from its full three-part address, within this org."""
+    variables = _with_all_served(_org_variables(request))
     return get_org_object_or_404(
         request,
-        _org_variables(request)
-        .filter(
+        (_with_times(variables) if with_times else variables).filter(
             collection__slug=collection_slug,
             collection__catalog__slug=catalog_slug,
-        )
-        .select_related("collection", "collection__catalog")
-        # The Render extension enumerates the variable's styles, once per
-        # response however many items ride along.
-        .prefetch_related("styles"),
+        ),
         slug=variable_slug,
     )
 
@@ -254,12 +277,10 @@ class STACCollectionListView(STACAPIView):
         )
 
         variables = (
-            _org_variables(request)
+            _with_times(_with_all_served(_org_variables(request)))
             .filter(
                 collection__catalog=catalog,
             )
-            .select_related("collection", "collection__catalog")
-            .prefetch_related("styles")
             .order_by("collection__sort_order", "collection__slug", *Variable.display_order())
         )
 
@@ -288,7 +309,7 @@ class STACCollectionDetailView(STACAPIView):
         collection_slug: str,
         variable_slug: str,
     ) -> Response:
-        variable = _resolve_variable(request, catalog_slug, collection_slug, variable_slug)
+        variable = _resolve_variable(request, catalog_slug, collection_slug, variable_slug, with_times=True)
 
         data = STACVariableCollectionSerializer(variable, context={"request": request}).data
 
@@ -331,10 +352,8 @@ class STACItemsView(STACGeoAPIView):
         parameters = read_parameters(request)
         limit = read_limit(parameters.get("limit"))
 
-        # Build query — items that have assets for this variable
-
         queryset = (
-            Item.objects.filter(items_asked_for(parameters), collection=collection)
+            Item.objects.filter(items_asked_for(parameters), _holds(variable), collection=collection)
             .select_related(
                 # Thumbnail hrefs are Titiler URLs, which open with the owning
                 # organisation — read off each item rather than the request.
@@ -353,19 +372,15 @@ class STACItemsView(STACGeoAPIView):
 
         page = paginate(queryset, limit=limit, token=parameters.get("token"))
 
-        # Serialize — pass variable in context for asset filtering
         data = STACItemCollectionSerializer(
             {
-                "items": page.rows,
-                "collection": collection,
+                "features": [(item, variable) for item in page.rows],
+                "variable": variable,
                 "total_count": page.matched,
                 "limit": limit,
                 "next_token": page.next_token,
             },
-            context={
-                "request": request,
-                "variable": variable,
-            },
+            context={"request": request},
         ).data
 
         return Response(data)
@@ -377,7 +392,8 @@ class STACItemDetailView(STACGeoAPIView):
 
     GET /stac/collections/{catalog_slug}/{collection_slug}/{variable_slug}/items/{item_id}
 
-    Assets are filtered to the specified variable only.
+    Assets are filtered to the specified variable only. An item is served for as
+    long as it exists: one the listing hides for its age too (#1082).
 
     Item ID format:
         - Non-forecast: {YYYYMMDDTHHMMSSz}
@@ -419,20 +435,18 @@ class STACItemDetailView(STACGeoAPIView):
         except ValueError:
             return None
 
-        # Base queryset — respect retention's past-item policy
-        base_qs = Item.objects.filter(collection=collection)
-        if retention.prunes_past(collection):
-            from django.utils import timezone
-
-            base_qs = base_qs.filter(time__gte=timezone.now())
-
         run = {"reference_time__isnull": True} if ref_time is None else {"reference_time": ref_time}
-        return base_qs.filter(time=valid_time, **run).prefetch_related("assets", "assets__variable").first()
+        items = Item.objects.filter(collection=collection, time=valid_time, **run)
+        return items.prefetch_related("assets", "assets__variable").first()
 
 
 # =============================================================================
 # Search
 # =============================================================================
+
+
+#: A search has a row for each Variable of an Item.
+FEATURE_KEY: PageKey = (*ITEM_KEY, ("variable_pk", int))
 
 
 class STACSearchView(STACGeoAPIView):
@@ -441,8 +455,11 @@ class STACSearchView(STACGeoAPIView):
 
     GET/POST /stac/search
 
-    Cross-collection search with filters:
-        - collections: List of collection IDs ({catalog}/{variable} or {variable})
+    Cross-collection search. An Item is a Feature of each STAC Collection it is in: one for every variable searched
+    that it holds, each with that variable's assets and links, and each counted (#1082).
+
+    Filters:
+        - collections: List of collection IDs ({catalog}/{collection}/{variable}, or a catalog's: all its variables)
         - ids: List of item IDs
         - bbox: Bounding box [west, south, east, north]; west past east crosses 180 degrees
         - datetime: Temporal filter
@@ -470,6 +487,11 @@ class STACSearchView(STACGeoAPIView):
         queryset = (
             _org_items(request)
             .filter(items_searched_for(parameters))
+            .annotate(variable_pk=F("collection__variables__pk"))
+            .filter(
+                _holds(OuterRef("variable_pk")),
+                variable_pk__in=self._variables_searched(request, read_ids(parameters, "collections")),
+            )
             .select_related(
                 # ``organisation`` for the thumbnail hrefs: every Titiler URL opens
                 # with the owning org, read off the item itself.
@@ -479,88 +501,55 @@ class STACSearchView(STACGeoAPIView):
             .prefetch_related("assets", "assets__variable")
         )
 
-        queryset, variable = self._apply_collections_filter(request, queryset, read_ids(parameters, "collections"))
+        page = paginate(queryset, limit=limit, token=parameters.get("token"), key=FEATURE_KEY)
+        variables = _with_all_served(_org_variables(request)).in_bulk({row.variable_pk for row in page.rows})
 
-        page = paginate(queryset, limit=limit, token=parameters.get("token"))
-
-        # Serialize
         data = STACItemCollectionSerializer(
             {
-                "items": page.rows,
+                # One switched off since the page was read is left out.
+                "features": [(row, variables[row.variable_pk]) for row in page.rows if row.variable_pk in variables],
                 "total_count": page.matched,
                 "limit": limit,
                 "next_token": page.next_token,
             },
-            context={
-                "request": request,
-                "variable": variable,
-            },
+            context={"request": request},
         ).data
 
         return Response(data)
 
-    def _apply_collections_filter(self, request: Request, queryset, collections: list):
+    def _variables_searched(self, request: Request, collection_ids: list[str]) -> list[int]:
+        """The variables the ids of a search's `collections` name, all this caller may see when there are none.
+
+        An id is read as the first of these that names something:
+
+        - {catalog}/{collection}/{variable}: what the API gives a variable
+        - {collection}/{variable}: what it gave one before, naming one in each catalog that has it (ADR 0072)
+        - {catalog}/{variable}: older still
+        - {catalog}: what `/collections/` gives a catalog, naming all its variables
+        - {variable}: every variable with that slug
+
+        All are looked up among ``_org_variables``, so an id naming another
+        organisation's collection, or one this caller may not see, finds
+        nothing rather than widening the search.
         """
-        Filter by collection IDs.
-
-        Collection IDs are in the format {catalog}/{collection}/{variable}, or the
-        two-part {collection}/{variable} the API reports as a collection's ``id``
-        (falling back to the legacy {catalog}/{variable}).
-        Resolves to the GeoRiva Variable and filters items to its parent Collection.
-
-        Every branch resolves through ``_org_variables``, so a collection id
-        naming another organisation's catalog matches nothing rather than
-        widening the search past this host's root.
-
-        Returns (queryset, variable) — variable is set when filtering
-        by a single collection (for asset filtering in serializer).
-        """
-        if not collections:
-            return queryset, None
-
-        org_variables = _org_variables(request).select_related("collection", "collection__catalog")
-        q_filter = Q()
-        resolved_variable = None
-
-        for coll_id in collections:
-            parts = coll_id.split("/")
-            if len(parts) == 3:
-                catalog_slug, collection_slug, variable_slug = parts
-                variables = org_variables.filter(
-                    collection__catalog__slug=catalog_slug,
-                    collection__slug=collection_slug,
-                    slug=variable_slug,
-                )
-            elif len(parts) == 2:
-                # The id the API emits: {collection}/{variable}
-                first_slug, variable_slug = parts
-                variables = org_variables.filter(
-                    collection__slug=first_slug,
-                    slug=variable_slug,
-                )
-                if not variables.exists():
-                    # Legacy format {catalog}/{variable} — kept for backward
-                    # compatibility; a collection slug that equals a catalog slug
-                    # shadows it.
-                    variables = org_variables.filter(
-                        collection__catalog__slug=first_slug,
-                        slug=variable_slug,
-                    )
-            else:
-                # Bare variable slug — match across this organisation's catalogs
-                variables = org_variables.filter(slug=coll_id)
-
-            matched = list(variables)
-            for var in matched:
-                q_filter |= Q(collection=var.collection)
-            if len(collections) == 1 and len(matched) == 1:
-                resolved_variable = matched[0]
-
-        # An empty filter here means every id the caller named resolved to
-        # nothing — most likely another organisation's. Falling through
-        # unfiltered would answer a request for somebody else's collection with
-        # the whole of this one's, which reads as a successful search.
-        return queryset.filter(q_filter) if q_filter else queryset.none(), resolved_variable
+        full, two_part, legacy, by_slug = (defaultdict(set) for _ in range(4))
+        # Every catalog `/collections/` lists, those with nothing to show this caller among them.
+        listed = _org_catalogs(request).values_list("slug", flat=True)
+        catalogs = defaultdict(set, {slug: set() for slug in listed})
+        named = set()
+        rows = _org_variables(request).values_list("pk", "collection__catalog__slug", "collection__slug", "slug")
+        for pk, catalog, collection, variable in rows:
+            named.add(pk)
+            full[f"{catalog}/{collection}/{variable}"].add(pk)
+            two_part[f"{collection}/{variable}"].add(pk)
+            legacy[f"{catalog}/{variable}"].add(pk)
+            catalogs[catalog].add(pk)
+            by_slug[variable].add(pk)
+        if collection_ids:
+            readings = (full, two_part, legacy, catalogs, by_slug)
+            found = (next((reading[one] for reading in readings if one in reading), ()) for one in collection_ids)
+            named = set().union(*found)
+        return sorted(named)
 
 
 # =============================================================================
@@ -630,7 +619,8 @@ class STACQueryablesView(STACAPIView):
                 slug=catalog_slug,
             )
             variables = _org_variables(request).filter(collection__catalog=catalog)
-            queryables["properties"]["collection"]["enum"] = [v.slug for v in variables]
+            variables = variables.select_related("collection__catalog")
+            queryables["properties"]["collection"]["enum"] = [stac_collection_id(variable) for variable in variables]
 
         # Variable-level: add forecast queryables if applicable
         if catalog_slug and collection_slug and variable_slug:

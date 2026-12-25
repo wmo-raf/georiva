@@ -5,7 +5,6 @@ from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import Exists, OuterRef
 from django.shortcuts import render
-from django.utils import timezone
 from django.utils.dateparse import parse_date
 from wagtail.admin.paginator import WagtailPaginator
 from wagtail.admin.panels import FieldPanel, MultiFieldPanel
@@ -13,7 +12,7 @@ from wagtail.contrib.routable_page.models import RoutablePageMixin, path
 from wagtail.models import Page
 
 from georiva.analysis.zonal_stats.service import offered_levels
-from georiva.core import raster_crs, retention
+from georiva.core import raster_crs
 from georiva.core.grids import grid_labels
 from georiva.core.machine_plane import (
     MARTIN_PREFIX,
@@ -495,12 +494,9 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
 
         # The item's STAC document, for each variable on the map so the link can
         # follow it; with nothing on the map, for the first variable it holds (#855).
-        # No link while STAC hides it: a past item that retention has yet to delete.
-        stac_hides_item = item.time < timezone.now() and retention.prunes_past(collection)
-        stac_variables = [] if stac_hides_item else [a.variable for a in map_assets]
-        stac_item_paths = {variable.slug: stac_item_path(item, variable) for variable in stac_variables}
+        stac_item_paths = {a.variable.slug: stac_item_path(item, a.variable) for a in map_assets}
         stac_item_href = stac_item_paths.get(active_var_slug)
-        if stac_item_href is None and not stac_hides_item:
+        if stac_item_href is None:
             held = (
                 item.assets.filter(variable__is_active=True)
                 .select_related("variable__collection__catalog")

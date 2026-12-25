@@ -111,6 +111,7 @@ number order within each:
 | [0018](adr/0018-aggregates-are-scoped-like-rows.md) | Aggregates are scoped like rows |
 | [0045](adr/0045-an-edr-collection-id-is-catalog-dot-collection.md) | An EDR collection id is `{catalog}.{collection}` |
 | [0057](adr/0057-downloads-can-be-restricted-to-grantees-without-hiding-the-data.md) | Downloads can be restricted to grantees without hiding the data |
+| [0072](adr/0072-a-stac-collection-id-names-its-catalog.md) | A STAC Collection id is `{catalog}/{collection}/{variable}` |
 
 **Serving, styling & values**
 
