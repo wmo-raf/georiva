@@ -53,6 +53,7 @@ from georiva.organisations.access import (
 )
 from georiva.stac.ids import parse_stac_item_id
 
+from .paging import paginate, read_limit
 from .renderers import GeoJSONRenderer, STACJSONRenderer
 from .serializers import (
     STACCatalogAsCollectionSerializer,
@@ -314,11 +315,8 @@ class STACItemsView(STACGeoAPIView):
         - limit: Max items to return (default 100, max 1000)
         - datetime: Temporal filter (single datetime or range)
         - bbox: Bounding box filter [west,south,east,north]
-        - token: Pagination token (datetime of last item)
+        - token: Which page, as the `next` link gives it; unreadable is a 400
     """
-
-    DEFAULT_LIMIT = 100
-    MAX_LIMIT = 1000
 
     def get(
         self,
@@ -331,7 +329,7 @@ class STACItemsView(STACGeoAPIView):
         collection = variable.collection
 
         # Parse query parameters
-        limit = self._parse_limit(request)
+        limit = read_limit(request.query_params.get("limit"))
         datetime_param = request.query_params.get("datetime")
         bbox_param = request.query_params.get("bbox")
         token = request.query_params.get("token")
@@ -363,30 +361,16 @@ class STACItemsView(STACGeoAPIView):
         if bbox_param:
             queryset = self._apply_bbox_filter(queryset, bbox_param)
 
-        if token:
-            queryset = self._apply_pagination_token(queryset, token)
-
-        # Order and execute
-        queryset = queryset.order_by("-time")
-        total_count = queryset.count()
-        items = list(queryset[: limit + 1])
-
-        # Determine pagination
-        has_next = len(items) > limit
-        if has_next:
-            items = items[:limit]
-            next_token = items[-1].time.isoformat()
-        else:
-            next_token = None
+        page = paginate(queryset, limit=limit, token=token)
 
         # Serialize — pass variable in context for asset filtering
         data = STACItemCollectionSerializer(
             {
-                "items": items,
+                "items": page.rows,
                 "collection": collection,
-                "total_count": total_count,
+                "total_count": page.matched,
                 "limit": limit,
-                "next_token": next_token,
+                "next_token": page.next_token,
             },
             context={
                 "request": request,
@@ -395,13 +379,6 @@ class STACItemsView(STACGeoAPIView):
         ).data
 
         return Response(data)
-
-    def _parse_limit(self, request: Request) -> int:
-        try:
-            limit = int(request.query_params.get("limit", self.DEFAULT_LIMIT))
-            return min(max(1, limit), self.MAX_LIMIT)
-        except (ValueError, TypeError):
-            return self.DEFAULT_LIMIT
 
     def _apply_datetime_filter(self, queryset, datetime_param: str):
         if "/" in datetime_param:
@@ -436,15 +413,6 @@ class STACItemsView(STACGeoAPIView):
                     bounds__3__gte=south,
                 )
         except (ValueError, TypeError):
-            pass
-        return queryset
-
-    def _apply_pagination_token(self, queryset, token: str):
-        try:
-            token_dt = self._parse_datetime(token)
-            if token_dt:
-                queryset = queryset.filter(time__lt=token_dt)
-        except ValueError:
             pass
         return queryset
 
@@ -532,13 +500,11 @@ class STACSearchView(STACGeoAPIView):
         - datetime: Temporal filter
         - limit: Max results (default 100)
         - intersects: GeoJSON geometry
+        - token: Which page, as the `next` link gives it; unreadable is a 400
     """
 
     # The POST only reads, and a signed-in STAC Browser sends it without a CSRF token (#998).
     authentication_classes = [ApiKeyAuthentication, ReadOnlySessionAuthentication]
-
-    DEFAULT_LIMIT = 100
-    MAX_LIMIT = 1000
 
     def get(self, request: Request) -> Response:
         params = {
@@ -546,7 +512,7 @@ class STACSearchView(STACGeoAPIView):
             "ids": request.query_params.getlist("ids"),
             "bbox": request.query_params.get("bbox"),
             "datetime": request.query_params.get("datetime"),
-            "limit": request.query_params.get("limit", self.DEFAULT_LIMIT),
+            "limit": request.query_params.get("limit"),
             "token": request.query_params.get("token"),
         }
         return self._search(request, params)
@@ -586,31 +552,17 @@ class STACSearchView(STACGeoAPIView):
         queryset = self._apply_intersects_filter(queryset, params.get("intersects"))
 
         # Pagination
-        limit = self._parse_limit(params.get("limit", self.DEFAULT_LIMIT))
+        limit = read_limit(params.get("limit"))
         token = params.get("token")
-        if token:
-            queryset = self._apply_pagination_token(queryset, token)
-
-        # Order and execute
-        queryset = queryset.order_by("-time")
-        total_count = queryset.count()
-        items = list(queryset[: limit + 1])
-
-        # Determine pagination
-        has_next = len(items) > limit
-        if has_next:
-            items = items[:limit]
-            next_token = items[-1].time.isoformat()
-        else:
-            next_token = None
+        page = paginate(queryset, limit=limit, token=token)
 
         # Serialize
         data = STACItemCollectionSerializer(
             {
-                "items": items,
-                "total_count": total_count,
+                "items": page.rows,
+                "total_count": page.matched,
                 "limit": limit,
-                "next_token": next_token,
+                "next_token": page.next_token,
             },
             context={
                 "request": request,
@@ -778,21 +730,6 @@ class STACSearchView(STACGeoAPIView):
                 )
 
         return queryset
-
-    def _apply_pagination_token(self, queryset, token: str):
-        try:
-            token_dt = self._parse_datetime(token)
-            if token_dt:
-                queryset = queryset.filter(time__lt=token_dt)
-        except ValueError:
-            pass
-        return queryset
-
-    def _parse_limit(self, limit) -> int:
-        try:
-            return min(max(1, int(limit)), self.MAX_LIMIT)
-        except (ValueError, TypeError):
-            return self.DEFAULT_LIMIT
 
     def _parse_datetime(self, dt_string: str) -> datetime | None:
         try:

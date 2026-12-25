@@ -260,6 +260,34 @@ class AreaTimeseriesOverLocalCogsTests(LocalCollectionMixin, TestCase):
     def test_an_empty_window_answers_empty(self):
         self.assertEqual(self.values(self.area(time_start="2027-01-01T00:00:00Z")), [])
 
+    def test_a_geometry_that_is_no_area_is_refused(self):
+        self.add_step(at(1), 10.0)
+        ring = AREA["coordinates"][0]
+        for kind, coordinates in (
+            ("Polygon", [ring[:2]]),
+            ("Polygon", [[1, 2], [3, 4]]),
+            ("Polygon", [1, 2]),
+            ("Polygon", "everywhere"),
+            ("Polygon", {"ring": ring}),
+            ("Polygon", 5),
+            ("Polygon", [[["a", "b"], ["c", "d"], ["e", "f"], ["a", "b"]]]),
+            ("Polygon", [[[None, None]] * 4]),
+            ("Polygon", [[[34.0]] * 4]),
+            ("Polygon", None),
+            ("Polygon", []),
+            ("Polygon", [[]]),
+            ("MultiPolygon", []),
+            ("MultiPolygon", [[]]),
+            ("MultiPolygon", [[[]]]),
+            ("MultiPolygon", [ring]),
+            ("MultiPolygon", [[ring], []]),
+        ):
+            with self.subTest(kind=kind, coordinates=coordinates):
+                response = self.area(geometry={"type": kind, "coordinates": coordinates})
+                self.assertEqual(response.status_code, 400, response.content)
+                self.assertIn("geometry", response.json())
+        self.assertEqual(self.opened, [])
+
 
 class RunSelectionTests(LocalCollectionMixin, TestCase):
     """``reference_time`` picks the forecast run a series is read from (#903).
@@ -353,6 +381,14 @@ class RunSelectionTests(LocalCollectionMixin, TestCase):
 
         self.assertEqual(response.status_code, 400)
         self.assertIn("ISO 8601", response.json()["reference_time"][0])
+
+    def test_a_reference_time_that_is_no_date_is_refused(self):
+        asked = "2026-02-30T00:00:00Z"
+        for response in (self.point(reference_time=asked), self.area(reference_time=asked)):
+            with self.subTest(response.request["PATH_INFO"]):
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("Unparseable reference_time", response.json()["reference_time"][0])
+        self.assertEqual(self.opened, [])
 
     def test_latest_before_any_run_has_closed_is_refused_with_the_reason(self):
         RunIngestion.objects.filter(pk=self.older_run.pk).update(status=RunIngestion.Status.OPEN)

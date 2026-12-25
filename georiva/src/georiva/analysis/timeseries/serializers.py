@@ -156,16 +156,19 @@ class AreaRequestSerializer(RunSelectionMixin, serializers.Serializer):
         if "coordinates" not in value:
             raise serializers.ValidationError("geometry must have a 'coordinates' key.")
 
-        # Validate with shapely so we catch self-intersections etc.
-        try:
-            from shapely.geometry import shape
-            from shapely.validation import explain_validity
+        from shapely.errors import ShapelyError
+        from shapely.geometry import shape
+        from shapely.validation import explain_validity
 
+        # What shapely raises depends on where in the coordinates it gives up.
+        try:
             geom = shape(value)
-            if not geom.is_valid:
-                raise serializers.ValidationError(f"Invalid geometry: {explain_validity(geom)}")
-        except ImportError:
-            pass  # shapely not installed — skip deep validation
+        except (ValueError, TypeError, LookupError, AttributeError, ShapelyError):
+            raise serializers.ValidationError(f"geometry.coordinates are not those of a {geom_type}.") from None
+        if geom.is_empty:
+            raise serializers.ValidationError("geometry is empty.")
+        if not geom.is_valid:
+            raise serializers.ValidationError(f"Invalid geometry: {explain_validity(geom)}")
 
         return value
 

@@ -117,7 +117,8 @@ def get_openapi_schema(request: Request) -> dict:
                             "content": {
                                 "application/geo+json": {"schema": {"$ref": "#/components/schemas/ItemCollection"}}
                             },
-                        }
+                        },
+                        "400": {"description": "The token cannot be read"},
                     },
                 }
             },
@@ -159,7 +160,8 @@ def get_openapi_schema(request: Request) -> dict:
                             "content": {
                                 "application/geo+json": {"schema": {"$ref": "#/components/schemas/ItemCollection"}}
                             },
-                        }
+                        },
+                        "400": {"description": "The token cannot be read"},
                     },
                 },
                 "post": {
@@ -176,7 +178,8 @@ def get_openapi_schema(request: Request) -> dict:
                             "content": {
                                 "application/geo+json": {"schema": {"$ref": "#/components/schemas/ItemCollection"}}
                             },
-                        }
+                        },
+                        "400": {"description": "The token cannot be read"},
                     },
                 },
             },
@@ -239,7 +242,7 @@ def get_openapi_schema(request: Request) -> dict:
                     "in": "query",
                     "required": False,
                     "schema": {"type": "string"},
-                    "description": "Pagination token (datetime of last item)",
+                    "description": "Which page, taken from the `next` link; not to be built by hand",
                 },
                 "collections": {
                     "name": "collections",
@@ -321,7 +324,7 @@ def get_openapi_schema(request: Request) -> dict:
                         "type": {"type": "string", "enum": ["FeatureCollection"]},
                         "features": {"type": "array", "items": {"$ref": "#/components/schemas/Item"}},
                         "links": {"type": "array", "items": {"$ref": "#/components/schemas/Link"}},
-                        "numberMatched": {"type": "integer"},
+                        "numberMatched": {"type": "integer", "description": "Items matching over all pages"},
                         "numberReturned": {"type": "integer"},
                         "context": {
                             "type": "object",
@@ -370,6 +373,7 @@ def get_openapi_schema(request: Request) -> dict:
                         "type": {"type": "string"},
                         "title": {"type": "string"},
                         "method": {"type": "string", "enum": ["GET", "POST"]},
+                        "body": {"type": "object", "description": "What to send, when the method is POST"},
                     },
                 },
                 "Provider": {
@@ -389,6 +393,10 @@ def get_openapi_schema(request: Request) -> dict:
                         "datetime": {"type": "string"},
                         "limit": {"type": "integer", "default": 100, "maximum": 1000},
                         "intersects": {"type": "object", "description": "GeoJSON Geometry"},
+                        "token": {
+                            "type": "string",
+                            "description": "Which page, taken from the body of the `next` link",
+                        },
                     },
                 },
             },

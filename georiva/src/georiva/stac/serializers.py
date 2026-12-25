@@ -34,6 +34,7 @@ from georiva.core.utils import get_base_stac_api_url, get_full_url_by_request
 from georiva.downloads.access import is_gated, is_restricted
 from georiva.geoprocessing import slots
 from georiva.stac.ids import stac_item_id
+from georiva.stac.paging import next_link
 
 #: The standard Render extension (ADR 0023): named styles are discovered
 #: through `renders`, which STAC Browser and Titiler-based clients already
@@ -1168,31 +1169,9 @@ class STACItemCollectionSerializer(serializers.Serializer):
 
             # Pagination
             if obj.get("next_token"):
-                next_url = self._build_pagination_url(current_url, obj["next_token"])
-                links.append(
-                    {
-                        "rel": "next",
-                        "href": next_url,
-                        "type": "application/geo+json",
-                    }
-                )
-
-            if obj.get("prev_token"):
-                prev_url = self._build_pagination_url(current_url, obj["prev_token"])
-                links.append(
-                    {
-                        "rel": "prev",
-                        "href": prev_url,
-                        "type": "application/geo+json",
-                    }
-                )
+                links.append(next_link(request, obj["next_token"]))
 
         return links
-
-    def _build_pagination_url(self, base_url: str, token: str) -> str:
-        if "?" in base_url:
-            return f"{base_url}&token={token}"
-        return f"{base_url}?token={token}"
 
     def get_context(self, obj):
         return {
