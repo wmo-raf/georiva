@@ -1,0 +1,81 @@
+"""A Timeseries store holds exactly the runs that exist, whole, whatever changes meanwhile (#1081, ADR 0058).
+
+Store updates are held and run one task at a time, as a bookkeeping worker would.
+"""
+
+from unittest import mock
+
+import numpy as np
+from django.test import TestCase
+from django.utils import timezone
+
+from georiva.analysis.timeseries.tests import at
+from georiva.core.models import Item
+from georiva.core.values.timeseries_store import REFERENCE_TIME, epoch_seconds, repository
+from georiva.events.context import ensure_context
+from georiva.ingestion.models import RunIngestion
+from georiva.timeseries_store import writer
+from georiva.timeseries_store.models import TimeseriesStore
+from georiva.timeseries_store.tasks import sweep_timeseries_stores, update_timeseries_store
+
+from .support import FullZarrCollectionMixin
+from .test_revision_and_retention import store_root
+
+RUNS = [at(1, 0), at(2, 0), at(3, 0)]
+SERIES = [("2026-03-01T00", 13.0), ("2026-03-02T00", 23.0), ("2026-03-03T00", 33.0)]
+
+
+class HeldUpdatesMixin(FullZarrCollectionMixin):
+    def setUp(self):
+        super().setUp()
+        self.queued = []
+        self.enterContext(
+            mock.patch.object(update_timeseries_store, "delay", side_effect=lambda *args: self.queued.append(args))
+        )
+
+    def drain(self, at_most: int = 15) -> int:
+        """Run the queued store updates, and those they queue, up to ``at_most``; how many ran."""
+        ran = 0
+        while self.queued and ran < at_most:
+            with ensure_context(actor="test", organisation_id=self.organisation.pk):
+                update_timeseries_store.apply(args=self.queued.pop(0), throw=False)
+            ran += 1
+        self.opened.clear()
+        return ran
+
+    def save(self, instance, **fields) -> None:
+        for name, value in fields.items():
+            setattr(instance, name, value)
+        with self.captureOnCommitCallbacks(execute=True):
+            instance.save()
+
+    def sweep(self) -> None:
+        TimeseriesStore.objects.update(retry_after=None)  # past its backoff
+        sweep_timeseries_stores.apply(throw=True)
+
+    @property
+    def store(self) -> TimeseriesStore:
+        return TimeseriesStore.objects.get(collection=self.collection)
+
+
+class ThreeRunsMixin(HeldUpdatesMixin):
+    def setUp(self):
+        super().setUp()
+        for base, run in enumerate(RUNS, start=1):
+            self.add_run(run, {run: 10.0 * base})
+            self.close_run(run)
+        self.drain()
+
+
+class VariableLeftOutDuringARewriteTests(ThreeRunsMixin, TestCase):
+    def test_left_out_and_kept_again_during_a_rewrite_it_misses_no_run(self):
+        self.save(self.collection, timeseries_tile_height=5, timeseries_tile_width=4)
+        self.drain(1)
+        self.save(self.variable, in_timeseries_store=False)
+        self.drain(1)
+        self.save(self.variable, in_timeseries_store=True)
+        self.drain()
+
+        self.assertEqual(self.values(self.point()), SERIES)
+        self.assertEqual(self.opened, [])
+        self.assertEqual(self.store.chunk_shape, [1, 1, 5, 4])

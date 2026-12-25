@@ -404,6 +404,7 @@ def rewrite_step(store, facts, *, at_most: int | None = None) -> int:
         refused = periods.refused_periods(store, period) if by_period else refused_runs(store)
         return refusals.next_to_write(waiting, refused, {parse_datetime(stamp) for stamp in done})
 
+    kept = set(store.rewrite["kept"])  # the Variables every run or period so far was written with
     total = len(todo[:at_most])
     facts.expect("rewrite")
     facts.phase("rewrite", total=total)
@@ -416,6 +417,7 @@ def rewrite_step(store, facts, *, at_most: int | None = None) -> int:
         session = repo.writable_session(REWRITE_BRANCH)
         root = zarr.open_group(session.store, mode="a")
         changed = False
+        kept &= written_variables(store)
         if by_period:
             # Fingerprinted before the assets are read: one that changes meanwhile is written again.
             done[label] = periods.period_fingerprints(store.collection, period, [each]).get(each, NO_ASSETS)
@@ -435,6 +437,8 @@ def rewrite_step(store, facts, *, at_most: int | None = None) -> int:
                         root[name][held.index(epoch_seconds(each.reference_time))] = np.nan
                     changed = True
             done[label] = each.revision
+        # One left out meanwhile is not in what is written here: kept again, it is backfilled once the rewrite is done.
+        kept &= written_variables(store)
         try:
             if rows:
                 write()
@@ -448,7 +452,7 @@ def rewrite_step(store, facts, *, at_most: int | None = None) -> int:
             else:
                 del written_over[label]
                 refuse_run(store, start, held=others, why=str(off))
-        update(store, {"rewrite": {**store.rewrite, "done": done, "assets": written_over}})
+        update(store, {"rewrite": {**store.rewrite, "kept": sorted(kept), "done": done, "assets": written_over}})
         facts.advance()
     if next_up() is None:
         _finish_rewrite(store, repo)
