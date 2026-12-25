@@ -711,9 +711,7 @@
                 <h2 class="gr-item-panel__title">
                     Item details
                     {% if item.is_forecast %}
-                        {% with hours=item.horizon_hours|floatformat:0 %}
-                            {% status label="Forecast +"|add:hours|add:"h" classname="w-status--primary" %}
-                        {% endwith %}
+                        {% status label="Forecast "|add:item.lead_label classname="w-status--primary" %}
                     {% endif %}
                 </h2>
                 <span class="gr-item-panel__scope">{{ item.collection.catalog.name }} / {{ item.collection.name }}</span>

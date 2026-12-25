@@ -7,7 +7,8 @@
 
 > **Also amended**, in sections of their own below: by [ADR 0030](0030-domain-events-beside-run-rows.md) (domain
 > events), by the public runs route (issue #592, headed "ADR 0036" below), on when the upload closer is asked (#1075),
-> on what a pull feed's declared set holds (#1074) and on partly ingested files (#1074).
+> on what a pull feed's declared set holds (#1074), on partly ingested files (#1074), and on *Keep the latest run
+> only*, which waits for a complete run (#1079).
 > [ADR 0044](0044-an-upstream-store-is-harvested-step-by-step-and-titiler-reads-the-store.md) §6
 > adds a closer: a store harvest closes a run once every mapped Variable holds every step.
 
@@ -308,3 +309,26 @@ changed, and otherwise deleted. For the run:
 - **A changed file is pending again before the fetch counts it as stored.** The Loader compares it, rather than leaving
   that to the Bucket notification: otherwise the end of the fetch would find every file completed, close the run on its
   old content, and each notification would reopen it. A republished run closes once, when its last changed file is in.
+
+## Amendment — *Keep the latest run only* waits for a complete run (issue #1079)
+
+The Context names `retain_latest_run_only` as a consumer paying for the missing run boundary. It went on paying: it held
+the run of the newest Item, so the first step of a new run deleted the whole previous one, and the collection served a
+step or two until the new run arrived, or for good if it did not. Retention (`core/retention.py`) now reads this record:
+
+- **The latest run is the newest closed one** that still holds an Item retention does not delete for its age. Runs older
+  than it are deleted, complete or not, so one that arrives late goes at the next prune. Newer ones are arriving and
+  are kept. While no run is closed, none is deleted. `closed_by` is not asked: a run closed on quiet counts, as it
+  does for `latest_complete`.
+- **A reopened run is incomplete**, so it deletes nothing until it closes again. What was deleted while it was closed
+  stays *retired*: `revision` says it was complete once, and the Sweep does not bring the older run back to be deleted
+  again.
+- **A collection with no run records** holds its newest run, as before. Those are the forecasts per-run products make,
+  which have no `RunIngestion` rows (#1078): there, the previous run still goes with the first output of the new one.
+- **The two settings are independent.** *Keep past forecasts* says whether a step stays once its valid time has passed;
+  *Keep the latest run only* whether an older run does. With both, the latest run is held whole, its past steps
+  included, and STAC serves them. Before, the first setting switched the second off.
+- **Area statistics follow the Items**: their sweeps ask the same rule (`retention.retained_items_q`), so what is kept
+  keeps its statistics.
+
+A harvested collection is still pruned only by its harvest (ADR 0042 §14).

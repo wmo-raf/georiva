@@ -14,7 +14,6 @@ from django.shortcuts import redirect
 from django.urls import path, reverse
 from django.utils.functional import cached_property
 from django.views.generic import TemplateView
-from wagtail.admin.forms import WagtailAdminModelForm
 from wagtail.admin.panels import FieldPanel, FieldRowPanel, ObjectList
 from wagtail.admin.views import generic
 from wagtail.admin.views.generic.base import WagtailAdminTemplateMixin
@@ -27,17 +26,20 @@ from georiva.core.models import StyleTemplate
 from georiva.organisations.access import get_org_object_or_404, require_active_org
 from georiva.organisations.scoping import OrgScopedViewSetMixin
 
-from .viewsets import GlobalTierCreateView, GlobalTierIndexView
+from .viewsets import GlobalTierCreateView, GlobalTierForm, GlobalTierIndexView
 
 
-def _number(text):
-    value = float(text)
+def _number(typed):
+    """A level, whole when it is: 5, not 5.0. Written back out it reads as the same number."""
+    value = float(typed)
     return int(value) if value.is_integer() else value
 
 
-class StyleTemplateForm(WagtailAdminModelForm):
+class StyleTemplateForm(GlobalTierForm):
     """Levels and colours as the comma-separated lists an operator types,
     stored as the JSON lists the model validates."""
+
+    unique_in_tier = "slug"
 
     levels = forms.CharField(
         help_text="Band boundaries, ascending and comma-separated, e.g. 0.5, 1, 2, 5, 10.",
@@ -51,7 +53,7 @@ class StyleTemplateForm(WagtailAdminModelForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         if self.instance.pk:
-            self.initial["levels"] = ", ".join(f"{v:g}" for v in self.instance.levels or [])
+            self.initial["levels"] = ", ".join(str(_number(v)) for v in self.instance.levels or [])
             self.initial["colors"] = ", ".join(self.instance.colors or [])
 
     def clean_levels(self):

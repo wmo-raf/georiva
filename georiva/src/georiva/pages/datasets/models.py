@@ -489,7 +489,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         # The item's STAC document, for each variable on the map so the link can
         # follow it; with nothing on the map, for the first variable it holds (#855).
         # No link while STAC hides it: a past item that retention has yet to delete.
-        stac_hides_item = item.time < timezone.now() and retention.is_pruned(collection)
+        stac_hides_item = item.time < timezone.now() and retention.prunes_past(collection)
         stac_variables = [] if stac_hides_item else [a.variable for a in map_assets]
         stac_item_paths = {variable.slug: stac_item_path(item, variable) for variable in stac_variables}
         stac_item_href = stac_item_paths.get(active_var_slug)

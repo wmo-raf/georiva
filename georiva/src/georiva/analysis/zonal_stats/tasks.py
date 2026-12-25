@@ -322,30 +322,23 @@ def sweep_stale_boundary_stats() -> None:
     """
     Periodic cleanup for forecast boundary stats.
 
-    Mirrors Collection forecast pruning logic:
-      - retain_past_forecasts=False  → delete stats where valid_time < now
-      - retain_latest_run_only=True  → delete stats not in the latest run
+    Deletes the stats of the Items the Collection's forecast retention does not
+    keep (``core.retention.retained_items_q``), the rule the Items are pruned by.
 
     Runs every 5 minutes via django-celery-beat.
     """
     from django.utils import timezone
 
     from georiva.core.models import Collection
+    from georiva.core.retention import retained_items_q
 
     from .models import BoundaryZonalStats
-    from .service import retained_items_q
 
     now = timezone.now()
     pruned = 0
 
     for collection in Collection.objects.filter(is_forecast=True, is_active=True):
-        latest_ref = (
-            BoundaryZonalStats.objects.filter(item__collection=collection)
-            .order_by("-item__reference_time")
-            .values_list("item__reference_time", flat=True)
-            .first()
-        )
-        kept = retained_items_q(collection, now, latest_ref)
+        kept = retained_items_q(collection, now, prefix="item__")
         if kept is None:
             continue
         deleted, _ = BoundaryZonalStats.objects.filter(item__collection=collection).exclude(kept).delete()
@@ -467,8 +460,7 @@ def _recoverable(collection, levels, now, *, since=None):
     """The COGs of ``collection`` that are owed statistics (:func:`_owed`), are kept by its
     forecast retention, and miss a row at one of ``levels``; of items from ``since`` on, if given."""
     from georiva.core.models import Asset
-
-    from .service import retained_items_q
+    from georiva.core.retention import retained_items_q
 
     # COGs only, which leaves Store assets out: theirs are computed only when
     # someone views them (ADR 0065 §12).
@@ -477,12 +469,7 @@ def _recoverable(collection, levels, now, *, since=None):
         assets = assets.filter(item__time__gte=since)
     assets = _missing_a_level(_owed(collection, assets), levels, since=since)
 
-    latest_ref = (
-        collection.items.order_by("-reference_time").values_list("reference_time", flat=True).first()
-        if collection.is_forecast
-        else None
-    )
-    kept = retained_items_q(collection, now, latest_ref)
+    kept = retained_items_q(collection, now, prefix="item__")
     return assets if kept is None else assets.filter(kept)
 
 
