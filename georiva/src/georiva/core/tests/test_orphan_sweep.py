@@ -283,3 +283,56 @@ class DeletedCollectionTests(OrphanSweepTestCase):
             with self.subTest(scope=scope), self.assertRaisesMessage(CommandError, "--prefix stands alone"):
                 self.sweep("--prefix", self.gone, *scope, "--apply")
         self.assertTrue(self.exists(self.left))
+
+
+class ListingFailsTests(OrphanSweepTestCase):
+    """A listing that fails is not an empty folder: the sweep says so, and sweeps what it could list (#1079)."""
+
+    def failing(self, *paths):
+        listdir = self.bucket.storage.listdir
+
+        def refuse(path):
+            if not paths or path in paths:
+                raise OSError("storage is away")
+            return listdir(path)
+
+        return mock.patch.object(self.bucket.storage, "listdir", refuse)
+
+    def test_an_outage_is_not_a_bucket_without_orphans(self):
+        with self.failing(), self.assertRaisesMessage(CommandError, "the bucket's root"):
+            self.sweep("--all", "--apply")
+
+    def test_the_folders_that_could_be_listed_are_swept_and_the_other_is_named(self):
+        broken = f"{self.prefix}/v/2026/03/02"
+        key = self.put(f"{self.prefix}/v/2026/03/01/a.tif", modified=self.old)
+        unseen = self.put(f"{broken}/b.tif", modified=self.old)
+
+        with self.failing(broken), self.assertRaisesMessage(CommandError, broken):
+            self.sweep_catalog("--apply")
+
+        self.assertFalse(self.exists(key))
+        self.assertTrue(self.exists(unseen))
+
+    def test_an_organisations_folder_that_cannot_be_listed_does_not_strand_the_others(self):
+        make_organisation("uganda")
+        key = self.put("uganda/gone/gone/v/2026/03/01/a.tif", modified=self.old)
+        self.put("kenya/gone/gone/v/2026/03/01/a.tif", modified=self.old)
+
+        with self.failing("kenya"), self.assertRaisesMessage(CommandError, "could not be listed: kenya"):
+            self.sweep("--all", "--apply")
+
+        self.assertFalse(self.exists(key))
+
+    def test_an_outage_with_no_collection_left_is_not_told_as_an_empty_scope(self):
+        self.collection.delete()
+
+        with self.failing(), self.assertRaisesMessage(CommandError, "the bucket's root"):
+            self.sweep("--all", "--apply")
+
+    def test_a_collection_nothing_was_written_for_is_no_failure(self):
+        self.assertIn("0 orphan object(s)", self.sweep_catalog("--apply"))
+
+    def test_other_callers_still_get_an_empty_listing(self):
+        with self.failing():
+            self.assertEqual(self.bucket.list_keys("kenya"), [])
+            self.assertEqual(self.bucket.list_directories("kenya"), [])
