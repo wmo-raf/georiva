@@ -89,7 +89,27 @@ def blocked_reason(collection) -> str | None:
             "A derived product's forecast collection cannot have a timeseries store: GeoRiva does not record when "
             "each of its runs is complete. Its timeseries are read directly from its files."
         )
+    if collection.is_forecast and _made_by_a_product_since_deleted(collection):
+        return (
+            "This collection's forecasts were made by a derived product that has been deleted: GeoRiva did not record "
+            "when each of their runs was complete, so they cannot be kept in a timeseries store. Its timeseries are "
+            "read directly from its files. A store is kept once a feed brings it runs."
+        )
     return None
+
+
+def _made_by_a_product_since_deleted(collection) -> bool:
+    """Whether the forecast ``collection`` has items of a derived product and no run of a feed's.
+
+    Its outputs kept, the product leaves no mark on the collection itself, but its items say what made them. The
+    newest is asked: a feed's, whose run is not recorded yet, says a run is on its way."""
+    from georiva.core.models import Item
+    from georiva.ingestion.models import RunIngestion
+
+    if RunIngestion.objects.filter(collection=collection).exists():
+        return False
+    properties = Item.objects.filter(collection=collection).order_by("-time").values_list("properties", flat=True)
+    return "derivation" in (properties.first() or {})
 
 
 def run_fingerprints(collection, reference_times) -> dict:

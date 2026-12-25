@@ -77,6 +77,8 @@ is dropped. (D) stays what it is: boundary statistics.
    and only ingestion and harvest record runs; the derivation engine registers Items with a `reference_time` and no
    run. Its store is blocked, and the Timeseries tab and panel say why; its series are read directly, under the step
    cap (§13). The sweep clears the block when the collection is no longer a forecast or no longer a product's output.
+   Deleting the product and keeping its outputs does not clear it: its items still say a product made them. It clears
+   once a feed or a harvest has recorded a run of the collection.
    A product's output without runs is stored by period like any other.
 
 3. **COGs stay the source of truth.** Maps, tiles, WMTS, downloads and STAC keep reading COGs. The Timeseries store
