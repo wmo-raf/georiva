@@ -1,17 +1,21 @@
 import logging
+from functools import partial
 
 from django.apps import AppConfig
+from django.db import transaction
 from django.db.models.signals import post_delete, post_save, pre_delete
 
 logger = logging.getLogger(__name__)
 
 
 def on_variable_save(sender, instance, **kwargs):
+    """Publish what Titiler draws the variable with, or drop it if it is switched
+    off: both ask the row, once the save commits."""
     from georiva.core.machine_plane.palette_cache import warm_variable_on_commit
     from georiva.core.machine_plane.remote_assets import publish_variable
 
     # The hash first: Titiler reads it on every tile of a variable it can render.
-    publish_variable(instance)
+    transaction.on_commit(partial(publish_variable, instance), robust=True)
     warm_variable_on_commit(instance.pk)
 
 
