@@ -274,6 +274,25 @@ class TestARasterCrossingTheAntimeridian:
 
         assert values.shape[1] == 500
 
+    @pytest.mark.parametrize("texture", ["encoded-preview", "vector-preview"])
+    def test_no_request_makes_it_larger_than_the_cap(self, client, ranged, seed_cog, texture):
+        """Round the globe there are 8,000 cells of 5 km, and more of any finer raster."""
+        for variable in (VARIABLE, "u10", "v10"):
+            seed_cog(
+                variable=variable,
+                data=np.zeros((50, 200), "float32"),
+                bounds=(3_000_000.0, -250_000.0, 4_000_000.0, 0.0),
+                crs=self.CRS,
+            )
+        address, params = f"{ROUTE}/encoded-preview.png", {}
+        if texture == "vector-preview":
+            address = f"/{ORG}/{CATALOG}/{COLLECTION}/vector-preview.png"
+            params = {"u_variable": "u10", "v_variable": "v10"}
+
+        drawn = client.get(address, params={"time": TIME, "max_size": 1_000_000, **params})
+
+        assert decoded(drawn)[0].shape[1] == 4096
+
 
 def test_a_grid_over_the_pole_is_drawn_as_sharp_as_its_cells(client, ranged, seed_cog):
     """Every longitude is on it, and one that crosses 180 is its own."""

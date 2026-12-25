@@ -13,11 +13,13 @@ is the one published. A missing field is no word: the COG is read afresh each
 time and its pictures are kept by no cache. So a version that did not reach
 Redis costs speed, and never draws old data as new.
 
-**When it is written.** :func:`rewriting` puts :data:`BEING_REWRITTEN` in place of
+**When it is written.** :class:`Rewrite` puts :data:`BEING_REWRITTEN` in place of
 the version before a COG's bytes are overwritten; the new version follows once
 the row that records them has committed. In between there is no version a URL can
-name, so a picture part old and part new is kept nowhere. A write that failed
-leaves the mark, until the next one that succeeds or the next whole publish.
+name, so a picture part old and part new is kept nowhere. The mark goes back to
+the version it replaced where storage refused the bytes. Otherwise the row may say
+less than storage holds (no answer to the write, a row rolled back after it), so the
+mark stays, whole publishes included, until a write of that timestep is recorded.
 
 A row written by a queryset ``update`` sends no signal: whoever does that
 publishes the Variable (a harvest does, at its end).
@@ -35,7 +37,7 @@ from redis.exceptions import WatchError
 from georiva.core.storage.asset_location import drawable_q
 
 from .addresses import data_version_token, org_slug_of
-from .remote_assets import timestep_field
+from .remote_assets import publish_remote_assets, timestep_field
 
 logger = logging.getLogger(__name__)
 
@@ -43,6 +45,7 @@ DATA_VERSIONS_KEY_PREFIX = "georiva:data-versions"
 
 #: In place of a version while the COG is being rewritten. No token spells it.
 BEING_REWRITTEN = "rewriting"
+_MARK = BEING_REWRITTEN.encode()
 
 #: Marks a hash holding every timestep of its Variable. Timestep fields open with a digit.
 WHOLE_FIELD = "whole"
@@ -65,10 +68,10 @@ def _redis():
     return get_redis_connection("default")
 
 
-def publish_variable(variable, *, if_missing: bool = False) -> str | None:
-    """Write the versions of all of ``variable``'s timesteps from their rows. Returns the key,
-    or ``None`` if they could not be written. ``if_missing`` leaves a hash already whole as it is:
-    enough where only the Variable's address may have changed."""
+def publish_data_versions(variable, *, if_missing: bool = False) -> str | None:
+    """Write the versions of all of ``variable``'s timesteps from their rows. One marked as being rewritten
+    keeps its mark. Returns the key, or ``None`` if they could not be written. ``if_missing`` leaves a hash
+    already whole as it is: enough where only the Variable's address may have changed."""
     try:
         key = _key(variable.collection, variable)
         redis = _redis()
@@ -78,7 +81,9 @@ def publish_variable(variable, *, if_missing: bool = False) -> str | None:
             for _ in range(_ATTEMPTS):
                 # Watched before the rows are read: a version published meanwhile is newer than they are.
                 pipeline.watch(key)
+                marked = {field.decode() for field, value in pipeline.hgetall(key).items() if value == _MARK}
                 fields = _versions(variable)
+                fields |= dict.fromkeys(marked & fields.keys(), BEING_REWRITTEN)
                 pipeline.multi()
                 pipeline.delete(key)
                 pipeline.hset(key, mapping={**fields, WHOLE_FIELD: "1"})
@@ -92,6 +97,14 @@ def publish_variable(variable, *, if_missing: bool = False) -> str | None:
     except Exception as e:
         logger.warning("Failed to publish data versions of variable %s: %s", getattr(variable, "slug", "?"), e)
     return None
+
+
+def publish_drawn_assets(variable, *, versions_if_missing: bool = False) -> None:
+    """Tell Titiler everything it draws ``variable``'s assets by: where its Remote ones are
+    (``remote_assets``), then which data each timestep holds. Where no Asset row has changed,
+    ``versions_if_missing`` spares reading them all for their versions."""
+    publish_remote_assets(variable)
+    publish_data_versions(variable, if_missing=versions_if_missing)
 
 
 def _versions(variable) -> dict[str, str]:
@@ -115,7 +128,7 @@ def publish_all() -> None:
     variables = Variable.objects.filter(is_active=True).select_related("collection__catalog__organisation")
     live_keys = set()
     for variable in variables:
-        publish_variable(variable)
+        publish_data_versions(variable)
         live_keys.add(_key(variable.collection, variable))
     prune_stale_keys(live_keys, prefix=DATA_VERSIONS_KEY_PREFIX)
 
@@ -128,16 +141,49 @@ def withdraw_variable(variable) -> None:
         logger.warning("Failed to withdraw data versions of variable %s: %s", getattr(variable, "slug", "?"), e)
 
 
-def rewriting(item, variable) -> None:
-    """Say that the bytes drawn for ``variable`` at ``item`` are about to change.
+class Rewrite:
+    """The overwriting of the bytes drawn for ``variable`` at ``item``: :meth:`begin` says that they are about to
+    change, before the first of them does. Its caller records the asset afterwards, and :func:`publish_asset`
+    then says the new version."""
 
-    Before the first of them does. Its caller records the asset afterwards, and
-    :func:`publish_asset` then says the new version."""
-    try:
-        field = timestep_field(item.time, item.reference_time)
-        _redis().hset(_key(item.collection, variable), field, BEING_REWRITTEN)
-    except Exception as e:
-        logger.warning("Failed to mark %s of item %s as being rewritten: %s", variable.slug, item.pk, e)
+    def __init__(self, item, variable):
+        self._item, self._variable = item, variable
+        #: What the mark took the place of. Until it is known, there is nothing to go back to.
+        self._before: bytes | None = _MARK
+
+    def begin(self) -> None:
+        try:
+            with _redis().pipeline(transaction=True) as pipeline:
+                pipeline.hget(*self._place)
+                pipeline.hset(*self._place, BEING_REWRITTEN)
+                self._before, _ = pipeline.execute()
+        except Exception as e:
+            logger.warning("Failed to mark %s of item %s as being rewritten: %s", self._variable.slug, self._item.pk, e)
+
+    def nothing_was_stored(self) -> None:
+        """Put back what the mark replaced: the bytes are surely those there before. Nothing is done where that
+        was a mark too, for an earlier write is still in doubt, or where another write has said its version since."""
+        if self._before == _MARK:
+            return
+        try:
+            key, field = self._place
+            with _redis().pipeline(transaction=True) as pipeline:
+                pipeline.watch(key)
+                if pipeline.hget(key, field) != _MARK:
+                    return
+                pipeline.multi()
+                if self._before is None:
+                    pipeline.hdel(key, field)
+                else:
+                    pipeline.hset(key, field, self._before)
+                pipeline.execute()
+        except Exception as e:  # the mark stays, which is slow and right
+            logger.warning("Failed to unmark %s of item %s: %s", self._variable.slug, self._item.pk, e)
+
+    @property
+    def _place(self) -> tuple[str, str]:
+        item = self._item
+        return _key(item.collection, self._variable), timestep_field(item.time, item.reference_time)
 
 
 def publish_asset(asset_pk: int) -> None:

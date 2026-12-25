@@ -14,7 +14,7 @@ from georiva.core.machine_plane.palette_cache import warm_all
 from georiva.core.machine_plane.remote_assets import (
     PUBLISHED_FIELD,
     REMOTE_ASSETS_KEY_PREFIX,
-    publish_variable,
+    publish_remote_assets,
     variable_key,
 )
 from georiva.core.models import Asset, Collection, Variable
@@ -158,7 +158,7 @@ class RemoteHrefsArePublishedForTitilerTests(RemoteCollectionMixin, TestCase):
         held = Variable.objects.get(pk=self.variable.pk)
         self.switch_variable(on=False)
 
-        publish_variable(held)
+        publish_remote_assets(held)
 
         self.assertFalse(self.redis.exists(variable_key(self.variable)))
 

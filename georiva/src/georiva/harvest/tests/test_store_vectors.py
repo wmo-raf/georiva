@@ -20,6 +20,7 @@ from georiva.harvest.models import VariableMapping
 from georiva.harvest.upstream import CubeDimension
 from georiva.organisations.testing import dial_org
 
+from .support import assert_its_version_is_published
 from .test_store_harvest import RUN_STEP_GRID, STORE, WHOLE_FIELD, StoreFeedMixin, hours
 from .test_store_runs import STEPS, StoreRunsMixin
 
@@ -351,6 +352,16 @@ class VectorPublishedEntryTests(VectorFeedMixin, TestCase):
         )
 
         self.assertEqual(json.loads(published)["vector"]["v"], V)
+
+    def test_a_vector_computed_from_another_array_has_a_version_of_its_new_data(self):
+        """Its rows are rewritten with no save, and no harvest rewrites them (#1080)."""
+        mapping = VariableMapping.objects.get(variable=self.u)
+        mapping.asset_key = "wind_u_100m"
+        with self.captureOnCommitCallbacks(execute=True):
+            mapping.save()
+
+        for asset in Asset.objects.filter(variable=self.speed):
+            assert_its_version_is_published(self, asset)
 
 
 class VectorStacTests(VectorFeedMixin, TestCase):

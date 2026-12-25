@@ -363,7 +363,7 @@ class RecoveryAndTheSweepTests(DispatchRecorder, HarvestFeedMixin, TestCase):
     def test_a_recovery_that_fails_neither_fails_the_harvest_nor_keeps_titiler_from_being_told(self):
         with (
             mock.patch("georiva.harvest.harvester.enqueue_lost_boundary_stats", side_effect=OperationalError("down")),
-            mock.patch("georiva.harvest.harvester.publish_variable") as published,
+            mock.patch("georiva.harvest.harvester.publish_drawn_assets") as published,
         ):
             self.harvest_and_dispatch()
 

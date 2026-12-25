@@ -138,6 +138,10 @@ def display_boundary(catalog) -> dict | None:
 def variable_cache_key(variable, style=None) -> str:
     """The Redis key holding ``variable``'s rendering config — the styleless
     alias, or ``style``'s own segmented key when one is given."""
+    return _style_name_key(variable, style.slug if style is not None else None)
+
+
+def _style_name_key(variable, name: str | None) -> str:
     from georiva.core.machine_plane import org_slug_of
 
     collection = variable.collection
@@ -146,7 +150,7 @@ def variable_cache_key(variable, style=None) -> str:
         collection.catalog.slug,
         collection.slug,
         variable.slug,
-        style.slug if style is not None else None,
+        name,
     )
 
 
@@ -183,7 +187,8 @@ def warm_variable(variable_pk) -> list[str] | None:
             return None
         alias = variable_cache_key(variable)
         entries = {alias: build_variable_payload(variable)}
-        entries[f"{alias}:{DEFAULT_STYLE_NAME}"] = entries[alias]  # a style of that name replaces it below
+        # A style of that name replaces it below.
+        entries[_style_name_key(variable, DEFAULT_STYLE_NAME)] = entries[alias]
         for style in variable.styles.all():
             entries[variable_cache_key(variable, style)] = build_variable_payload(variable, style)
         redis_conn = get_redis_connection("default")
@@ -210,15 +215,13 @@ def warm_catalog(catalog_pk) -> None:
     """
     from georiva.core.models import Variable
 
-    from . import data_versions
-    from .remote_assets import publish_variable
+    from .data_versions import publish_drawn_assets
 
     variables = Variable.objects.filter(collection__catalog=catalog_pk, is_active=True).select_related(
         "collection__catalog__organisation"
     )
     for variable in variables:
-        publish_variable(variable)
-        data_versions.publish_variable(variable, if_missing=True)
+        publish_drawn_assets(variable, versions_if_missing=True)
         warm_variable(variable.pk)
 
 

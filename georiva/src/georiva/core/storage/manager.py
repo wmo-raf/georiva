@@ -384,6 +384,20 @@ class Bucket:
         stored = self.save(path, content)
         return stored, self.version_of(stored)
 
+    @staticmethod
+    def surely_not_put(error: Exception) -> bool:
+        """Whether ``error``, raised by ``put``, says for certain that nothing was stored: storage answered the one
+        request made, and refused it. A lost answer, a server or proxy error, or a refusal of a repeated request
+        (the first may have been stored) is no such word."""
+        from botocore.exceptions import ClientError
+
+        if not isinstance(error, ClientError):
+            return False
+        answer = error.response.get("ResponseMetadata", {})
+        status = answer.get("HTTPStatusCode", 0)
+        # 507: MinIO's disk is full.
+        return answer.get("RetryAttempts", 0) == 0 and (400 <= status < 500 or status == 507)
+
     def delete_if_written(self, path: str, receipt: str | None) -> bool:
         """Delete ``path`` only while it holds the write ``put`` gave ``receipt``
         for; True if deleted. Any other write under the key is kept.

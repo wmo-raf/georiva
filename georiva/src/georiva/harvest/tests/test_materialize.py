@@ -57,9 +57,18 @@ from georiva.harvest.materialize import (
 from georiva.harvest.upstream import UpstreamAsset
 from georiva.ingestion.asset_writer import AssetWriter
 from georiva.ingestion.constants import GEORIVA_AFTER_SAVE_ASSET
+from georiva.ingestion.materialization import AssetMaterializer
 from georiva.organisations.testing import make_organisation
 
-from .support import ASSET_HOST, HarvestFeedMixin, RemoteCollectionMixin, day, rain_href, stamp
+from .support import (
+    ASSET_HOST,
+    HarvestFeedMixin,
+    RemoteCollectionMixin,
+    assert_its_version_is_published,
+    day,
+    rain_href,
+    stamp,
+)
 
 
 class KeptBucket:
@@ -97,7 +106,17 @@ class KeptWriter:
         self.versions: dict[str, int] = {}
         self.bucket = KeptBucket(self.written, self.versions)
 
-    def write_cog(self, data, output_path, bounds, crs="EPSG:4326", nodata=None, overview_resampling="average"):
+    def write_cog(
+        self,
+        data,
+        output_path,
+        bounds,
+        crs="EPSG:4326",
+        nodata=None,
+        overview_resampling="average",
+        before_put=lambda: None,
+    ):
+        before_put()
         self.depths.append(len(connection.savepoint_ids))
         self.written[output_path] = numpy.array(data)
         self.nodata[output_path] = nodata
@@ -442,6 +461,32 @@ class APausedFeedMakesNoLocalCopiesTests(MaterializeMixin, TestCase):
 
         self.assertEqual(self.drain(), [self.asset_on(n).pk for n in (4, 3, 2, 1)])
         self.assertFalse(Asset.objects.filter(item__collection=self.feed.collection, href__startswith="https").exists())
+
+
+class ACopyThatFailedTests(MaterializeMixin, TestCase):
+    """The asset is still drawn from its Upstream, whatever became of our object: the tile server goes by the version
+    of that data again (#1080)."""
+
+    def setUp(self):
+        super().setUp()
+        self.harvest()
+
+    def fails(self):
+        with self.assertRaises(OSError):
+            self.materialize(self.asset_on(4).pk)
+        assert_its_version_is_published(self, self.asset_on(4))
+
+    def test_as_it_was_put_in_storage(self):
+        def lost(*args, before_put, **kwargs):
+            before_put()
+            raise OSError
+
+        self.writer.write_cog = lost
+        self.fails()
+
+    def test_as_its_row_was_rewritten(self):
+        with mock.patch.object(AssetMaterializer, "record_cog", side_effect=OSError):
+            self.fails()
 
 
 class AMaterializedAssetIsTheSameAssetMadeLocalTests(MaterializeMixin, TestCase):

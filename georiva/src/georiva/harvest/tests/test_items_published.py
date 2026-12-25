@@ -4,14 +4,16 @@
 the harvest created or re-synced, and once for each asset made local.
 """
 
+from dataclasses import replace
 from unittest import mock
 
 from django.test import TestCase
 
+from georiva.core.models import Asset
 from georiva.harvest.materialize import MATERIALIZED, UNREACHABLE, materialize
 from georiva.ingestion.domain_signals import items_published
 
-from .support import HarvestFeedMixin, day, rain_href
+from .support import HarvestFeedMixin, assert_its_version_is_published, day, rain_href
 from .test_materialize import MaterializeMixin
 
 
@@ -78,6 +80,25 @@ class AHarvestAnnouncesWhatItIndexedTests(_Announced, HarvestFeedMixin, TestCase
 
         self.assertEqual(len(self.announced), 1)
         self.assertEqual(len(self.announced[0][1]), 1)
+
+    def test_the_tile_server_is_told_of_what_a_harvest_rewrote_before_it_failed(self):
+        """It was rewritten with no save, so nothing else would say so before the next harvest (#1080)."""
+        from georiva.harvest import harvester
+
+        self.harvest()
+        self.upstream.items = [replace(item, updated=day(1, month=4)) for item in self.upstream.items]
+        real, calls = harvester._Jurisdiction.resync, []
+
+        def failing_on_the_second(*args, **kwargs):
+            calls.append(args)
+            if len(calls) == 2:
+                raise RuntimeError("the database went away")
+            return real(*args, **kwargs)
+
+        with mock.patch.object(harvester._Jurisdiction, "resync", failing_on_the_second):
+            self.harvest()
+
+        assert_its_version_is_published(self, Asset.objects.latest("modified"))
 
 
 class MaterializingAnnouncesTheItemTests(_Announced, MaterializeMixin, TestCase):

@@ -2334,10 +2334,10 @@ def _store_address_refusal(feed, href: str, own_to_pin) -> str:
 def _republish(feed) -> None:
     """Tell the tile server again what it reads each of the feed's Store assets
     with, now that its Pinned locations changed (ADR 0044 §9)."""
-    from georiva.core.machine_plane.remote_assets import publish_variable
+    from georiva.core.machine_plane.remote_assets import publish_remote_assets
 
     collection = feed.collection
     if collection is None:
         return
     for variable in feed.mapped_variables(collection).values():
-        publish_variable(variable)
+        publish_remote_assets(variable)

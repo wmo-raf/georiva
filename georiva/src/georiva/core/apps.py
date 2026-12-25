@@ -9,15 +9,16 @@ logger = logging.getLogger(__name__)
 
 
 def on_variable_save(sender, instance, **kwargs):
-    """Publish what Titiler draws the variable with, or drop it if it is switched
-    off: both ask the row, once the save commits."""
-    from georiva.core.machine_plane import data_versions
-    from georiva.core.machine_plane.palette_cache import warm_variable_on_commit
-    from georiva.core.machine_plane.remote_assets import publish_variable
+    """Publish what Titiler draws the variable with, once the save commits.
 
-    # The hash first: Titiler reads it on every tile of a variable it can render.
-    transaction.on_commit(partial(publish_variable, instance), robust=True)
-    transaction.on_commit(partial(data_versions.publish_variable, instance, if_missing=True), robust=True)
+    One switched off, which is asked of its row, has its render config and its
+    Remote assets dropped instead. Its data versions stay: they draw nothing by
+    themselves, and are right if it is switched back on."""
+    from georiva.core.machine_plane.data_versions import publish_drawn_assets
+    from georiva.core.machine_plane.palette_cache import warm_variable_on_commit
+
+    # The hashes first: Titiler reads them on every tile of a variable it can render.
+    transaction.on_commit(partial(publish_drawn_assets, instance, versions_if_missing=True), robust=True)
     warm_variable_on_commit(instance.pk)
 
 
