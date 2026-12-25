@@ -655,6 +655,33 @@ class VariableMapping(models.Model):
             raise ValidationError({"variable": _("This Variable does not belong to the feed's collection.")})
 
 
+class HarvestDrop(models.Model):
+    """What a feed's harvest dropped of one model run because of its collection's forecast settings, and has
+    not indexed again (#817). Written and read by :mod:`georiva.harvest.drops`, which says what it is for."""
+
+    ORGANISATION_LOOKUP = "collection__catalog__organisation"
+
+    feed = models.ForeignKey(HarvestFeed, on_delete=models.CASCADE, related_name="+")
+    collection = models.ForeignKey("georivacore.Collection", on_delete=models.CASCADE, related_name="+")
+    reference_time = models.DateTimeField()
+    #: The lead times dropped, in seconds, by Variable pk: ``{"12": [0, 10800]}``.
+    steps = models.JSONField(default=dict, blank=True)
+    #: The run it was dropped for, if one replaced it; else its steps went for their age.
+    replaced_by = models.DateTimeField(null=True, blank=True)
+    #: The valid time of its last step in the store, once that is past while past forecasts are not kept.
+    ends = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["feed", "collection", "reference_time"], name="unique_drop_per_feed_and_run"
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.feed_id} @ {self.reference_time:%Y-%m-%dT%H:%MZ}"
+
+
 @receiver(post_delete, sender=VariableMapping)
 def remember_what_it_was_read_from(sender, instance, **kwargs):
     """Keep what an unmapped Variable was read from, however its row was removed, for `_take_up_vectors`."""

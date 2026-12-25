@@ -603,45 +603,110 @@ class StoreHarvestedForecastTests(PublishedForecastRainfall):
 
         self.assertEqual(Item.objects.filter(collection=output).count(), 2)
 
-    def test_a_run_its_harvest_drops_for_a_newer_one_leaves_its_outputs(self):
-        """#817: *Keep the latest run only* on the harvested forecast is not the product's: its outputs stay."""
-        from georiva.harvest.harvester import harvest
+    def harvested_with(self, **settings):
+        """Its days made and kept, then a real harvest of the same store under ``settings``, a newer run beside it."""
         from georiva.harvest.testing import FakeUpstream
-        from georiva.processing.tasks import sweep_derivations
 
         with inline_unit_tasks(), ensure_context(actor="test", organisation_id=self.organisation.pk):
             products.start(self.store_product)
         self.store_product.refresh_from_db()
-        output = self.store_product.output_collection
-        type(output).objects.filter(pk=output.pk).update(retain_past_forecasts=True)
-        type(output).objects.filter(pk=self.collection_harvested.pk).update(
-            retain_past_forecasts=True, retain_latest_run_only=True
-        )
-        feed = HarvestFeed.objects.get(collection_links__collection=self.collection_harvested)
-        upstream = FakeUpstream(feed.upstream_collection_id)
-        upstream.become_store(
-            feed.store_href,
+        self.output = self.store_product.output_collection
+        type(self.output).objects.filter(pk=self.output.pk).update(retain_past_forecasts=True)
+        self.feed = HarvestFeed.objects.get(collection_links__collection=self.collection_harvested)
+        self.upstream = FakeUpstream(self.feed.upstream_collection_id)
+        self.upstream.become_store(
+            self.feed.store_href,
             {"init_time": None, "lead_time": 9, "latitude": 4, "longitude": 8},
             {"total_precipitation": (("init_time", "lead_time", "latitude", "longitude"), (1, 1, 4, 8))},
         )
-        upstream.steps_per_run, upstream.lead_interval = 9, timedelta(hours=6)
-        newer = RUN_TIME + timedelta(hours=12)
-        for run in (RUN_TIME, newer):
+        self.upstream.steps_per_run, self.upstream.lead_interval = 9, timedelta(hours=6)
+        self.newer = RUN_TIME + timedelta(hours=12)
+        for run in (RUN_TIME, self.newer):
             for hours in range(0, 54, 6):
-                upstream.hold("total_precipitation", run + timedelta(hours=hours), run=run)
+                self.upstream.hold("total_precipitation", run + timedelta(hours=hours), run=run)
+        self.settle(**settings)
+        self.harvest_and_sweep()
+
+    def settle(self, *, past=True, latest_only=False):
+        type(self.output).objects.filter(pk=self.collection_harvested.pk).update(
+            retain_past_forecasts=past, retain_latest_run_only=latest_only
+        )
+
+    def harvest_and_sweep(self, **kwargs):
+        from georiva.harvest.harvester import harvest
 
         with inline_unit_tasks(), self.captureOnCommitCallbacks(execute=True):
-            result = harvest(feed, upstream=upstream)
-        with inline_unit_tasks():
+            result = harvest(self.feed, upstream=self.upstream, **kwargs)
+        self.assertEqual(result.errors, [])
+        self.sweep()
+
+    def sweep(self):
+        from georiva.processing.tasks import sweep_derivations
+
+        with inline_unit_tasks(), self.captureOnCommitCallbacks(execute=True):
             sweep_derivations.apply()
 
-        self.assertEqual(result.errors, [])
-        left = Item.objects.filter(collection=self.collection_harvested).values_list("reference_time", flat=True)
-        self.assertEqual(set(left), {newer})
+    def held(self, run=RUN_TIME):
+        return Item.objects.filter(collection=self.collection_harvested, reference_time=run).count()
+
+    def made(self):
+        return Item.objects.filter(collection=self.output, reference_time=RUN_TIME).count()
+
+    def test_a_run_its_harvest_drops_for_a_newer_one_leaves_its_outputs(self):
+        """#817: *Keep the latest run only* on the harvested forecast is not the product's: its outputs stay."""
+        self.harvested_with(latest_only=True)
+
+        self.assertEqual((self.held(), self.held(self.newer) > 0), (0, True))
         self.assertFalse(RunIngestion.objects.filter(reference_time=RUN_TIME, collection=self.collection_harvested))
-        self.assertEqual(Item.objects.filter(collection=output, reference_time=RUN_TIME).count(), 2)
-        planned = products.plan(self.store_product)
-        self.assertEqual(planned.retract, [])
+        self.assertEqual(self.made(), 2)
+        self.assertEqual(products.plan(self.store_product).retract, [])
+
+    def test_unticking_latest_run_only_withdraws_nothing_the_harvest_dropped(self):
+        self.unticking(latest_only=True)
+
+    def test_ticking_past_forecasts_again_withdraws_nothing_the_harvest_dropped(self):
+        self.unticking(past=False)
+
+    def unticking(self, **settings):
+        self.harvested_with(**settings)
+        self.assertEqual(self.held(), 0)
+        self.settle()
+
+        self.sweep()
+        self.assertEqual((self.made(), products.plan(self.store_product).retract), (2, []))
+
+        # The store has let go of the run since: it is never back, and the outputs are all there is.
+        for hours in range(0, 54, 6):
+            self.upstream.release("total_precipitation", RUN_TIME + timedelta(hours=hours), run=RUN_TIME)
+        self.harvest_and_sweep()
+        self.assertEqual((self.held(), self.made()), (0, 2))
+        self.assertEqual(products.plan(self.store_product).retract, [])
+
+    def test_an_input_back_and_then_truly_gone_withdraws_them(self):
+        self.harvested_with(latest_only=True)
+        self.settle()
+        self.harvest_and_sweep()
+        self.assertEqual((self.held() > 0, self.made()), (True, 2))
+        for hours in range(0, 54, 6):
+            self.upstream.release("total_precipitation", RUN_TIME + timedelta(hours=hours), run=RUN_TIME)
+
+        self.harvest_and_sweep(recheck=True)
+
+        self.assertEqual((self.held(), self.made()), (0, 0))
+
+    def test_one_an_admin_deletes_after_some_steps_went_for_their_age_withdraws_them(self):
+        from georiva.core.item_deletion import delete
+        from georiva.harvest.models import HarvestDrop
+
+        self.harvested_with()
+        self.variable = self.collection_harvested.variables.get()
+        run = {"collection": self.collection_harvested, "reference_time": RUN_TIME}
+        HarvestDrop.objects.create(feed=self.feed, steps={str(self.variable.pk): [21600]}, **run)
+
+        with inline_unit_tasks(), self.captureOnCommitCallbacks(execute=True):
+            delete(self.collection_harvested, Item.objects.filter(**run))
+
+        self.assertEqual(self.made(), 0)
 
     def aged_out(self):
         """Its days made, then their run out of the feed's Rolling window, its record with it."""

@@ -68,14 +68,16 @@ class Kept:
     """What the settings of ``collection`` keep at ``now``. Each answer is read once, when first
     asked for, so one that has to hold as rows change is asked of another ``Kept``.
 
-    ``among``, reference times, are the only runs that may count as the latest: a harvest gives
-    those it holds whole itself, since another feed may have closed one it does not.
+    A harvest says which runs count. ``among``, reference times, are the only ones that may be the
+    latest: those it holds whole itself, since a person or another feed may have closed one it does
+    not. ``replaced`` is the newest run that has made it drop an older one.
     """
 
-    def __init__(self, collection, now: datetime, *, among=None):
+    def __init__(self, collection, now: datetime, *, among=None, replaced: datetime | None = None):
         self.collection = collection
         self.now = now
         self._among = among
+        self._replaced = replaced
 
     @property
     def since(self) -> datetime | None:
@@ -95,7 +97,8 @@ class Kept:
         longer plan since. Nothing is deleted on that, but what older runs lost stays lost."""
         if not is_pruned(self.collection) or not self.collection.retain_latest_run_only:
             return None
-        found = [self.latest_run, _latest_run_once(self.collection, self.now)]
+        once = _latest_run_once(self.collection, self.now) if self._among is None else self._replaced
+        found = [self.latest_run, once]
         return max((run for run in found if run is not None), default=None)
 
     def is_past(self, time: datetime | None) -> bool:
@@ -215,23 +218,58 @@ def prune(collection, now: datetime) -> int:
 
 
 def releases(
-    collection, *, time: datetime, reference_time: datetime | None, now: datetime, is_held: bool = False
+    collection,
+    *,
+    time: datetime,
+    reference_time: datetime | None,
+    now: datetime,
+    is_held: bool = False,
+    variable=None,
+    until: datetime | None = None,
 ) -> bool:
     """Whether an Item of ``collection`` at ``time``, of the run at ``reference_time``, is one deleted by ``now``
     because of its settings, by core or by its harvest, or, for a harvested forecast, by its feed's Rolling window
     (ADR 0044 §7). One that is missing was then deleted for its age, not because it was wrong.
 
+    Of a harvested forecast it is what the harvest noted as it dropped it, whatever the settings say now: of
+    ``variable``, where given, and of any step from ``time`` up to ``until``.
+
     ``is_held`` says the Item is still there. A newer run that was complete once and is not now deleted
     the missing ones of an older run, and deletes none that is left."""
+    if is_harvested(collection):
+        if reference_time is None or is_held:
+            return False
+        from georiva.harvest.drops import was_dropped
+
+        return _has_aged_out(reference_time, _window_starts(collection)) or was_dropped(
+            collection, reference_time, time, variable=variable, until=until
+        )
     kept = Kept(collection, now)
-    if kept.drops(reference_time, time) or (not is_held and kept.dropped(reference_time, time)):
-        return True
-    if reference_time is None:
-        return False
+    return kept.drops(reference_time, time) or (not is_held and kept.dropped(reference_time, time))
+
+
+def released_runs(collection, runs, now: datetime) -> set[datetime]:
+    """Those of ``runs`` (reference times), none of which ``collection`` has any more, that :func:`releases`
+    says were deleted. In a fixed number of queries, however many they are."""
+    if is_harvested(collection):
+        from georiva.harvest.drops import dropped_runs
+
+        starts = _window_starts(collection)
+        return {run for run in runs if _has_aged_out(run, starts)} | dropped_runs(collection, runs)
+    kept = Kept(collection, now)
+    return {run for run in runs if kept.dropped(run, run)}
+
+
+def _window_starts(collection) -> list[datetime]:
+    """Where the Rolling window of each feed harvesting ``collection`` starts now."""
     from georiva.harvest.models import HarvestFeed
 
     feeds = HarvestFeed.objects.filter(collection_links__collection=collection, rolling_window_days__isnull=False)
-    return any(reference_time < feed.window[0] for feed in feeds)
+    return [feed.window[0] for feed in feeds]
+
+
+def _has_aged_out(run: datetime, starts: list[datetime]) -> bool:
+    return any(run < start for start in starts)
 
 
 def retires(collection, *, valid_time_end: datetime | None, reference_time: datetime | None, now: datetime) -> bool:

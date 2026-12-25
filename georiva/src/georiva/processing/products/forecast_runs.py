@@ -83,7 +83,7 @@ def aged_out(product, runs, *, read, now) -> set[datetime]:
         if collection not in read:
             runs -= gone
         else:
-            runs -= {run for run in gone if not retention.releases(collection, time=run, reference_time=run, now=now)}
+            runs -= gone - retention.released_runs(collection, gone, now)
     return runs
 
 

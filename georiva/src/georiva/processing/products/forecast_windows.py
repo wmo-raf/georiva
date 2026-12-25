@@ -35,7 +35,9 @@ def lost_to_retention(read, begins: datetime, ends: datetime, run_start: datetim
     starts = begins if begins != run_start else first_step_by(read, run_start)
     if starts is None:  # Nothing of the run is left to say: as its window does, then.
         starts = run_start
-    return retention.releases(read.collection, time=starts, reference_time=run_start, now=now)
+    return retention.releases(
+        read.collection, time=starts, reference_time=run_start, now=now, variable=read.variable, until=ends
+    )
 
 
 def _holds_start(read, times: set[datetime], begins: datetime, ends: datetime, run_start: datetime) -> bool:

@@ -55,7 +55,7 @@ from georiva.core.storage.asset_location import remote_q, store_q
 from georiva.ingestion.domain_signals import items_published
 from georiva.sources.fetch_run_spine import RunResult, RunStopped, run_tracked
 
-from . import runs
+from . import drops, runs
 from .asset_hosts import AssetHostAllowlist, PinnedBuckets, chunk_place
 from .materialize import enqueue_due as enqueue_materialization
 from .survey import store_fields, store_media_type
@@ -254,8 +254,14 @@ def _index_window(
     # — unless a row still names a store address the feed has since left, or a Variable's
     # mapping has changed since the window was last harvested whole (#1077).
     whole_window = recheck or not reach.is_store or _points_elsewhere(feed, collection, reach, vectors)
-    kept = retention.Kept(collection, timezone.now())
-    settled = set() if whole_window else runs.settled_runs(collection, mapped, reach.runs_q(), kept)
+    now = timezone.now()
+    by_age = retention.Kept(collection, now)
+    # Whole for this feed's own Variables, whoever closed them: only such a run replaces an older one (#817).
+    whole = runs.settled_runs(collection, mapped, reach.runs_q(), by_age) if reach.is_store else set()
+    kept = retention.Kept(collection, now, among=whole, replaced=drops.replaced_before(feed, collection, by_age.since))
+    settled = set() if whole_window else whole
+    # Nor is a run whose every step is past, where past steps are not kept: nothing of it would be indexed.
+    ended = set() if whole_window else drops.ended_runs(feed, collection, by_age.since)
     asked_since = _asked_since(feed, collection, reach, kept)
     progress.phase(LISTING)
     described, undescribed = _description(feed, upstream)
@@ -264,7 +270,7 @@ def _index_window(
             # The catalog was not reached: it was never asked what the store is (#685).
             raise RunStopped(f"source unavailable — {undescribed}")
         listed, expected, reaches, declared = _listed(
-            feed, upstream, described, reach.window, list(by_array), settled, asked_since
+            feed, upstream, described, reach.window, list(by_array), settled | ended, asked_since
         )
     except UpstreamUnreachable as unreachable:
         raise RunStopped(f"source unavailable — {unreachable}") from unreachable
@@ -280,7 +286,7 @@ def _index_window(
     if described is not None:
         _describe(collection, described, feed)
         _keep_own_id(feed, described)
-    _fill_horizon(collection, reaches)
+    _fill_horizon(collection, set(reaches.values()))
 
     # What the store declares of each array's time statistic is compared with
     # its Variable's, and only logged where they disagree: the Variable's
@@ -404,9 +410,10 @@ def _index_window(
 
     # Last, and only here: the window was listed whole and indexed (ADR 0042 §6).
     progress.phase(REMOVING)
-    result.removed += jurisdiction.remove_gone(upstream_times, upstream_places, mapped, settled, asked_since)
+    drops.strike_held(feed, collection)
+    result.removed += jurisdiction.remove_gone(upstream_times, upstream_places, mapped, settled | ended, asked_since)
 
-    complete = set()
+    found = runs.Judged(set(), set())
     if reach.is_store:
         progress.phase(RECORDING)
         fixed = feed.fixed_fields()
@@ -425,13 +432,21 @@ def _index_window(
             for run, (steps, by_array) in expected.items()
             if reach.covers_run(run)
         }
-        complete = runs.keep_runs(collection, mapped, reach.runs_q(), expected=expected, settled=settled, kept=kept)
+        if kept.since is not None:
+            over = {run: _ends(run, reaches, listed) for run in expected}
+            over = {run: end for run, end in over.items() if kept.is_past(end)}
+            drops.note_ends(feed, collection, over)
+            ended |= over.keys()
+        found = runs.keep_runs(
+            collection, mapped, reach.runs_q(), expected=expected, settled=settled, ended=ended, kept=kept
+        )
         if reach.rolls:
             runs.forget_aged_out(collection, reach.window[0])
+            drops.forget_aged_out(feed, collection, reach.window[0])
 
     # After the runs are brought up to date: an older run goes once a newer one is complete (#817).
     if not result.cancel_asked():
-        result.removed += _drop_what_is_not_kept(collection, jurisdiction, kept.now, complete)
+        result.removed += _drop_what_is_not_kept(collection, jurisdiction, now, found)
 
     # A re-sync rewrites hrefs without saving a row, so the tile server is told
     # once, here, where the window's Remote assets now are (ADR 0043 §3).
@@ -474,18 +489,25 @@ def _asked_since(feed, collection, reach: _Reach, kept):
     return oldest or kept.replaced_before
 
 
-def _drop_what_is_not_kept(collection, jurisdiction: _Jurisdiction, now, complete: set) -> int:
+def _ends(run, reaches: dict, listed: list):
+    """The valid time of the last step of `run` the store expects or holds."""
+    held = (item.datetime for item in listed if item.reference_time == run)
+    return max([run + reaches.get(run, timedelta(0)), *held])
+
+
+def _drop_what_is_not_kept(collection, jurisdiction: _Jurisdiction, now, found: runs.Judged) -> int:
     """Remove what the collection's forecast settings do not keep, of what this
     harvest may remove (ADR 0042 §14). Returns how many assets went.
 
-    `complete` are the runs this harvest found whole for its own Variables: only
-    such a one replaces an older run's rows. The settings are read again, so one
+    `found` says which runs this harvest found whole for its own Variables: only
+    such a one replaces an older run's rows, whoever closed it. The settings are read again, so one
     ticked back while the harvest ran is heeded."""
     collection.refresh_from_db(fields=["is_forecast", "is_active", "retain_past_forecasts", "retain_latest_run_only"])
-    kept = retention.Kept(collection, now, among=complete)
+    kept = retention.Kept(collection, now, among=found.whole)
     removed = jurisdiction.remove_not_kept(kept)
     if kept.latest_run is not None:
         runs.forget_aged_out(collection, kept.latest_run)
+    runs.forget_over(collection, found.over)
     return removed
 
 
@@ -568,7 +590,7 @@ def _listed(
     mapped: list[str],
     settled: set = frozenset(),
     asked_since=None,
-) -> tuple[list[UpstreamItem], dict, set, dict]:
+) -> tuple[list[UpstreamItem], dict, dict, dict]:
     """What the Upstream has in `window`, as items with their assets, how
     many steps a store expects of each run it holds a step of, how far ahead
     those runs reach, and what each
@@ -584,7 +606,7 @@ def _listed(
     and gets no row (§6).
     """
     if not feed.is_store:
-        return list(upstream.list_items(feed.upstream_collection_id, window)), {}, set(), {}
+        return list(upstream.list_items(feed.upstream_collection_id, window)), {}, {}, {}
 
     # Which of an array's axes is its run, its step or its time is the
     # collection's to say, so a store whose collection is not described cannot be listed.
@@ -646,7 +668,8 @@ def _listed(
         )
         for step in held
     ]
-    return items, expected, {step.run_reach for step in held if step.run_reach is not None}, declared
+    reaches = {step.reference_time: step.run_reach for step in held if step.run_reach is not None}
+    return items, expected, reaches, declared
 
 
 @dataclass(frozen=True)
@@ -1023,8 +1046,8 @@ class _Jurisdiction:
             # only about mapped arrays, so its row stays until its run ages out.
             return not self.reach.covers_step(*at) if self.reach.is_store else at not in upstream_times
 
-        pks = [mine.pk for (*at, variable_pk), mine in self.assets.items() if gone(tuple(at), variable_pk)]
-        return self._remove(pks)
+        leaving = [(at, mine.pk) for (*at, variable_pk), mine in self.assets.items() if gone(tuple(at), variable_pk)]
+        return self._remove([pk for (_run, _when), pk in sorted(leaving, key=lambda row: (row[0][1], row[1]))])
 
     def remove_not_kept(self, kept) -> int:
         """Remove the assets of Items `kept` (`retention.Kept`) does not keep, and the
@@ -1032,10 +1055,15 @@ class _Jurisdiction:
         is_kept = kept.q("item__")
         if is_kept is None:
             return 0
-        return self._remove(list(self.judged_rows().exclude(is_kept).values_list("pk", flat=True)))
+        leaving = self.judged_rows().exclude(is_kept).order_by("item__time", "pk").values_list("pk", flat=True)
+        return self._remove(list(leaving), dropped_by=kept)
 
-    def _remove(self, pks: list[int]) -> int:
-        """Remove those of `pks` still in the Jurisdiction, then every Item left empty."""
+    def _remove(self, pks: list[int], *, dropped_by=None) -> int:
+        """Remove those of `pks` still in the Jurisdiction, then every Item left empty. What goes because
+        `dropped_by` (`retention.Kept`) does not keep it is noted as it goes (`drops`).
+
+        Give them by valid time. They go in batches, and a product asked between two of them tells a
+        window that is being let go of by its first steps (`processing.products.forecast_windows`)."""
         from georiva.core.models import Asset
 
         removed = 0
@@ -1049,7 +1077,11 @@ class _Jurisdiction:
                     .select_for_update(of=("self",))
                     .values_list("pk", flat=True)
                 )
-                _, by_model = Asset.objects.filter(pk__in=still_mine).delete()
+                leaving = Asset.objects.filter(pk__in=still_mine)
+                if dropped_by is not None:
+                    steps = leaving.values_list("item__reference_time", "item__time", "variable_id")
+                    drops.note_steps(self.feed, self.collection, list(steps), dropped_by)
+                _, by_model = leaving.delete()
             removed += by_model.get(Asset._meta.label, 0)
 
         self._remove_empty_items()

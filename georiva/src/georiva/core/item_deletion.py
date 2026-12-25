@@ -129,6 +129,7 @@ def plan(collection, items) -> DeletionPlan:
 def delete(collection, items, *, user=None) -> int:
     """Delete ``items`` (a queryset of ``collection``'s items) and set in motion
     what brings them back. Returns how many items were deleted."""
+    from georiva.harvest import drops as harvest_drops
     from georiva.ingestion.models import FileIngestion, RunIngestion
     from georiva.processing.input_deletion import recompute_deleted, runs_producing
 
@@ -147,7 +148,8 @@ def delete(collection, items, *, user=None) -> int:
         single = items.model.objects.get(pk=ids[0]) if len(ids) == 1 else None
         items.model.objects.filter(pk__in=ids).delete_locked()
 
-        RunIngestion.items_deleted(collection, {ref for _, _, ref, _ in rows if ref is not None})
+        dropped, _reopened = RunIngestion.items_deleted(collection, {ref for _, _, ref, _ in rows if ref is not None})
+        harvest_drops.items_deleted(collection, dropped)
         _audit(collection, rows, single, user)
         if produced_runs:
             transaction.on_commit(lambda: recompute_deleted(produced_runs))

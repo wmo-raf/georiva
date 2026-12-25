@@ -44,6 +44,15 @@ class Expected:
     by_variable: dict[int, frozenset[timedelta]] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class Judged:
+    """What `keep_runs` found: the runs that are whole for the harvest's own
+    Variables, whoever closed them, and those of which nothing is left to hold."""
+
+    whole: set[datetime]
+    over: set[datetime]
+
+
 def settled_runs(collection, variable_pks: set[int], window_q, kept) -> set[datetime]:
     """The closed runs in the window that every mapped Variable holds whole:
     the ones a harvest need not ask about. `window_q` picks the runs in the
@@ -65,18 +74,27 @@ def settled_runs(collection, variable_pks: set[int], window_q, kept) -> set[date
 
 
 def keep_runs(
-    collection, variable_pks: set[int], window_q, *, expected: dict[datetime, Expected], settled: set[datetime], kept
-) -> set[datetime]:
-    """Bring the run records of the window up to the rows a harvest left, and
-    return the runs that are complete for `variable_pks`.
+    collection,
+    variable_pks: set[int],
+    window_q,
+    *,
+    expected: dict[datetime, Expected],
+    settled: set[datetime],
+    ended: set[datetime],
+    kept,
+) -> Judged:
+    """Bring the run records of the window up to the rows a harvest left.
 
     `expected` is what the store expects of each run it was asked about and
-    holds a step of; `settled` the runs it was not asked about. A
+    holds a step of; `settled` the whole runs it was not asked about, and `ended`
+    those whose every step is past in a collection that keeps none. A
     run in neither — one with a record whose every step is gone upstream — is
     judged as holding nothing. A run closed on other evidence — by an
     operator — is theirs, and is left as it is. So is one the collection's
     settings drop for a newer run (`kept`, as the harvest began): it was not
-    asked about, and one with no row left has nothing to be judged by. Call it
+    asked about, and one with no row left has nothing to be judged by. Nor has
+    one with no step to come and no row that is kept: it is not closed for
+    having nothing left to miss, nor reopened. Call it
     only once the window was listed whole and its rows written and removed.
     """
     from georiva.core.models import Item
@@ -89,10 +107,10 @@ def keep_runs(
         .exclude(closed_by=RunIngestion.Closer.STORE_HELD)
         .values_list("reference_time", flat=True)
     )
-    complete = settled | closed_elsewhere
-    judged = {run for run in set(expected) | set(recorded) if not kept.drops(run, None)} - complete
+    whole, over = set(settled), set()
+    judged = {run for run in set(expected) | set(recorded) if not kept.drops(run, None)} - settled
     if not judged:
-        return complete
+        return Judged(whole, over)
     held = _held_by_variable(collection, judged, variable_pks)
     steps = dict(
         Item.objects.filter(collection=collection, reference_time__in=list(judged))
@@ -100,24 +118,30 @@ def keep_runs(
         .annotate(n=Count("pk"))
         .values_list("reference_time", "n")
     )
+    with_a_row_kept = {run for (run, _pk), leads in held.items() if _wanted(run, leads, kept)}
     for run in sorted(judged):
         if not steps.get(run) and kept.dropped(run, None):
             continue
         asked = expected.get(run)
         judged_on = asked or recorded.get(run)
-        whole = _whole(held, run, variable_pks, judged_on, kept)
+        if run not in with_a_row_kept and (run in ended or (not asked and _is_past(run, judged_on, kept))):
+            over.add(run)
+            continue
+        is_whole = run in with_a_row_kept and _whole(held, run, variable_pks, judged_on, kept)
+        if is_whole:
+            whole.add(run)
+        if run in closed_elsewhere:
+            continue
         RunIngestion.record_held_steps(
             collection,
             run,
             held=steps.get(run, 0),
             expected=asked.steps if asked else None,
             expected_by_variable=asked.by_variable if asked else None,
-            complete=whole,
+            complete=is_whole,
             shortfall=_shortfall(held, run, variable_pks, judged_on, kept),
         )
-        if whole:
-            complete.add(run)
-    return complete
+    return Judged(whole, over)
 
 
 def forget_aged_out(collection, start: datetime) -> None:
@@ -130,6 +154,26 @@ def forget_aged_out(collection, start: datetime) -> None:
     RunIngestion.objects.filter(collection=collection, reference_time__lt=start).exclude(
         Exists(Item.objects.filter(collection=collection, reference_time=OuterRef("reference_time")))
     ).delete()
+
+
+def forget_over(collection, over: set[datetime]) -> None:
+    """Remove the record of every run in `over` that never closed and has no row left: it will hold nothing,
+    so it is neither arriving nor stuck. One that did close keeps its record, as one core prunes does."""
+    from georiva.core.models import Item
+    from georiva.ingestion.models import RunIngestion
+
+    never_closed = RunIngestion.objects.filter(
+        collection=collection, reference_time__in=list(over), status=RunIngestion.Status.OPEN
+    )
+    never_closed.exclude(
+        Exists(Item.objects.filter(collection=collection, reference_time=OuterRef("reference_time")))
+    ).delete()
+
+
+def _is_past(run, expected: Expected | None, kept) -> bool:
+    """Whether every step `run` is known to be expected at is one its collection drops for its age."""
+    leads = frozenset().union(*expected.by_variable.values()) if expected else frozenset()
+    return bool(leads) and not _wanted(run, leads, kept)
 
 
 def _wanted(run, leads: frozenset[timedelta], kept) -> frozenset[timedelta]:

@@ -11,7 +11,9 @@ from unittest import mock
 
 from django.apps import apps
 from django.contrib.auth import get_user_model
+from django.db import connection
 from django.test import TestCase
+from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django.utils import timezone
 
@@ -21,7 +23,7 @@ from georiva.core.tasks import prune_forecast_items
 from georiva.harvest import harvester
 from georiva.harvest.models import HarvestFeed, UpstreamShape, VariableMapping
 from georiva.harvest.tasks import run_harvest
-from georiva.ingestion.models import RunIngestion
+from georiva.ingestion.models import RunIngestion, RunIngestionClosed
 from georiva.organisations.testing import dial_org
 from georiva.sources.models import DataFeedCollectionLink, FetchRun
 
@@ -210,6 +212,44 @@ class LatestRunOnlyTests(_Settings, TestCase):
         self.assertEqual(self.runs_held(), [])
 
 
+class ClosedByHandTests(_Settings, TestCase):
+    """Whoever closed a run, only one the harvest holds whole replaces an older one."""
+
+    def setUp(self):
+        super().setUp()
+        self.keep(latest_only=True)
+        self.newer = self.run + hours(6)
+        self.hold("temperature_2m", 0, 3)
+        self.hold("temperature_2m", 0, run=self.newer)
+        self.harvest()
+        self.record(self.newer).close(RunIngestion.Closer.MANUAL)
+
+    def test_a_run_closed_by_hand_that_is_not_whole_replaces_nothing(self):
+        for recheck in (False, True):
+            self.harvest(recheck=recheck)
+
+            self.assertEqual(self.leads(), [0, 3])
+            self.assertIsNotNone(self.record())
+
+    def test_the_older_run_goes_on_being_indexed_and_is_not_said_to_be_dropped(self):
+        self.hold("temperature_2m", 6)
+
+        self.harvest()
+
+        self.assertEqual(self.leads(), [0, 3, 6])
+        self.assertTrue(self.record().is_complete)
+        asked = {"time": self.run + hours(9), "reference_time": self.run, "now": timezone.now()}
+        self.assertFalse(retention.releases(self.feed.collection, **asked))
+
+    def test_once_the_store_holds_it_whole_it_does(self):
+        self.hold("temperature_2m", 3, 6, run=self.newer)
+
+        self.harvest()
+
+        self.assertEqual(self.runs_held(), [self.newer])
+        self.assertEqual(self.record(self.newer).closed_by, RunIngestion.Closer.MANUAL)
+
+
 class PastForecastsTests(_Settings, TestCase):
     """A run that began four hours ago: its steps at 0 and 3 hours are past, the one at 6 is to come."""
 
@@ -275,6 +315,83 @@ class PastForecastsTests(_Settings, TestCase):
         self.assertEqual(self.leads(), [])
         self.assertEqual((self.record().is_complete, self.record().revision), (True, 0))
         self.assertEqual(self.upstream.runs_asked, [set()])
+
+    def never_whole(self):
+        """The store never holds the run's last step, whose time passes too."""
+        self.upstream.steps_per_run = 4
+        self.hold("temperature_2m", 0, 3, 6)
+        self.harvest()
+        self.assertTrue(self.record().is_open)
+        self.assertEqual(self.leads(), [6])
+
+    def test_a_run_never_whole_is_not_closed_once_all_its_steps_are_past(self):
+        self.never_whole()
+
+        self.harvest_later(10)
+
+        self.assertEqual(self.leads(), [])
+        self.assertIsNone(self.record())
+        self.assertFalse(RunIngestionClosed.objects.exists())
+
+    def test_nor_asked_about_again_but_by_a_recheck(self):
+        self.never_whole()
+        self.harvest_later(10)
+        for recheck, asked in ((False, set()), (True, {self.run}), (False, set())):
+            self.upstream.runs_asked.clear()
+
+            self.harvest_later(11, recheck=recheck)
+
+            self.assertEqual(self.upstream.runs_asked, [asked])
+            self.assertIsNone(self.record())
+
+    def test_a_run_first_seen_when_wholly_past_is_not_asked_about_twice(self):
+        self.hold_run("temperature_2m")
+        self.harvest_later(8)
+        self.upstream.runs_asked.clear()
+
+        self.harvest_later(9)
+
+        self.assertEqual(self.upstream.runs_asked, [set()])
+        self.assertIsNone(self.record())
+
+    def test_a_run_never_whole_comes_back_when_past_forecasts_are_kept(self):
+        self.never_whole()
+        self.harvest_later(10)
+        self.keep(past=True)
+
+        self.harvest_later(11)
+
+        self.assertEqual(self.leads(), [0, 3, 6])
+        self.assertTrue(self.record().is_open)
+
+    def test_what_was_dropped_stays_released_until_it_is_indexed_again(self):
+        self.keep(past=True)
+        self.hold_run("temperature_2m")
+        self.harvest()
+        self.keep(past=False)
+        self.harvest()
+        self.keep(past=True)
+
+        def released(lead):
+            return retention.releases(
+                self.feed.collection,
+                time=self.run + hours(lead),
+                reference_time=self.run,
+                now=timezone.now(),
+                variable=self.temperature,
+                until=self.run + hours(lead),
+            )
+
+        self.assertEqual([released(0), released(3), released(6)], [True, True, False])
+        self.upstream.release("temperature_2m", self.run, run=self.run)
+
+        self.harvest()
+
+        self.assertEqual(self.leads(), [3, 6])
+        self.assertEqual([released(0), released(3)], [True, False])
+        self.upstream.release("temperature_2m", self.run + hours(3), run=self.run)
+        self.harvest(recheck=True)
+        self.assertEqual([released(0), released(3)], [True, False])
 
     def test_ticking_it_brings_back_what_the_window_holds(self):
         self.hold_run("temperature_2m")
@@ -366,6 +483,19 @@ class SeveralFeedsTests(_Settings, TestCase):
 
         self.harvest_other()
 
+        self.assertEqual(self.leads(variable=self.wind), [0, 3, 6])
+
+    def test_nor_does_one_closed_by_hand_that_is_whole_for_the_other_only(self):
+        self.hold_run("temperature_2m", run=self.newer)
+        self.hold("wind_u_10m", 0, run=self.newer)
+        self.harvest_other()
+        self.record(self.newer).close(RunIngestion.Closer.MANUAL)
+
+        for _again in range(2):
+            self.harvest()
+            self.harvest_other()
+
+        self.assertEqual(self.leads(), [])
         self.assertEqual(self.leads(variable=self.wind), [0, 3, 6])
 
     def test_nor_does_one_the_other_feed_closes_as_this_one_ends(self):
@@ -475,11 +605,31 @@ class WhoIsAskedTests(_Settings, TestCase):
 
     def test_a_missing_step_was_dropped_but_a_file_of_the_collection_is_not_retired(self):
         self.keep(past=False)
-        past = timezone.now() - hours(1)
+        self.hold("temperature_2m", 0, 30)
+        self.keep(past=True)
+        self.harvest()
+        self.keep(past=False)
+        self.harvest()
+        past = self.run
         asked = {"reference_time": self.run, "now": timezone.now()}
 
         self.assertTrue(retention.releases(self.feed.collection, time=past, **asked))
         self.assertFalse(retention.retires(self.feed.collection, valid_time_end=past, **asked))
+
+    def test_the_runs_dropped_are_told_in_a_fixed_number_of_queries(self):
+        self.keep(latest_only=True)
+        runs = [self.run + hours(n) for n in (0, 6, 12)]
+        for run in runs:
+            self.hold_run("temperature_2m", run=run)
+        self.harvest()
+        collection = Collection.objects.get(pk=self.feed.collection.pk)
+
+        with CaptureQueriesContext(connection) as one:
+            retention.released_runs(collection, runs[:1], timezone.now())
+        with self.assertNumQueries(len(one)):
+            never_harvested = self.run + hours(3)
+            released = retention.released_runs(collection, [*runs, never_harvested], timezone.now())
+        self.assertEqual(released, set(runs[:2]))
 
     def test_a_feed_deleted_leaves_its_forecast_as_it_is_with_past_forecasts_kept(self):
         """Core takes over then, by the same settings."""
