@@ -13,7 +13,8 @@ upstream store into memory and read from there (ADR 0044 §9).
 
 That is a fine thing to answer *not yet* to. What it must not do is make the
 answer permanent, which is what happens when GDAL is left to cache the failed
-lookup (see :mod:`app.vsicurl`). So a failed open is always followed by
+lookup (see :mod:`app.vsicurl`). Nor may a success be: a COG rewritten at its
+key is read again once Django says its data changed (:mod:`app.freshness`). So a failed open is always followed by
 dropping GDAL's memory of it, and the reader here is the one place that
 happens — it is the seam every route already shares.
 """
@@ -26,7 +27,7 @@ from rio_tiler.constants import WGS84_CRS
 from rio_tiler.errors import PointOutsideBounds
 from rio_tiler.io import Reader
 
-from app import longitudes, store, vsicurl
+from app import freshness, longitudes, store, vsicurl
 
 # Not merely a setting this module happens to read: no read below is correct
 # without it, because GDAL would otherwise cache a listing of the directory
@@ -96,6 +97,14 @@ class ResilientReader(Reader):
     """
 
     def __attrs_post_init__(self):
+        try:
+            self._prepare()
+        except BaseException:
+            # Nobody holds a reader that failed to open, to close it.
+            self._ctx_stack.close()
+            raise
+
+    def _prepare(self):
         self._open()
         view, self._from_180_west = self._ctx_stack.enter_context(longitudes.from_180_west(self.dataset))
         if view is not None:
@@ -112,6 +121,10 @@ class ResilientReader(Reader):
             self.dataset = self._ctx_stack.enter_context(store.open_field(self.input))
             super().__attrs_post_init__()
             return
+
+        if isinstance(self.input, freshness.CogSource):
+            source, self.input = self.input, self.input.address
+            self._ctx_stack.enter_context(freshness.reading(source))
 
         try:
             super().__attrs_post_init__()

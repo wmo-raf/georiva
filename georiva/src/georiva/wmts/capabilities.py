@@ -44,6 +44,7 @@ from georiva.core.machine_plane import (
     wmts_rest_featureinfo_template,
     wmts_rest_tile_template,
 )
+from georiva.core.machine_plane.palette_cache import DEFAULT_STYLE_NAME
 from georiva.core.models import Asset, Collection, Variable
 from georiva.core.storage.asset_location import drawable_q
 from georiva.core.utils import get_full_url_by_request, iso_utc_z
@@ -286,7 +287,8 @@ def _append_layer(contents, request, variable, dimensions, api_key=None):
     # would not render is exactly the silent lie ADR 0023 rules out. A
     # variable with no styles at all keeps a placeholder entry instead: the
     # document needs a default, and the styleless tile route already renders
-    # the variable's default.
+    # the variable's default. A style whose slug is ``default`` is listed like
+    # any other, and every binding draws that style by the name (#1080).
     styles = list(variable.styles.all())
     for named in styles:
         attributes = {"isDefault": "true"} if named.is_default else {}
@@ -295,7 +297,7 @@ def _append_layer(contents, request, variable, dimensions, api_key=None):
         ET.SubElement(style, _ows("Identifier")).text = named.slug
     if not styles:
         style = ET.SubElement(layer, _wmts("Style"), {"isDefault": "true"})
-        ET.SubElement(style, _ows("Identifier")).text = "default"
+        ET.SubElement(style, _ows("Identifier")).text = DEFAULT_STYLE_NAME
 
     ET.SubElement(layer, _wmts("Format")).text = TILE_FORMAT
 

@@ -19,6 +19,10 @@ Warming a variable always rewrites the alias from whichever style is default
 at that moment — if the alias ever diverges from the default's own key, that
 is a bug in the default-flip signal, not a feature.
 
+The key ending ``:default`` is always written (#1080). A style with that slug has
+it, as any style has its own; where there is none it is a second alias of the
+default style, because ``default`` is how a WMTS client asks for that.
+
 Value format (JSON):
   With a style:    {"vmin": 263.15, "vmax": 313.15, "scale_type": "linear", "curve": "linear",
                     "colormap": {"0": [r,g,b,a], ...}, "scale": 1.0, "offset": -273.15, "unit": "degC"}
@@ -34,6 +38,9 @@ Value format (JSON):
   ``offset`` and ``unit`` are for the numbers Titiler answers with — a point
   read, GetFeatureInfo — which it serves as ``value·scale + offset`` in ``unit``
   (§15).
+  ``texture_version`` and ``style_version`` are the tokens of what an encoded
+  texture and a colorized preview are drawn with, as their URLs' ``v=`` spells
+  them: Titiler lets a picture be cached only under a ``v`` naming them (#1080).
   A catalog in ``display`` clip mode adds ``"boundary"``: a GeoJSON geometry the
   tile server crops tiles to (ADR 0038).
 """
@@ -49,6 +56,9 @@ from .colour_table import as_colormap, colour_table, encoding_curve
 logger = logging.getLogger(__name__)
 
 PALETTE_KEY_PREFIX = "georiva:palette"
+
+#: The style name every Variable answers to: its style with this slug, or its default style where it has none (#1080).
+DEFAULT_STYLE_NAME = "default"
 
 
 def get_palette_cache_key(
@@ -72,6 +82,9 @@ def build_variable_payload(variable, style=None) -> dict:
     Range and scale always come from the variable — styles differ only in
     their colormap (ADR 0023).
     """
+    from .addresses import render_config_token, style_version_token
+
+    style = style if style is not None else variable.default_style
     payload = {
         "vmin": variable.value_min,
         "vmax": variable.value_max,
@@ -80,9 +93,10 @@ def build_variable_payload(variable, style=None) -> dict:
         "scale": variable.scale,
         "offset": variable.offset,
         "unit": variable.unit.symbol,
+        "texture_version": render_config_token(variable),
+        "style_version": style_version_token(variable, style),
     }
 
-    style = style if style is not None else variable.default_style
     if style:
         # The style's colour table, the one the browser is handed too (#785).
         payload["colormap"] = as_colormap(colour_table(variable, style))
@@ -124,6 +138,10 @@ def display_boundary(catalog) -> dict | None:
 def variable_cache_key(variable, style=None) -> str:
     """The Redis key holding ``variable``'s rendering config — the styleless
     alias, or ``style``'s own segmented key when one is given."""
+    return _style_name_key(variable, style.slug if style is not None else None)
+
+
+def _style_name_key(variable, name: str | None) -> str:
     from georiva.core.machine_plane import org_slug_of
 
     collection = variable.collection
@@ -132,19 +150,22 @@ def variable_cache_key(variable, style=None) -> str:
         collection.catalog.slug,
         collection.slug,
         variable.slug,
-        style.slug if style is not None else None,
+        name,
     )
 
 
 def warm_variable(variable_pk) -> list[str] | None:
     """Write one Variable's rendering config to Redis: the styleless alias
-    plus one segmented key per style. Returns the list of keys written.
+    plus one segmented key per style, and one for the name ``default``. Returns the list of keys written.
 
     Takes a key and reads the row itself, never an instance: one a caller has
     held since before a style was added still says there is none, and warming
     from it would take the colours out of the alias (#1079).
 
-    Returns ``None`` if there is no such Variable or the write failed, which is
+    A Variable switched off is offered nowhere, so its keys are dropped instead
+    (#1080), whatever asked for the warming. Switching it back on writes them all.
+
+    Returns ``None`` if there is no such active Variable or the write failed, which is
     also what tells :func:`warm_all` not to treat the keys as live: keys it
     could not write are not ones it should protect from the sweep.
     """
@@ -161,7 +182,13 @@ def warm_variable(variable_pk) -> list[str] | None:
         )
         if variable is None:
             return None
-        entries = {variable_cache_key(variable): build_variable_payload(variable)}
+        if not variable.is_active:
+            prune_variable(variable)
+            return None
+        alias = variable_cache_key(variable)
+        entries = {alias: build_variable_payload(variable)}
+        # A style of that name replaces it below.
+        entries[_style_name_key(variable, DEFAULT_STYLE_NAME)] = entries[alias]
         for style in variable.styles.all():
             entries[variable_cache_key(variable, style)] = build_variable_payload(variable, style)
         redis_conn = get_redis_connection("default")
@@ -184,17 +211,17 @@ def warm_catalog(catalog_pk) -> None:
 
     The display boundary rides in each (ADR 0038), so a change to what the catalog
     clips to changes how all of them draw. A renamed catalog renames both of a
-    Variable's keys, so its Remote assets are published again as well.
+    Variable's keys, so its Remote assets are published again as well, and its data versions.
     """
     from georiva.core.models import Variable
 
-    from .remote_assets import publish_variable
+    from .data_versions import publish_drawn_assets
 
     variables = Variable.objects.filter(collection__catalog=catalog_pk, is_active=True).select_related(
         "collection__catalog__organisation"
     )
     for variable in variables:
-        publish_variable(variable)
+        publish_drawn_assets(variable, versions_if_missing=True)
         warm_variable(variable.pk)
 
 
@@ -204,8 +231,8 @@ def warm_catalog_on_commit(catalog_pk) -> None:
 
 
 def prune_variable(variable) -> None:
-    """Drop one Variable's rendering config from Redis, for its deletion —
-    the styleless alias and every per-style key under it.
+    """Drop one Variable's rendering config from Redis, once deleted or switched
+    off — the styleless alias and every per-style key under it.
 
     Best-effort like :func:`warm_variable`: the variable may be mid-cascade
     with its collection already gone, in which case the keys cannot even be
@@ -286,10 +313,12 @@ def warm_all() -> None:
     """Warm all active Variables. Called on Django startup.
 
     Also publishes where each Variable's Remote assets are: the other half of
-    what Titiler reads from Redis rather than from Django (``remote_assets``).
+    what Titiler reads from Redis rather than from Django (``remote_assets``),
+    and which data each of its timesteps holds (``data_versions``).
     """
     from georiva.core.models import Variable
 
+    from . import data_versions
     from .remote_assets import publish_all
 
     warmed = 0
@@ -309,3 +338,4 @@ def warm_all() -> None:
     )
 
     publish_all()
+    data_versions.publish_all()

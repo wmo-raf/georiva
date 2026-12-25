@@ -24,6 +24,7 @@ from urllib.parse import urlencode
 
 from django import forms
 from django.core.exceptions import ValidationError
+from django.db.models import prefetch_related_objects
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -66,6 +67,7 @@ START_SCRATCH = "scratch"
 #: styling page at exactly the moment it is not one.
 PREVIEW_NO_DATA = "no-data"
 PREVIEW_NO_BOUNDS = "no-bounds"
+PREVIEW_SWITCHED_OFF = "switched-off"
 
 
 class VariableRangeForm(forms.Form):
@@ -354,6 +356,9 @@ def _preview_context(variable):
     clipped color; the panel says so rather than letting the operator read the
     clipping as a broken ramp.
     """
+    if not variable.is_active:
+        # The tile server draws nothing for it (#1080).
+        return {"unavailable": PREVIEW_SWITCHED_OFF, "config": None}
     item = Item.objects.latest_for_variable(variable)
     if item is None:
         return {"unavailable": PREVIEW_NO_DATA, "config": None}
@@ -381,6 +386,8 @@ def _preview_frame(item, variable):
     them, so the page never reformats a timestamp in another locale or zone. They
     are the public pages' dates, for the Collection's time resolution and in UTC.
     """
+    # Read once, for both its address and its bounds.
+    prefetch_related_objects([item], "assets")
     return {
         "itemPk": item.pk,
         "textureUrl": titiler_encoded_preview_url(item, variable),

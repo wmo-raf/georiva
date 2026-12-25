@@ -28,6 +28,7 @@ from typing import Protocol
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import urllib3
+from rasterio.errors import CRSError
 
 from georiva.core.selection import Selection, field_key, index_of
 from georiva.core.time_statistic import Declared, from_store_array
@@ -41,6 +42,7 @@ from georiva.core.values.store import (
     unpacked,
     why_array_misplaced,
 )
+from georiva.geoprocessing.placement import is_lon_lat
 
 logger = logging.getLogger(__name__)
 
@@ -640,12 +642,21 @@ def _axis_values(dimension: dict, size: int | None) -> tuple[str | int | float, 
 def _reference_system(value) -> str:
     """A dimension's reference system as one short string: an EPSG code or a
     name as given. A whole definition (PROJJSON, WKT) is not kept: that it is
-    there at all says the grid is not plain latitude and longitude."""
+    there at all says the grid is not plain latitude and longitude. The text of one is kept only where it is, since
+    one of a rotated pole names WGS84 too, as what it is turned from (#1080)."""
     if isinstance(value, bool) or value is None:
         return ""
     if isinstance(value, int):
         return f"EPSG:{value}"
-    return value.strip()[:100] if isinstance(value, str) else "defined"
+    if not isinstance(value, str):
+        return "defined"
+    if any(mark in value for mark in "[{+"):
+        try:
+            if not is_lon_lat(value.strip()):
+                return "defined"
+        except CRSError:
+            pass
+    return value.strip()[:100]
 
 
 def collection_named(

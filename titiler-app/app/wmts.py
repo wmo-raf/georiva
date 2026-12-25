@@ -40,11 +40,10 @@ import httpx
 import morecantile
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from rio_tiler.errors import PointOutsideBounds
 from starlette.concurrency import run_in_threadpool
 
 from app import dependencies
-from app.boundary import contains as boundary_contains
+from app.boundary import inside_mask
 
 logger = logging.getLogger(__name__)
 
@@ -75,12 +74,11 @@ INFO_FORMAT = "application/json"
 #: sees rather than on it.
 TILE_GRID = morecantile.tms.get(TILE_MATRIX_SET)
 
-#: What the capabilities document advertises as the default style's
-#: identifier, and what dimension-ignorant clients send on their own: both
-#: resolve to the styleless request, whose Redis key is the alias Django keeps
-#: mirroring the actual default (ADR 0023). Only an *unknown* style is a hard
-#: 404 — these two spellings are the default, not a fallback to it.
-DEFAULT_STYLE_ALIASES = ("", "default")
+#: The style name every layer answers to: its style of that name, or its
+#: default style where it has none (#1080). Which of the two is Django's
+#: knowledge, so the name is forwarded like any other and Django keeps the
+#: config under it; it matters here only for the wording of a refusal.
+DEFAULT_STYLE_NAME = "default"
 
 #: Every path segment this shim splices into another URL must be slug-shaped:
 #: the org it was dialled on, and the three parts of ``LAYER``. Deliberately
@@ -314,13 +312,12 @@ def _validate_tile_choices(params: dict[str, str]) -> None:
 
 
 def _resolve_style(params: dict[str, str]) -> str | None:
-    """The style a request names, with the two default spellings resolved away.
+    """The style a request names; an empty one is none, and so the default style.
 
     Read the same way by both operations that take one, so a client cannot be
     shown one rendering and told the value of another (ADR 0023).
     """
-    style = params.get("style", "")
-    return None if style in DEFAULT_STYLE_ALIASES else style
+    return params.get("style") or None
 
 
 def _time_query(params: dict[str, str]) -> dict[str, str]:
@@ -356,7 +353,7 @@ def _translate_tile_error(status_code: int, detail: str, style: str | None) -> W
             # stranger — that distinction is catalog knowledge this service
             # deliberately lacks — so a styled request names both suspects and
             # no locator, rather than accusing the style of the layer's crime.
-            if style:
+            if style and style != DEFAULT_STYLE_NAME:
                 locator, text = None, "Unknown layer, or unknown style for it"
             else:
                 locator, text = "LAYER", "Unknown layer"
@@ -420,7 +417,9 @@ async def _dispatch_get_tile(request: Request, org_slug: str, params: dict[str, 
     resp = await _reenter(request, path, query)
 
     if resp.status_code == 200:
-        return Response(resp.content, media_type=resp.headers.get("content-type", TILE_FORMAT))
+        # An empty tile says that no cache may keep it (``app.outside``).
+        kept = {name: resp.headers[name] for name in ("cache-control",) if name in resp.headers}
+        return Response(resp.content, media_type=resp.headers.get("content-type", TILE_FORMAT), headers=kept)
     raise _translate_tile_error(resp.status_code, _detail_of(resp), style)
 
 
@@ -495,6 +494,14 @@ def _pixel_lonlat(zoom: int, row: int, col: int, i: int, j: int) -> tuple[float,
     return lon, lat
 
 
+def _is_drawn(boundary: dict, zoom: int, row: int, col: int, i: int, j: int) -> bool:
+    """Whether the tile is drawn at pixel ``(i, j)`` by a map cropped to ``boundary``, read off the tile's own mask."""
+    matrix = TILE_GRID.matrix(zoom)
+    bounds = TILE_GRID.xy_bounds(morecantile.Tile(x=col, y=row, z=zoom))
+    mask = inside_mask(boundary, bounds, TILE_GRID.rasterio_crs, (matrix.tileHeight, matrix.tileWidth))
+    return bool(mask[j, i])
+
+
 async def _tile_config_for(address: tuple[str, str, str, str], style: str | None) -> dict:
     """The rendering config for this layer, resolved as a tile request resolves it.
 
@@ -541,8 +548,8 @@ async def _read_point(
     because the point route converts it (``app.served``).
 
     ``None`` is the answer to a click that found no data — a nodata pixel,
-    which arrives already masked, or a point outside the COG's own footprint,
-    which the reader refuses. Neither is an error: a forecaster clicking the
+    or a point outside the COG's own footprint. The point route answers both
+    with no value. Neither is an error: a forecaster clicking the
     sea beside a land-only grid has done nothing wrong, and legacy identify
     tools read an error as a broken layer (#363). A *missing* file is
     different and stays a 404, because that is a TIME/REFTIME the archive does
@@ -553,11 +560,7 @@ async def _read_point(
     # asked under the style that was resolved, whose key is the one that exists.
     if style:
         query = {**query, "style": style}
-    try:
-        resp = await _reenter(request, path, query)
-    except PointOutsideBounds:
-        return None
-
+    resp = await _reenter(request, path, query)
     if resp.status_code != 200:
         raise _translate_tile_error(resp.status_code, _detail_of(resp), style)
 
@@ -610,7 +613,7 @@ async def _identify(
     # there answers what the map shows. Only the visualization plane does this;
     # the data underneath is whole.
     boundary = config.get("boundary")
-    if boundary and not boundary_contains(boundary, lon, lat):
+    if boundary and not await run_in_threadpool(_is_drawn, boundary, zoom, row, col, i, j):
         value = None
     else:
         value = await _read_point(request, address, lon, lat, query, style)

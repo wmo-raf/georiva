@@ -99,7 +99,6 @@ class TestTheTexture:
         response = client.get(PATH, params=QUERY)
 
         assert response.headers["x-image-unscale"] == f"{LO},{HI}"
-        assert "immutable" in response.headers["cache-control"]
 
     def test_it_works_for_a_regional_grid(self, client, fake_redis, seed_cog):
         region = (27.0, -4.5, 40.5, 5.5)

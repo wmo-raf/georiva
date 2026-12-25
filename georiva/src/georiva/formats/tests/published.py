@@ -14,6 +14,7 @@ from rasterio.crs import CRS
 from rasterio.warp import transform
 
 from georiva.core.models import Catalog, Collection, Unit, Variable
+from georiva.geoprocessing.placement import is_lon_lat
 from georiva.ingestion.asset_writer import AssetWriter
 from georiva.ingestion.clipper import BoundaryClipper
 from georiva.ingestion.extractor import VariableExtractor
@@ -31,7 +32,7 @@ def place(lats, lons) -> np.ndarray:
 
 def place_in(crs, ys, xs) -> np.ndarray:
     """``place`` over a grid in ``crs``: each cell's own latitude and longitude, wherever its CRS puts it."""
-    if CRS.from_user_input(crs).is_geographic:
+    if is_lon_lat(crs):
         return place(ys, xs)
     x, y = np.meshgrid(xs, ys)
     lons, lats = transform(crs, "EPSG:4326", x.ravel(), y.ravel())

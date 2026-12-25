@@ -43,6 +43,8 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   each; `open_web_app_item(plugin)` links to where a plugin's app is served
 │   ├── machine_plane/        # Where the tenant travels in the address (ADR 0013/0015)
 │   │                         #   addresses.py, auth_view.py, config_view.py, palette_cache.py,
+│   │                         #   data_versions.py (which data each timestep holds: whoever writes an Asset's row with a
+│   │                         #   queryset `update` publishes it, #1080),
 │   │                         #   remote_assets.py (where Titiler finds a Remote asset, ADR 0043, or a Store
 │   │                         #   asset's store, array and pins, ADR 0044 §9)
 │   ├── lead_times.py         # A lead time written out exactly: `lead_label` ("+1h30min"; an Item's own is `item.lead_label`)
@@ -200,7 +202,9 @@ georiva/src/georiva/          # Main Django application
 │   └── product_templates.py  # Core's generic templates (climatologies); domain ones live in their plugin
 ├── geoprocessing/            # Pure compute library — no Django, no storage, no request layer
 │                             #   algebra.py, calendar.py, placement.py (a raster's extent in longitude and
-│                             #   latitude; its own edges are never cut), regrid.py, temporal.py, wind.py, zonal.py
+│                             #   latitude; its own edges are never cut; `is_lon_lat`, never rasterio's `is_geographic`, says
+│                             #   whether a CRS is in them — Titiler's copy: `app/longitudes.py`, change both together),
+│                             #   regrid.py, temporal.py, wind.py, zonal.py
 ├── organisations/            # Multi-tenancy (ADR 0011–0018)
 │   ├── ownership.py          # scope_rows / belongs_to_active_org — the tenancy choke point
 │   ├── access.py             # may_see_private, require_active_org
@@ -335,7 +339,8 @@ Defined in `api/urls.py`:
   run is incomplete until it closes again; ADR 0026). `?valid_times=1` adds each run's valid times and
   `?reference_time=<iso>` narrows the listing to one run — the bounded answer EDR's windowed `x-georiva.runs` points at.
   `?variable=<slug>` narrows each run's times to the steps holding a drawable asset for that variable (an
-  accumulation has no step 0; #896) — a timeline per layer, not per run
+  accumulation has no step 0; #896) — a timeline per layer, not per run — and adds `data_versions`, one for each of
+  `valid_times`, which a client writing its own texture address puts in `v=` after the render token (#1080)
 - `/api/analysis/` — Analysis API (e.g. `timeseries/point`, `timeseries/area`); `POST area-statistics/` has one asset's
   zonal statistics at one boundary level computed for the item page's area map, if they are not there yet (ADR 0065),
   and answers with what to draw: the statistic the Variable's Styling page chose, its stops and its legend

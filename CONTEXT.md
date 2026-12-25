@@ -955,12 +955,19 @@ The services that answer without a resolvable Host — Titiler and Martin — pl
 back on (`/api/tile-config/{org}/…` and `/api/wmts/{org}/WMTSCapabilities.xml`). They read object storage and the
 database directly, so nothing resolves an Organisation from a hostname there and nothing tries: the Organisation travels
 in the address instead (`/titiler/{org}/{catalog}/{collection}/{variable}/…`, `/titiler/{org}/wmts`, Martin's required
-`org`/`catalog`/`collection` params, `georiva:palette:{org}:…`). This is the *only* place a path names the tenant, and
+`org`/`catalog`/`collection`/`variable` params, `georiva:palette:{org}:…`). This is the *only* place a path names the tenant, and
 for the one reason that justifies it — there is no Host to disagree with. Django decides which Organisation and writes
 every such URL through `core/machine_plane/addresses.py`, from a row it already resolved from the Host; Titiler and
 Martin concatenate and join. Guarded by the **Tile gateway** below, which is what makes the Visibility tier mean
 anything here. See ADR 0013.
 _Avoid_: tile plane, internal API, server-to-server tenancy
+
+**Data version**:
+Which data a drawable Asset holds: a short hash of its row's `modified` and `checksum`, new each time the data is
+written again, though the file keeps its key. It is the second half of a preview's or texture's `v=`, and Django
+publishes it for each timestep in Redis (`core/machine_plane/data_versions.py`), where Titiler sees that a COG it has
+read was rewritten and reads it again (ADR 0021, #1080).
+_Avoid_: etag, cache buster, revision
 
 **Tile gateway**:
 The nginx `auth_request` that decides whether a machine-plane request may be proxied at all. Before serving a
@@ -968,10 +975,11 @@ Titiler or Martin URL, nginx subrequests Django's internal `/internal/tile-auth/
 request line and the caller's own credentials (session cookie, `Authorization`, `X-API-Key`, `?api_key=`); Django reads the
 address through `machine_plane.scope_of` — the inverse of the URL builders beside it — checks the org segment
 against the Host, and answers from the same `public()` / `visible_to()` vocabulary every other serving plane uses.
+Every Variable the address draws from must also be active: one switched off is refused, stored pictures included.
 Titiler and Martin gain no tenancy logic, which is the property it exists to preserve. Denials are 403 on the wire
 (all `auth_request` understands) and 404 to the caller; a broken key stays 401. Both carry an OWS
 ExceptionReport body on the WMTS KVP endpoint alone, whose clients parse nothing else, and nginx's own error page
-everywhere else. Cached ~60s per collection-and-credential, so revocation lags on tiles and nowhere else.
+everywhere else. Cached ~60s per variable-and-credential, so revocation lags on tiles and nowhere else.
 See ADR 0015.
 _Avoid_: tile auth middleware, tile permission check, signed tile URL
 
@@ -1198,7 +1206,8 @@ _Avoid_: visualization settings, palette editor (for the per-variable act)
 The optional `?style=<slug>` query param on machine-plane URLs; omission means the default style. Style is a
 rendering parameter, not an addressable resource — no tenancy, no route changes; URLs still built only through
 `addresses.py`. Colorized outputs carry a per-style version token extending ADR 0021's scheme; the Redis key gains
-a style segment with the styleless key as the default's alias. Discovery via the tile-config `styles` index and the
+a style segment with the styleless key as the default's alias. The name `default` is never unknown: it is the style
+with that slug, or the default style where there is none. Discovery via the tile-config `styles` index and the
 STAC Render extension (`renders`): the default style's render entry carries a vendor `georiva:default: true` marker —
 the Render spec has no vocabulary for "served when unnamed" — and items reference render names without repeating the
 collection's colormaps. See ADR 0023.

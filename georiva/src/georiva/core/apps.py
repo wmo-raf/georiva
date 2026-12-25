@@ -1,17 +1,24 @@
 import logging
+from functools import partial
 
 from django.apps import AppConfig
+from django.db import transaction
 from django.db.models.signals import post_delete, post_save, pre_delete
 
 logger = logging.getLogger(__name__)
 
 
 def on_variable_save(sender, instance, **kwargs):
-    from georiva.core.machine_plane.palette_cache import warm_variable_on_commit
-    from georiva.core.machine_plane.remote_assets import publish_variable
+    """Publish what Titiler draws the variable with, once the save commits.
 
-    # The hash first: Titiler reads it on every tile of a variable it can render.
-    publish_variable(instance)
+    One switched off, which is asked of its row, has its render config and its
+    Remote assets dropped instead. Its data versions stay: they draw nothing by
+    themselves, and are right if it is switched back on."""
+    from georiva.core.machine_plane.data_versions import publish_drawn_assets
+    from georiva.core.machine_plane.palette_cache import warm_variable_on_commit
+
+    # The hashes first: Titiler reads them on every tile of a variable it can render.
+    transaction.on_commit(partial(publish_drawn_assets, instance, versions_if_missing=True), robust=True)
     warm_variable_on_commit(instance.pk)
 
 
@@ -58,18 +65,28 @@ def on_style_delete(sender, instance, **kwargs):
 def on_variable_delete(sender, instance, **kwargs):
     """A deleted variable's render config must not outlive it until the next
     sweep — the old missing-delete-signal gap."""
+    from georiva.core.machine_plane import data_versions
     from georiva.core.machine_plane.palette_cache import prune_variable
     from georiva.core.machine_plane.remote_assets import withdraw_variable
 
     prune_variable(instance)
     withdraw_variable(instance)
+    data_versions.withdraw_variable(instance)
 
 
 def on_asset_save(sender, instance, **kwargs):
-    """Keep Titiler's word on where a Remote asset is current (ADR 0043 §3)."""
+    """Keep Titiler's word current on where a Remote asset is (ADR 0043 §3) and which data an asset holds (#1080)."""
+    from georiva.core.machine_plane.data_versions import publish_asset_on_commit
     from georiva.core.machine_plane.remote_assets import publish_asset
 
     publish_asset(instance)
+    publish_asset_on_commit(instance)
+
+
+def before_asset_delete(sender, instance, **kwargs):
+    from georiva.core.machine_plane.data_versions import withdraw_asset_on_commit
+
+    withdraw_asset_on_commit(instance)
 
 
 def on_asset_delete(sender, instance, **kwargs):
@@ -219,6 +236,7 @@ class CoreConfig(AppConfig):
         post_delete.connect(on_asset_deleted, sender=Asset)
         post_save.connect(on_asset_save, sender=Asset)
         post_delete.connect(on_asset_delete, sender=Asset)
+        pre_delete.connect(before_asset_delete, sender=Asset)
 
         # A collection's extent follows its items, once per transaction and after it (#1074).
         from .extent_recalculation import request_recalculation

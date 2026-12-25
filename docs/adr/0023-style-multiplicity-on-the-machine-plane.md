@@ -88,3 +88,20 @@ their URLs cannot be trusted across a palette edit.
   a new URL rather than a stale entry. `public` is deliberate: nginx will not
   store `private`, Titiler cannot tell a private collection (and must not
   learn to), and `auth_request` still runs on every request, hit or miss.
+  *Since #1080 the token is `{style token}-{data version}` and Titiler checks it: `immutable` only when it names the
+  style, range and data drawn, `no-store` otherwise (ADR 0021, last amendment).*
+
+## Amendment (#1080): a style named `default`
+
+`default` is what a WMTS client sends for "the default style", and also a slug a style may have: derived products and
+feeds seed one. Once another style is made the default, the capabilities listed `default` as an ordinary style, the
+REST route drew it, and KVP `GetTile` and `GetFeatureInfo` answered with the default style instead.
+
+- **The name means the style with that slug, and the default style only where the variable has none.** Every address
+  that takes `?style=` answers so: tile-config, the tile and identify routes, and both WMTS bindings.
+- **Django decides which it is.** Warming a variable always writes the key ending `:default`, as that style's own or as
+  a second alias of the default. The WMTS shim forwards the name like any other. Trying it and falling back in the shim
+  was rejected: it cannot tell a missing style from a cold cache, and would ask Django again for every tile.
+- **Reserving the slug was rejected.** It would rename styles already stored and break the URLs clients saved.
+- Any other unknown slug is still a 404. The keys are written at the first start after the upgrade; nothing stored
+  changes.

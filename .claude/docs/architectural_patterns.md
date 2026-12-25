@@ -120,6 +120,17 @@ Access via import: `from georiva.core.storage import storage`
   callback answers `?time=` with `remote_href` as the miss path, `public`-only. A Store asset's value is instead
   `store_entry` as JSON — store, array, and the harvesting feed's `pinned_chunk_locations` — answered on the miss
   path as `remote_store`; Titiler selects the run and step by value among the store's coordinates (ADR 0044 §9)
+- **Which data a timestep holds** (ADR 0021's last amendment, #1080): a rewritten COG keeps its key, so Django publishes a
+  data version per timestep (`core/machine_plane/data_versions.py`) and Titiler makes GDAL forget the address when it
+  changed (`titiler-app/app/freshness.py`). `AssetMaterializer.write_cog` marks the timestep before it overwrites, and
+  an `Asset` save publishes on commit; code that writes Asset rows with `update` calls `data_versions.publish_drawn_assets`,
+  which publishes the Remote assets too.
+  A picture's `v=` is `{render token}-{data version}`, spelled by `addresses.py` and checked by
+  `titiler-app/app/middleware.py`: change both together
+- **A switched-off Variable is told to Titiler by silence** (#1080): `warm_variable` and `publish_remote_assets`
+  read `is_active` from the row and drop its palette keys and its remote-assets hash when it is off, and the callback
+  answers 404. Publish through those two, never by writing a key yourself. Its data versions are kept: they draw nothing
+  without a render config, and are right when it is switched back on
 - **Titiler reads a store itself** (`titiler-app/app/store.py`, ADR 0044 §9, §11): it discards the repository's own
   virtual chunk containers and builds anonymous ones for the pinned `s3://`/`gs://` prefixes only. This restates
   core across the process boundary — `store.open_repository` ↔ `harvest/upstream.open_repository`,
@@ -128,7 +139,7 @@ Access via import: `from georiva.core.storage import storage`
   `_axes`, `repository_storage`, `refused_place`), which `harvest/upstream.py` also reads stores through — and a
   change to one must touch the other; tests on each side assert the container override. A harvest republishes its
   mapped Variables at the end of a run; an `Asset` save or delete updates its one field. Anything else that
-  rewrites hrefs with `.update()` must call `publish_variable`. Timeseries read local and Remote assets alike by
+  rewrites hrefs with `.update()` must call `publish_drawn_assets`. Timeseries read local and Remote assets alike by
   Direct read through the read module (`core/values/`: `session.point_series` / `area_series`, ADR 0046 §10,
   ADR 0058)
 

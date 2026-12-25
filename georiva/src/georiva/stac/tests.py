@@ -303,6 +303,59 @@ class STACSearchCollectionIdTests(TestCase):
         self.assertEqual(self._matched("nope/precip"), 0)
 
 
+class STACSwitchedOffVariableTests(TestCase):
+    """A variable switched off is offered nowhere, the files it already has included (#1080)."""
+
+    def setUp(self):
+        dial_org(self.client)
+        tree = make_org_tree(make_organisation())
+        self.collection, self.item, self.off = tree["collection"], tree["item"], tree["variable"]
+        Collection.objects.filter(pk=self.collection.pk).update(visibility=Collection.Visibility.PUBLIC)
+        self.kept = []
+        for slug in ("rain", "wind"):
+            variable = Variable.objects.create(
+                collection=self.collection,
+                name=slug,
+                slug=slug,
+                source_unit=self.off.unit,
+                unit=self.off.unit,
+                value_min=0,
+                value_max=50,
+            )
+            Asset.objects.create(item=self.item, variable=variable, href=f"{slug}.tif", format=Asset.Format.COG)
+            self.kept.append(f"{self.collection.slug}/{slug}")
+        Asset.objects.filter(variable=self.off).update(format=Asset.Format.COG)
+        self.off.is_active, self.off.download_access = False, "restricted"
+        self.off.save()
+
+    def _found(self, **params):
+        response = self.client.post(reverse("stac:search"), params, content_type="application/json")
+        self.assertEqual(response.status_code, 200)
+        (feature,) = response.json()["features"]
+        return feature
+
+    def test_a_search_of_everything_leaves_its_files_out(self):
+        feature = self._found()
+        self.assertEqual(set(feature["assets"]), {"rain_cog", "wind_cog"})
+        # Nor does the document say it holds a restricted file: the only one is left out.
+        self.assertNotIn("auth:schemes", feature["properties"])
+
+    def test_a_search_of_several_collections_leaves_its_files_out(self):
+        self.assertEqual(set(self._found(collections=self.kept)["assets"]), {"rain_cog", "wind_cog"})
+
+    def test_a_search_naming_it_finds_nothing(self):
+        named = {"collections": [f"{self.collection.slug}/{self.off.slug}"]}
+        response = self.client.post(reverse("stac:search"), named, content_type="application/json")
+        self.assertEqual(response.json()["features"], [])
+
+    def test_its_own_items_are_not_found(self):
+        catalog = self.collection.catalog.slug
+        address = f"/api/stac/collections/{catalog}/{self.collection.slug}/{self.off.slug}/items/"
+        self.assertEqual(self.client.get(address).status_code, 404)
+        one = f"{address}{self.item.time:%Y%m%dT%H%M%SZ}/"
+        self.assertEqual(self.client.get(one).status_code, 404)
+
+
 class STACSearchItemIdTests(TestCase):
     """Search by `ids` finds the Items the API names: by valid time, or by run and
     valid time, and the last two times of a longer id."""
