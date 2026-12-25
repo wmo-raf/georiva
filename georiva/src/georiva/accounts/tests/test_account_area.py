@@ -97,7 +97,7 @@ class GrantsListTests(AccountTestCase):
         grant(
             self.partner,
             self.restricted_asset.variable,
-            ends_at=datetime(2027, 6, 30, tzinfo=UTC),
+            ends_at=datetime(2027, 7, 1, tzinfo=UTC),
             valid_from=datetime(2025, 1, 1, tzinfo=UTC),
             valid_until=datetime(2025, 12, 31, tzinfo=UTC),
         )
@@ -106,8 +106,16 @@ class GrantsListTests(AccountTestCase):
         page = self.client.get(ACCOUNT)
         self.assertContains(page, "rainfall")
         self.assertContains(page, "2027-06-30")
+        self.assertNotContains(page, "2027-07-01")
         self.assertContains(page, "2025-01-01")
         self.assertContains(page, "2025-12-31")
+
+    def test_a_grant_ending_within_a_utc_day_says_when_and_in_which_zone(self):
+        # "Ends after 30 June", granted by an admin in Nairobi.
+        grant(self.partner, self.restricted, ends_at=datetime(2099, 6, 30, 21, tzinfo=UTC))
+        self.sign_in(self.partner)
+
+        self.assertContains(self.client.get(ACCOUNT), "2099-06-30 21:00 UTC")
 
     def test_a_grant_held_through_an_access_group_is_listed_with_the_group(self):
         from georiva.downloads.models import AccessGroup

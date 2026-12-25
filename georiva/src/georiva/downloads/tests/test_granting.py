@@ -6,16 +6,17 @@ works is proven the only way that matters: the grantee downloads through the
 gate, or is refused.
 """
 
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 from django.contrib.auth import get_user_model
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
+from wagtail.users.models import UserProfile
 
 from georiva.accounts.models import ApiKey
 from georiva.downloads.access import download_gate_path
-from georiva.downloads.models import DataUserLink, DownloadGrant
+from georiva.downloads.models import AccessGroup, DataUserLink, DownloadGrant
 from georiva.organisations.models import OrganisationMembership
 from georiva.organisations.tests.factories import PASSWORD, add_member, make_user
 
@@ -180,6 +181,54 @@ class GrantEndsAndWindowsTests(GrantingTestCase):
         self.assertFalse(DownloadGrant.objects.exists())
 
 
+class ShownEndTests(GrantingTestCase):
+    """The end of a grant is shown as the day the admin typed, not the day after it (#1083)."""
+
+    END = date(2099, 6, 30)
+
+    def setUp(self):
+        super().setUp()
+        self.login(self.admin)
+
+    def read_in(self, zone):
+        """Have the admin read, and grant, in ``zone``."""
+        UserProfile.objects.update_or_create(user=self.admin, defaults={"current_time_zone": zone})
+
+    def test_every_list_of_grants_shows_the_day_it_was_granted_until(self):
+        self.read_in("Africa/Nairobi")
+        self.grant(self.licensed, ends_on=self.END.isoformat())
+
+        for url in (
+            reverse("data_access_grants"),
+            reverse("data_access_user", args=[self.partner.pk]),
+            reverse("data_access_collection", args=[self.licensed.pk]),
+        ):
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertContains(response, "06/30/2099")
+                self.assertNotContains(response, "07/01/2099")
+
+    def test_a_group_page_shows_it_too(self):
+        group = AccessGroup.objects.create(organisation=self.kenya, name="Researchers")
+        self.grant(self.licensed, email="", group=group.pk, ends_on=self.END.isoformat())
+
+        self.assertContains(self.client.get(reverse("data_access_group", args=[group.pk])), "06/30/2099")
+
+    def test_a_day_that_ends_at_a_clock_change_is_still_that_day(self):
+        # Cairo's clocks go from 00:00 to 01:00 on Friday 24 April 2026: that day has no midnight.
+        self.read_in("Africa/Cairo")
+        grant_row(self.partner, self.licensed, ends_at=datetime(2026, 4, 23, 22, tzinfo=UTC))
+
+        self.assertContains(self.client.get(reverse("data_access_grants")), "04/23/2026")
+
+    def test_a_reader_whose_day_ends_at_another_moment_is_told_the_moment(self):
+        self.read_in("Africa/Nairobi")
+        self.grant(self.licensed, ends_on=self.END.isoformat())
+        self.read_in("UTC")
+
+        self.assertContains(self.client.get(reverse("data_access_grants")), "06/30/2099 9 p.m. UTC")
+
+
 class DuplicateGrantsTests(GrantingTestCase):
     """An exact repeat (same grantee, node, end and window) is refused; a grant
     that differs in its end or its window is a second grant."""
@@ -231,8 +280,6 @@ class DuplicateGrantsTests(GrantingTestCase):
         self.assertEqual(DownloadGrant.objects.count(), 1)
 
     def test_the_same_group_grant_twice_is_refused(self):
-        from georiva.downloads.models import AccessGroup
-
         group = AccessGroup.objects.create(organisation=self.kenya, name="Researchers")
         self.grant(self.licensed, email="", group=group.pk)
 
@@ -563,6 +610,29 @@ class DataUsersTabTests(GrantingTestCase):
         response = self.client.get(reverse("data_access_user", args=[self.uganda_partner.pk]))
 
         self.assertEqual(response.status_code, 404)
+
+
+class LastTieGoneTests(GrantingTestCase):
+    """Taking away the last thing a person has here does not lead to a page that is not found (#1083)."""
+
+    def test_revoking_their_last_grant_from_their_page_goes_to_the_data_users(self):
+        grant = grant_row(self.partner, self.licensed)
+        self.login(self.admin)
+        page = reverse("data_access_user", args=[self.partner.pk])
+
+        response = self.client.post(reverse("data_access_revoke", args=[grant.pk]), {"next": page})
+
+        self.assertRedirects(response, reverse("data_access_users"))
+
+    def test_revoking_one_of_two_stays_on_their_page(self):
+        grant = grant_row(self.partner, self.licensed)
+        grant_row(self.partner, self.rainfall)
+        self.login(self.admin)
+        page = reverse("data_access_user", args=[self.partner.pk])
+
+        response = self.client.post(reverse("data_access_revoke", args=[grant.pk]), {"next": page})
+
+        self.assertRedirects(response, page)
 
 
 class PasswordResetTests(GrantingTestCase):

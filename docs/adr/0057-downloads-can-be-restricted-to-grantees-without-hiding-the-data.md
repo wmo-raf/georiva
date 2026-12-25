@@ -43,6 +43,10 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
 
    Only org admins and the instance admin create, change or revoke grants. Members can see them.
 
+   _An end date is a day in the time zone of the admin who typed it, stored as the first instant after it. Pages show that
+   day, or the exact time with its zone when the reader's own day ends at another moment. A window is of data, so its days
+   are UTC days ([#1083](https://github.com/wmo-raf/georiva/issues/1083))._
+
 3. **A grant also confers visibility.** Holding a grant on anything in a `private` collection lets the holder
    see that collection, on every plane `visible_to()` serves, the Tile gateway included. It does not let them
    see the Organisation's other `private` collections or open its admin. This amends ADR 0014: `private` now
@@ -66,6 +70,10 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    first: an existing account joins with the chosen role, and otherwise one is created. That page says of an account
    only whether the address has one, and only org admins can ask. The Account page, which every member reaches,
    refuses without giving the reason._
+
+   _A data user who becomes a member keeps their grants and groups, which apply again if the membership ends. Their page
+   still opens from a group or a grant, though the Data users tab no longer lists them, so an admin can see these and
+   take them away. A member is not added to a group ([#1083](https://github.com/wmo-raf/georiva/issues/1083))._
 
 5. **The gate is a redirect, not a stream.** A restricted asset's `href`, and every download button for it,
    point at a GeoRiva download URL. That is a DRF view, so it accepts a session or an API key. It decides
@@ -93,6 +101,9 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    ([#1006](https://github.com/wmo-raf/georiva/issues/1006)). A caller is an API key, a person's browsers, or everyone
    anonymous together. A second download within the hour shows only in the count. `HEAD` is logged as `GET` is: GDAL can
    read a file having sent the gate nothing else._
+
+   _A row whose account or key was deleted says so, rather than reading as an anonymous browser. A row from before callers
+   were recorded, with neither left, says it could be either ([#1083](https://github.com/wmo-raf/georiva/issues/1083))._
 
 6. **Files stay where they are; the bucket policy changes.** The `georiva-assets` anonymous-read policy denies
    the key prefix of every restricted collection and variable (`{org}/{catalog}/{collection}/` and

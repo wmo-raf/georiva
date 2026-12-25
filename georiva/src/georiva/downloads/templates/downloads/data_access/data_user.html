@@ -12,6 +12,12 @@
         {% endif %}
     </div>
 
+    {% if is_member %}
+        <p class="help-block help-info">
+            {% trans "This person is a member of this organisation and already downloads everything. What is listed here applies again if their membership ends." %}
+        </p>
+    {% endif %}
+
     <h3>{% trans "Granted here" %}</h3>
     <p class="gr-grant__meta">{% trans "Granted to them, or to an access group they are in." %}</p>
     {% trans "Nothing of this organisation's is granted to them. Grant access from the Datasets tab." as empty %}
