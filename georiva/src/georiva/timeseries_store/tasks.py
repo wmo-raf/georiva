@@ -68,6 +68,10 @@ def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
         logger.exception("Timeseries store %s: update failed", store.repo_path)
         store.mark_failed(str(exc))
         return
+    finally:
+        delete_leavings(store)
+    if not TimeseriesStore.objects.filter(pk=store.pk).exists():
+        return  # deleted while this build wrote it
     store.refresh_from_db()
     if store.status != TimeseriesStore.Status.BUILDING:
         return  # BuildBlocked or BuildNoData settled it
@@ -78,6 +82,18 @@ def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
         # dispatch found the record claimed).
         store.mark_stale()
         dispatch_update(store, claimed_by="next-run")
+
+
+def delete_leavings(store) -> None:
+    """Queue the delete of the repository again when ``store`` was deleted while this build wrote it.
+
+    The delete queued with the record's may have run before the build stopped
+    writing. Asked once it has stopped: a store deleted later queues its own (#1081)."""
+    try:
+        if not TimeseriesStore.objects.filter(pk=store.pk).exists():
+            delete_timeseries_store_repository.delay(store.repo_path)
+    except Exception:
+        logger.exception("Timeseries store %s: could not queue the delete of what a build left", store.repo_path)
 
 
 def dispatch_update(store, claimed_by: str = "dispatch") -> bool:
@@ -141,8 +157,9 @@ def collect_timeseries_store_garbage() -> None:
 )
 def delete_timeseries_store_repository(self, repo_path: str) -> int:
     """Delete the repository of a Timeseries store whose record was deleted with
-    its Collection; how many objects. A repository a record names again — a
-    Collection made afresh at the same address — is kept: it is that store's now."""
+    its Collection; how many objects. A repository a record names is kept: it is
+    that store's. (Each record's is its own, but for those made before #1081,
+    when a Collection made afresh at the same address had the same one.)"""
     if TimeseriesStore.objects.filter(repo_path=repo_path).exists():
         return 0
     try:

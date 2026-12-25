@@ -47,7 +47,8 @@ layout, ADR 0059 §2, inside the Object page). The kinds' steps are declared in 
 
 A step that covers many objects — Collections, a harvest's Variables — lists them; each opens a **sub-page** under the
 step, inside the feed's page, with that object's own tabs and a Save of its own. A Collection's sub-page has its
-Settings tabs (Describe, Publishing, Forecast retention, Area statistics, Timeseries) and Variables; a Variable's has
+Settings tabs (Describe, Publishing, Forecast retention, Area statistics, Timeseries) and Variables; the time resolution
+the push wizard asks for is on its Timeseries tab, to set if it was left blank (#1081); a Variable's has
 Describe, Units, Time statistic and Styling. A tab the feed owns is put beside them: a pull feed's per-collection
 "Source" (the link's config and cadence), a harvest Variable's "Mapping" (not a vector's, ADR 0048). The breadcrumbs
 run Feeds → feed → Settings → the object, and a save returns to where it was made.

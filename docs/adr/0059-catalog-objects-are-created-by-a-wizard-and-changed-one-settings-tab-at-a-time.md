@@ -82,7 +82,7 @@ address. The tabs of one object are joined by a tab strip, which is navigation o
 | Collection | Publishing         | active, visibility                                                          |
 | Collection | Forecast retention | forecast horizon hours, retain past forecasts, retain latest run only       |
 | Collection | Area statistics    | when area statistics are computed, boundary stats levels, the area map of each variable |
-| Collection | Timeseries         | timeseries route; tile height, tile width and chunk period under "advanced" |
+| Collection | Timeseries         | timeseries route; time resolution, while it is blank (#1081); tile height, tile width and chunk period under "advanced" |
 | Variable   | Describe           | name, description, active, in timeseries store                              |
 | Variable   | Units              | unit, water                                                                 |
 | Variable   | Time statistic     | time statistic, statistic window                                            |
@@ -102,7 +102,9 @@ address. The tabs of one object are joined by a tab strip, which is navigation o
 Shown on the Collection page or the Catalogs index, never editable:
 
 - Catalog: slug, file format.
-- Collection: slug, catalog, CRS, bounds, time resolution, is forecast.
+- Collection: slug, catalog, CRS, bounds, time resolution once it is set, is forecast. *Since #1081* a blank time
+  resolution can be set, once, on the Timeseries tab: nothing was stored by it yet, and without one a Collection that
+  is no forecast can keep no Timeseries store (ADR 0058 §5).
 - Variable: slug, transform type, sources, and source unit (the last through correct-source-unit only).
 
 A real need to change one becomes its own guarded task, as correct-source-unit did.

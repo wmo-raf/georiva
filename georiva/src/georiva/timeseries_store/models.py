@@ -22,12 +22,16 @@ directly until its backfill has committed every run (#911).
 
 from __future__ import annotations
 
+import logging
 from datetime import datetime
+from uuid import uuid4
 
 from django.db import models
 from django.utils.dateparse import parse_datetime
 
 from georiva.core.build_discipline import BuildAttemptLog, BuildDisciplinedModel
+
+logger = logging.getLogger(__name__)
 
 
 class TimeseriesStore(BuildDisciplinedModel):
@@ -132,17 +136,22 @@ class TimeseriesStore(BuildDisciplinedModel):
         return f"Timeseries store of {self.collection}"
 
     @staticmethod
-    def repo_path_of(collection) -> str:
-        """Where ``collection``'s store lives on the zarr bucket: under its own
-        org-first prefix, in a folder no Variable slug can spell (a slug has no dot)."""
+    def new_repo_path(collection) -> str:
+        """Where a new store of ``collection`` lives on the zarr bucket: under its own
+        org-first prefix, in a folder no Variable slug can spell (a slug has no dot).
+
+        Never where an earlier store was: a build still writing a deleted one
+        leaves objects there, a repository is made only where there are none,
+        and what is left can be deleted whatever store there is now (#1081)."""
         catalog = collection.catalog
-        return f"{catalog.organisation.slug}/{catalog.slug}/{collection.slug}/timeseries.icechunk"
+        folder = f"timeseries-{uuid4().hex[:12]}.icechunk"
+        return f"{catalog.organisation.slug}/{catalog.slug}/{collection.slug}/{folder}"
 
     @classmethod
     def of(cls, collection) -> TimeseriesStore:
         """``collection``'s store record, made (PENDING, nothing committed) if it has none."""
         store, _ = cls.objects.get_or_create(
-            collection=collection, defaults={"repo_path": cls.repo_path_of(collection)}
+            collection=collection, defaults={"repo_path": cls.new_repo_path(collection)}
         )
         return store
 
@@ -150,8 +159,12 @@ class TimeseriesStore(BuildDisciplinedModel):
         """Delete the store: its repository's objects on the zarr bucket, then this record.
 
         An admin's confirmed choice, once the Collection is back on Direct
-        (ADR 0058). Switching to Full Zarr again starts a fresh store."""
-        self.delete_repository(self.repo_path)
+        (ADR 0058). Switching to Full Zarr again starts a fresh store. What
+        cannot be deleted now is left to the task the record's delete queues."""
+        try:
+            self.delete_repository(self.repo_path)
+        except Exception:
+            logger.exception("Timeseries store %s: could not delete its repository yet", self.repo_path)
         self.delete()
 
     @staticmethod

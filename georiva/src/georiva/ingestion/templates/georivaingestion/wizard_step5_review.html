@@ -38,6 +38,7 @@
                 <div class="uwiz-review-coll">
                     <strong>{{ coll.name }}</strong>
                     <code class="uwiz-review-slug">/ {{ coll.slug }}</code>
+                    <span class="uwiz-review-muted">— {% if coll.time_resolution %}{{ coll.time_resolution }}{% else %}{% trans "time resolution not set" %}{% endif %}</span>
                     <ul class="uwiz-review-vars">
                         {% for a in coll.variables %}
                         <li>

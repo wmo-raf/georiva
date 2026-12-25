@@ -21,6 +21,11 @@ from georiva.core.storage import storage
 from georiva.ingestion.models import RunIngestion
 
 
+def zarr_bucket_away():
+    """The zarr bucket cannot be listed for the length of the block."""
+    return mock.patch.object(storage.zarr.storage, "listdir", side_effect=OSError("storage is away"))
+
+
 class FullZarrCollectionMixin(LocalCollectionMixin):
     def setUp(self):
         super().setUp()

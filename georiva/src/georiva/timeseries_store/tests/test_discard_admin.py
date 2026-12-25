@@ -10,6 +10,7 @@ import os
 import re
 import shutil
 import tempfile
+from unittest import mock
 
 from django.conf import settings
 from django.test import TestCase, override_settings
@@ -21,6 +22,9 @@ from georiva.organisations.models import OrganisationMembership
 from georiva.organisations.testing import dial_org, make_organisation
 from georiva.organisations.tests.factories import PASSWORD, grant_everything, make_user
 from georiva.timeseries_store.models import TimeseriesStore
+from georiva.timeseries_store.tasks import delete_timeseries_store_repository
+
+from .support import zarr_bucket_away
 
 
 def files_under(root) -> list[str]:
@@ -98,6 +102,21 @@ class DiscardStoreAdminTests(TestCase):
         self.assertRedirects(response, self.collection_page())
         self.assertFalse(TimeseriesStore.objects.exists())
         self.assertEqual(files_under(self.zarr_root), [])
+
+    def test_confirming_while_the_bucket_is_away_leaves_its_files_to_the_queued_delete(self):
+        self.switch_to_direct()
+        repo_path = self.store.repo_path
+
+        with (
+            mock.patch.object(delete_timeseries_store_repository, "delay") as queued,
+            self.captureOnCommitCallbacks(execute=True),
+            zarr_bucket_away(),
+        ):
+            response = self.client.post(self.confirm_url())
+
+        self.assertRedirects(response, self.collection_page())
+        self.assertFalse(TimeseriesStore.objects.exists())
+        queued.assert_called_once_with(repo_path)
 
     def test_a_store_in_use_cannot_be_deleted(self):
         response = self.client.post(self.confirm_url())
