@@ -392,10 +392,10 @@
                                                 {% trans "Run" %}: {{ item.reference_time|date:"d M Y H:i" }} UTC
                                             </span>
                                         {% endif %}
-                                        {% if item.horizon_hours %}
+                                        {% if item.lead_label %}
                                             <span class="gr-item-card-meta">
                                                 <i class="bi bi-clock"></i>
-                                                +{{ item.horizon_hours|floatformat:0 }}h
+                                                {{ item.lead_label }}
                                             </span>
                                         {% endif %}
                                     </div>

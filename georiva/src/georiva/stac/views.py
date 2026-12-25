@@ -894,7 +894,7 @@ class STACQueryablesView(STACAPIView):
                 queryables["properties"]["forecast:horizon"] = {
                     "title": "Forecast Horizon",
                     "type": "string",
-                    "description": "ISO 8601 duration (e.g., PT6H)",
+                    "description": "ISO 8601 duration (e.g., PT6H, PT30M, PT1H30M)",
                 }
 
         return Response(queryables)
