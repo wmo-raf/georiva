@@ -9,7 +9,8 @@ class Command(BaseCommand):
         "GEORIVA_BASE_DOMAIN. Run this after correcting the base domain of an instance "
         "that is already initialized: hostnames are written once at provisioning time, "
         "so until they are moved the new domain matches no organisation and every "
-        "request 404s. Each organisation keeps its own label. Idempotent."
+        "request 404s. Each organisation keeps its own label. Hostnames stored with capital "
+        "letters are lowercased. Idempotent."
     )
 
     def add_arguments(self, parser):
@@ -33,7 +34,7 @@ class Command(BaseCommand):
             raise CommandError(str(exc)) from exc
 
         if not moves:
-            self.stdout.write(f"No organisation Site is on {options['old_domain']}; nothing to move.")
+            self.stdout.write(f"No organisation Site is left to move from {options['old_domain']} to {target}.")
             return
 
         for old_hostname, new_hostname in moves:

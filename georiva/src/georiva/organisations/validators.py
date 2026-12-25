@@ -35,6 +35,7 @@ RESERVED_ORG_SLUGS = frozenset(
         "media",
         "minio",
         "root",
+        "s3",  # object storage: `server_name s3.*` in deploy/nginx/nginx.conf
         "stac",
         "static",
         "titiler",

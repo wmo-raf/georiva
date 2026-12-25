@@ -446,7 +446,8 @@ DATA_UPLOAD_MAX_NUMBER_FIELDS = 10_000
 # sits on the apex itself. One login covers the whole instance, so the session and
 # CSRF cookies are scoped to the parent domain — except on a single-label base
 # domain such as "localhost", where browsers reject a dotted cookie domain.
-GEORIVA_BASE_DOMAIN = env.str("GEORIVA_BASE_DOMAIN", default="localhost")
+# Lowercase and without a trailing dot, as browsers send a hostname.
+GEORIVA_BASE_DOMAIN = env.str("GEORIVA_BASE_DOMAIN", default="localhost").strip().lower().rstrip(".")
 GEORIVA_SITE_PORT = env.int("GEORIVA_SITE_PORT", default=80)
 
 # Where the Wagtail admin is mounted (see config/urls.py). Every URL under it is
