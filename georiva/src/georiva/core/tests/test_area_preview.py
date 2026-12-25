@@ -346,6 +346,7 @@ class PageTests(AreaPreviewCase):
     def gate(self):
         """What Martin's gate tells this operator's browser about the tiles."""
         tiles = martin_boundary_stats_url(self.collection, MARTIN_PREFIX).format(z=0, x=0, y=0)
+        tiles = f"{tiles}&variable={self.variable.slug}"
         return self.client.get("/internal/tile-auth/", headers={"X-Original-URI": tiles}).status_code
 
     def test_the_page_itself_computes_nothing(self):
@@ -403,6 +404,18 @@ class PageTests(AreaPreviewCase):
 
         self.assertIn("Nothing to preview yet", self.text(panel))
         self.assertEqual(panel.select("[data-level]"), [])
+
+    def test_a_switched_off_variable_s_areas_are_not_drawn(self):
+        self.offer(visibility="public")
+        self.assertEqual(self.gate(), 204)
+        self.variable.refresh_from_db()
+        self.variable.is_active = False
+        self.variable.save()
+
+        self.assertEqual(self.gate(), 403)
+        panel = self.panel()
+        self.assertIn("this variable is switched off", self.text(panel))
+        self.assertFalse(panel.has_attr("data-tiles-url"))
 
     def test_there_is_none_where_there_is_no_area_map(self):
         self.offer(boundary_stats_timing="off")

@@ -955,7 +955,7 @@ The services that answer without a resolvable Host — Titiler and Martin — pl
 back on (`/api/tile-config/{org}/…` and `/api/wmts/{org}/WMTSCapabilities.xml`). They read object storage and the
 database directly, so nothing resolves an Organisation from a hostname there and nothing tries: the Organisation travels
 in the address instead (`/titiler/{org}/{catalog}/{collection}/{variable}/…`, `/titiler/{org}/wmts`, Martin's required
-`org`/`catalog`/`collection` params, `georiva:palette:{org}:…`). This is the *only* place a path names the tenant, and
+`org`/`catalog`/`collection`/`variable` params, `georiva:palette:{org}:…`). This is the *only* place a path names the tenant, and
 for the one reason that justifies it — there is no Host to disagree with. Django decides which Organisation and writes
 every such URL through `core/machine_plane/addresses.py`, from a row it already resolved from the Host; Titiler and
 Martin concatenate and join. Guarded by the **Tile gateway** below, which is what makes the Visibility tier mean
@@ -975,10 +975,11 @@ Titiler or Martin URL, nginx subrequests Django's internal `/internal/tile-auth/
 request line and the caller's own credentials (session cookie, `Authorization`, `X-API-Key`, `?api_key=`); Django reads the
 address through `machine_plane.scope_of` — the inverse of the URL builders beside it — checks the org segment
 against the Host, and answers from the same `public()` / `visible_to()` vocabulary every other serving plane uses.
+Every Variable the address draws from must also be active: one switched off is refused, stored pictures included.
 Titiler and Martin gain no tenancy logic, which is the property it exists to preserve. Denials are 403 on the wire
 (all `auth_request` understands) and 404 to the caller; a broken key stays 401. Both carry an OWS
 ExceptionReport body on the WMTS KVP endpoint alone, whose clients parse nothing else, and nginx's own error page
-everywhere else. Cached ~60s per collection-and-credential, so revocation lags on tiles and nowhere else.
+everywhere else. Cached ~60s per variable-and-credential, so revocation lags on tiles and nowhere else.
 See ADR 0015.
 _Avoid_: tile auth middleware, tile permission check, signed tile URL
 
