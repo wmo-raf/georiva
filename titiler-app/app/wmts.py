@@ -43,7 +43,7 @@ from fastapi.responses import JSONResponse
 from starlette.concurrency import run_in_threadpool
 
 from app import dependencies
-from app.boundary import contains as boundary_contains
+from app.boundary import inside_mask
 
 logger = logging.getLogger(__name__)
 
@@ -494,6 +494,14 @@ def _pixel_lonlat(zoom: int, row: int, col: int, i: int, j: int) -> tuple[float,
     return lon, lat
 
 
+def _is_drawn(boundary: dict, zoom: int, row: int, col: int, i: int, j: int) -> bool:
+    """Whether the tile is drawn at pixel ``(i, j)`` by a map cropped to ``boundary``, read off the tile's own mask."""
+    matrix = TILE_GRID.matrix(zoom)
+    bounds = TILE_GRID.xy_bounds(morecantile.Tile(x=col, y=row, z=zoom))
+    mask = inside_mask(boundary, bounds, TILE_GRID.rasterio_crs, (matrix.tileHeight, matrix.tileWidth))
+    return bool(mask[j, i])
+
+
 async def _tile_config_for(address: tuple[str, str, str, str], style: str | None) -> dict:
     """The rendering config for this layer, resolved as a tile request resolves it.
 
@@ -605,7 +613,7 @@ async def _identify(
     # there answers what the map shows. Only the visualization plane does this;
     # the data underneath is whole.
     boundary = config.get("boundary")
-    if boundary and not boundary_contains(boundary, lon, lat):
+    if boundary and not await run_in_threadpool(_is_drawn, boundary, zoom, row, col, i, j):
         value = None
     else:
         value = await _read_point(request, address, lon, lat, query, style)
