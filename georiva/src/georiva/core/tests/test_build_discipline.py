@@ -32,6 +32,7 @@ from georiva.core.build_discipline import (
     BuildDisciplinedModel,
     BuildFacts,
     BuildNoData,
+    BuildSuperseded,
     build_attempt,
     dispatch_build,
     hooks,
@@ -1185,6 +1186,23 @@ class LostClaimTests(BuildDisciplineTestCase):
         self.assertIs(record.mark_failed("the config would not write"), True)
 
         self.assertEqual(self.reread(record).status, Buildable.Status.FAILED)
+
+    def test_a_build_that_lost_its_claim_is_stopped_where_it_asks_or_saves(self):
+        record = self.started()
+        self.lose_claim(record)
+        with self.assertRaises(BuildSuperseded):
+            record.require_claim()
+        with self.assertRaises(BuildSuperseded):
+            record.save_build(label="old")
+        self.assertEqual((record.label, self.reread(record).label), ("", ""))
+
+    def test_one_holding_its_claim_or_none_saves(self):
+        held, unclaimed = self.make(Buildable.Status.PENDING), self.make(Buildable.Status.READY)
+        held.refresh_build_lock("celery-1")
+        for record in (held, unclaimed):
+            record.require_claim()
+            record.save_build(label="new")
+            self.assertEqual((record.label, self.reread(record).label), ("new", "new"))
 
     def test_a_refusal_after_the_claim_was_lost_is_not_announced(self):
         entered_blocked.clear()

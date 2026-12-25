@@ -84,7 +84,10 @@ config that is written only after a first successful publish, so they reported
    settles nothing: `mark_ready`, `mark_failed`, `mark_blocked` and
    `mark_no_data` apply only while the record is held under the started claim
    the build took, and return whether they did, so its task stops there and its
-   replacement keeps its lock (#1081).
+   replacement keeps its lock (#1081). A builder that saves as it goes can stop
+   sooner: `save_build` saves columns, and `require_claim` is asked before a
+   shared artefact is changed, on the same condition. Both raise
+   `BuildSuperseded` once the claim is lost.
 
 8. **A task that fails before its build starts releases its claim.** If the build
    task raises before `build_attempt` opens, the dispatch path logs an attempt

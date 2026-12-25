@@ -34,6 +34,15 @@ class BuildNoData(Exception):
     """
 
 
+class BuildSuperseded(Exception):
+    """A build finding that the record is no longer its own (#1081).
+
+    Its claim was taken back, and perhaps given to a replacement, or the record
+    was deleted. Raised by ``require_claim`` and ``save_build``: the build stops
+    there, and leaves the record as it is.
+    """
+
+
 class BuildDisciplinedModel(TimeStampedModel):
     """A record whose content is rebuilt from data that keeps arriving.
 
@@ -508,6 +517,22 @@ class BuildDisciplinedModel(TimeStampedModel):
         if self.is_started_claim(self.locked_by):
             rows = rows.filter(status=self.Status.BUILDING, locked_by=self.locked_by)
         return rows
+
+    def require_claim(self) -> None:
+        """Raise :class:`BuildSuperseded` unless the record is still this build's: asked before
+        a build changes what it shares with a replacement."""
+        if not self._own_rows().exists():
+            held_as = self.locked_by or "the build"
+            raise BuildSuperseded(f"{type(self).__name__} {self.pk}: {held_as} no longer holds it")
+
+    def save_build(self, **fields) -> None:
+        """Save what a build establishes as it goes, on the row and in memory, while the record is
+        this build's; :class:`BuildSuperseded` once it is not. An instance holding no started
+        claim saves whoever holds the row, as the transitions below do."""
+        if not self._own_rows().update(**fields):
+            self.require_claim()
+        for name, value in fields.items():
+            setattr(self, name, value)
 
     def _let_go(self, applied) -> bool:
         """Whether the settling UPDATE ``applied``, its claim then let go of in memory too.
