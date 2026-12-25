@@ -339,7 +339,8 @@ Defined in `api/urls.py`:
   run is incomplete until it closes again; ADR 0026). `?valid_times=1` adds each run's valid times and
   `?reference_time=<iso>` narrows the listing to one run — the bounded answer EDR's windowed `x-georiva.runs` points at.
   `?variable=<slug>` narrows each run's times to the steps holding a drawable asset for that variable (an
-  accumulation has no step 0; #896) — a timeline per layer, not per run
+  accumulation has no step 0; #896) — a timeline per layer, not per run — and adds `data_versions`, one for each of
+  `valid_times`, which a client writing its own texture address puts in `v=` after the render token (#1080)
 - `/api/analysis/` — Analysis API (e.g. `timeseries/point`, `timeseries/area`); `POST area-statistics/` has one asset's
   zonal statistics at one boundary level computed for the item page's area map, if they are not there yet (ADR 0065),
   and answers with what to draw: the statistic the Variable's Styling page chose, its stops and its legend

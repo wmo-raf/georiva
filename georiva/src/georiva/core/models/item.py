@@ -86,7 +86,7 @@ class ItemManager(models.Manager.from_queryset(ItemQuerySet)):
             .distinct()[:limit]
         )
 
-    def valid_times_by_run(self, collection, reference_times, variable=None):
+    def valid_times_by_run(self, collection, reference_times):
         """Each named run's valid times as ISO strings, oldest first, keyed by run.
 
         One query for a caller that has already decided which runs it will
@@ -94,22 +94,43 @@ class ItemManager(models.Manager.from_queryset(ItemQuerySet)):
         valid times are the same question asked of two routes (issue #600). A
         run whose items have not arrived yet maps to an empty list rather than
         going missing, so a caller can serve every key it promised.
-
-        With ``variable``, only the steps that hold an asset Titiler can draw
-        for it — the steps a map of that variable can show (#896). A run-total
-        accumulation has no step 0, so its run starts a step later than the
-        run's items do.
         """
         times = {reference_time: [] for reference_time in reference_times}
         if not reference_times:
             return times
-        items = self.filter(collection=collection, reference_time__in=reference_times)
-        if variable is not None:
-            items = items.drawable_for(variable)
-        rows = items.order_by("reference_time", "time").values_list("reference_time", "time")
+        rows = (
+            self.filter(collection=collection, reference_time__in=reference_times)
+            .order_by("reference_time", "time")
+            .values_list("reference_time", "time")
+        )
         for reference_time, time in rows:
             times.setdefault(reference_time, []).append(time.isoformat())
         return times
+
+    def drawn_steps_by_run(self, variable, reference_times) -> dict:
+        """Each named run's steps that a map of ``variable`` can show, oldest first,
+        keyed by run: valid time as an ISO string → data version (#896, #1080).
+
+        Fewer than :meth:`valid_times_by_run` may give: a run-total accumulation
+        has no step 0. The version is the second half of a texture's ``v=``, of
+        the asset ``addresses.py`` writes it from and Titiler is told of. One
+        query, as there.
+        """
+        from georiva.core.machine_plane.addresses import data_version_token
+
+        steps = {reference_time: {} for reference_time in reference_times}
+        if not reference_times:
+            return steps
+        rows = (
+            self.filter(reference_time__in=reference_times)
+            .drawable_for(variable)
+            .order_by("reference_time", "time", "assets__sort_order")
+            .values_list("reference_time", "time", "assets__modified", "assets__checksum")
+        )
+        for reference_time, time, modified, checksum in rows:
+            # The first of a step's assets, as `addresses.py` takes it.
+            steps[reference_time].setdefault(time.isoformat(), data_version_token(modified, checksum))
+        return steps
 
     def latest_for_variable(self, variable):
         """The item a preview of ``variable`` should show: newest run, earliest

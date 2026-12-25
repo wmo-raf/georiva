@@ -182,6 +182,8 @@ missing version is always safe and slow, so a release that does not know of vers
 as before without caching until `warm_palette` runs, as it does at each start.
 
 A client that builds a texture address itself, from the render token alone, still gets the right picture, `no-store`.
+To have it kept, such a client takes each step's data version from `/api/runs/{catalog}/{collection}/?variable=<slug>`
+(`data_versions`, ADR 0026) and writes `v` as above. The forecast viewer does.
 
 Rejected: asking storage for the COG's ETag on every open. It needs nothing published, but costs a request for each
 tile, more for a Remote asset, and says nothing about whether `v` is the version drawn.
