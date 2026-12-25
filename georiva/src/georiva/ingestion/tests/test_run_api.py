@@ -218,6 +218,22 @@ class RunValidTimeTests(TestCase):
         response = self._get(reference_time="yesterday")
         self.assertEqual(response.status_code, 400)
 
+    def test_a_reference_time_that_is_no_date_is_a_400(self):
+        self._run(0)
+        for asked in ("2026-13-40T00:00:00Z", "2026-02-30T00:00:00Z", "2026-02-03T25:00:00Z"):
+            with self.subTest(asked):
+                response = self._get(reference_time=asked)
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("ISO 8601", response.json()["detail"])
+
+    def test_a_reference_time_at_either_end_of_the_calendar_matches_no_run(self):
+        self._run(0)
+        for asked in ("0001-01-01T00:00:00+14:00", "9999-12-31T23:59:59-12:00"):
+            with self.subTest(asked):
+                response = self._get(reference_time=asked)
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response.json()["runs"], [])
+
     def test_asking_for_valid_times_bounds_the_listing_tighter(self):
         # Runs alone are cheap and the ceiling stays 200; runs × lead times is
         # the body #600 is about, so that listing is held to a shorter window.

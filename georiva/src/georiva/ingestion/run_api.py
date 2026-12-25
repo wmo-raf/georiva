@@ -210,7 +210,10 @@ class RunListView(APIView):
 
         wanted_reference_time = request.query_params.get("reference_time")
         if wanted_reference_time:
-            parsed = parse_datetime(wanted_reference_time)
+            try:
+                parsed = parse_datetime(wanted_reference_time)
+            except ValueError:  # written as a time, but no date has it: 2026-13-40
+                parsed = None
             if parsed is None:
                 return Response(
                     {"detail": f"Unparseable reference_time: {wanted_reference_time}. Expected ISO 8601."},
