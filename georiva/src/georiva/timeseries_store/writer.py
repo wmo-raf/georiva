@@ -538,7 +538,7 @@ def _finish_rewrite(store, repo) -> None:
         "rewrite": {},
         "last_commit_at": timezone.now(),
     }
-    # What it held in the other layout is gone from it: the Collection may have been made a forecast, or no longer be one.
+    # What it held in the other layout is gone: the Collection may have been made a forecast, or no longer be one.
     if periods.keeps_periods(store.collection):
         fields.update(period=rewrite["period"], committed_periods=dict(rewrite["done"]))
         fields.update(committed_runs={}, committed_run_assets={})

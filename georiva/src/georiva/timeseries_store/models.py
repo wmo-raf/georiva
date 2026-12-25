@@ -100,8 +100,8 @@ class TimeseriesStore(BuildDisciplinedModel):
         blank=True,
         editable=False,
         help_text=(
-            "A rewrite in another chunk in progress (#915): the chunk and period it writes, the Variables "
-            "kept ever since it began, and the runs or periods written so far, on the repository's rewrite branch. Empty "
+            "A rewrite in another chunk in progress (#915): the chunk and period it writes, the Variables kept "
+            "when it began, and the runs or periods written so far, on the repository's rewrite branch. Empty "
             "when none is; readers keep the committed snapshot until it is done."
         ),
     )
