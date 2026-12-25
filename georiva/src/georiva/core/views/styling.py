@@ -928,6 +928,7 @@ def variable_styling(request, collection_pk, variable_pk):
         # The preview bar's legend comes from here too, data or none (#812).
         "colours_url": reverse("variable_style_colours", args=[collection.pk, variable.pk]),
         "new_style_url": style_url(),
+        "cancel_url": style_url(selected) if selected else None,
         "grayscale_gradient": GRAYSCALE_GRADIENT,
         "default_stepped_classes": DEFAULT_STEPPED_CLASSES,
         "mode_choices": VariableStyle.Mode.choices,
