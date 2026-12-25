@@ -8,6 +8,7 @@ from unittest import mock
 from urllib.parse import parse_qs, urlsplit
 
 import numpy as np
+from botocore.exceptions import ClientError
 from django.db import transaction
 from django.test import TestCase
 from django_redis import get_redis_connection
@@ -17,6 +18,7 @@ from georiva.core.machine_plane.palette_cache import build_variable_payload, var
 from georiva.core.machine_plane.remote_assets import publish_remote_assets
 from georiva.core.models import Asset, Item, Variable
 from georiva.core.storage import storage
+from georiva.core.storage.manager import Bucket
 from georiva.ingestion.asset_writer import AssetWriter
 from georiva.ingestion.materialization import AssetMaterializer
 from georiva.organisations.testing import make_org_tree, make_organisation
@@ -132,13 +134,13 @@ class TheVersionIsPublishedTests(DataVersionCase):
     def test_a_cog_rewritten_in_place_is_marked_first_and_published_once_committed(self):
         before = self.published()
         during = []
-        write = AssetWriter.write_cog
+        put = Bucket.put
 
-        def writing(writer, *args, **kwargs):
+        def putting(bucket, *args):
             during.append(self.published())
-            return write(writer, *args, **kwargs)
+            return put(bucket, *args)
 
-        with self.captureOnCommitCallbacks(execute=True), mock.patch.object(AssetWriter, "write_cog", writing):
+        with self.captureOnCommitCallbacks(execute=True), mock.patch.object(Bucket, "put", putting):
             self.materialize(10)
             uncommitted = self.published()
 
@@ -147,10 +149,76 @@ class TheVersionIsPublishedTests(DataVersionCase):
         self.assertNotIn(self.published(), (before, data_versions.BEING_REWRITTEN))
         self.assertTrue(self.token().endswith(f"-{self.published()}"))
 
-    def test_a_write_that_failed_leaves_the_mark(self):
-        with mock.patch.object(AssetWriter, "write_cog", side_effect=OSError), self.assertRaises(OSError):
+    def refused(self, status=403, retried=0):
+        """Storage answering that it does not store what it was sent."""
+        answer = {"Error": {"Code": "No"}, "ResponseMetadata": {"HTTPStatusCode": status, "RetryAttempts": retried}}
+        return ClientError(answer, "PutObject")
+
+    def fail_to_put(self, error):
+        with mock.patch.object(Bucket, "put", side_effect=error), self.assertRaises(type(error)):
             self.materialize(10)
+
+    def test_a_cog_that_could_not_be_made_leaves_the_version_as_it_was(self):
+        before = self.published()
+        with (
+            mock.patch("georiva.ingestion.asset_writer.cog_translate", side_effect=OSError),
+            self.assertRaises(OSError),
+        ):
+            self.materialize(10)
+        self.assertEqual(self.published(), before)
+
+    def test_a_cog_storage_refused_leaves_the_version_as_it_was(self):
+        before = self.published()
+        for status in (403, 507):
+            with self.subTest(status=status):
+                self.fail_to_put(self.refused(status))
+                self.assertEqual(self.published(), before)
+
+    def test_a_first_cog_storage_refused_leaves_no_version(self):
+        self.redis.hdel(KEY, FIELD)
+        self.fail_to_put(self.refused())
+        self.assertIsNone(self.published())
+
+    def test_a_cog_storage_may_have_kept_leaves_the_mark(self):
+        for error in (OSError(), self.refused(500), self.refused(403, retried=1)):
+            with self.subTest(error=error):
+                self.fail_to_put(error)
+                self.assertEqual(self.published(), data_versions.BEING_REWRITTEN)
+                self.redis.hset(KEY, FIELD, "earlier")
+
+    def test_a_refusal_does_not_settle_the_doubt_an_earlier_write_left(self):
+        self.fail_to_put(OSError())
+        self.fail_to_put(self.refused())
         self.assertEqual(self.published(), data_versions.BEING_REWRITTEN)
+
+    def test_no_whole_publish_brings_back_the_version_of_bytes_overwritten_by_a_write_never_recorded(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            try:
+                with transaction.atomic():
+                    self.materialize(10)
+                    raise RuntimeError
+            except RuntimeError:
+                pass
+        warm_all()
+        data_versions.publish_data_versions(self.variable)
+        self.assertEqual(self.published(), data_versions.BEING_REWRITTEN)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            self.materialize(10)
+        self.assertTrue(self.token().endswith(f"-{self.published()}"))
+
+    def test_a_whole_publish_keeps_no_mark_of_a_timestep_with_no_asset(self):
+        self.redis.hset(KEY, "20260401T000000", data_versions.BEING_REWRITTEN)
+        data_versions.publish_data_versions(self.variable)
+        self.assertIsNone(self.published("20260401T000000"))
+
+    def test_a_variable_switched_back_on_has_the_version_of_what_was_written_meanwhile(self):
+        for active in (False, True):
+            self.variable.is_active = active
+            with self.captureOnCommitCallbacks(execute=True):
+                self.variable.save()
+                self.asset.save()
+        self.assertTrue(self.token().endswith(f"-{self.published()}"))
 
     def test_a_rolled_back_rewrite_publishes_nothing(self):
         before = self.published()

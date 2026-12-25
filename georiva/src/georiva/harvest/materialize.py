@@ -412,7 +412,14 @@ def materialize(asset_id: int, *, upstream=None, writer=None) -> str:
             logger.warning("Harvest %s: asset %s not kept locally — unreadable: %s", feed.name, asset.pk, unreadable)
             return UNREACHABLE
 
-    outcome = _write(asset, feed, raster, writer)
+    outcome = None
+    try:
+        outcome = _write(asset, feed, raster, writer)
+    finally:
+        if outcome != MATERIALIZED:
+            # Still drawn from upstream, whatever became of our object: `write_cog` had said its data was
+            # about to change.
+            data_versions.publish_asset(asset.pk)
     if outcome == CHANGED:
         logger.info("Harvest %s: asset %s was published again as it was fetched; it is due again", feed.name, asset.pk)
         _release_claim(claim_key(asset.pk))
@@ -542,8 +549,6 @@ def _write(asset, feed, raster: _Raster, writer) -> str:
             transaction.on_commit(partial(items_published.send, sender=None, collection=item.collection, items=[item]))
     if outcome != MATERIALIZED:
         drop_unrecorded(materializer.writer.bucket, written.href, written.receipt)
-        # Still drawn from upstream: `write_cog` had said its data was about to change.
-        data_versions.publish_asset(asset.pk)
         return outcome
     logger.info("Harvest %s: asset %s is kept locally from now on", feed.name, asset.pk)
     return outcome

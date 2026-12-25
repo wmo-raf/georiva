@@ -187,7 +187,8 @@ def warm_variable(variable_pk) -> list[str] | None:
             return None
         alias = variable_cache_key(variable)
         entries = {alias: build_variable_payload(variable)}
-        entries[_style_name_key(variable, DEFAULT_STYLE_NAME)] = entries[alias]  # a style of that name replaces it below
+        # A style of that name replaces it below.
+        entries[_style_name_key(variable, DEFAULT_STYLE_NAME)] = entries[alias]
         for style in variable.styles.all():
             entries[variable_cache_key(variable, style)] = build_variable_payload(variable, style)
         redis_conn = get_redis_connection("default")

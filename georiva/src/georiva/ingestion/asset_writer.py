@@ -1,6 +1,7 @@
 import logging
 import tempfile
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 
 import numpy as np
@@ -56,6 +57,7 @@ class AssetWriter:
         crs: str = "EPSG:4326",
         nodata=FROM_DTYPE,
         overview_resampling: str = "average",
+        before_put: Callable[[], None] = lambda: None,
     ) -> tuple[str, str | None]:
         """
         Write a numpy array to storage as a Cloud-Optimized GeoTIFF: a 2D
@@ -85,6 +87,8 @@ class AssetWriter:
                          cells under it. "average" suits a continuous field;
                          "nearest", which takes one of them as it is, one whose
                          average misleads: a direction (#1074).
+            before_put:  Called once the COG is made, just before it is sent to
+                         storage: until then nothing at ``output_path`` changes.
 
         Returns:
             The stored path, and the receipt for this write
@@ -154,6 +158,7 @@ class AssetWriter:
                 additional_cog_metadata={WRITE_ID_TAG: uuid.uuid4().hex},
             )
 
+            before_put()
             with open(cog_path, "rb") as f:
                 return self.bucket.put(output_path, f)
 

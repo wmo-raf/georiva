@@ -118,7 +118,9 @@ A particle layer needs u and v together, so the same on-demand rule serves a
   must belong to the one collection in the path, so the nginx gate's existing
   collection-level decision (ADR 0015) covers both and nothing in `scope_of`
   or `auth_view` changed. `titiler_vector_preview_url` refuses a pair from
-  two collections.
+  two collections. *(Since #1080 the gate also asks that u and v each be an
+  active Variable of that collection: ADR 0015's amendment on a variable
+  switched off.)*
 - **One range for both bands**: the union of the two variables' current
   `vmin`/`vmax`, announced as `X-Image-Unscale`. Per-band ranges would bend
   every decoded angle.
@@ -135,8 +137,8 @@ A particle layer needs u and v together, so the same on-demand rule serves a
 stretches it evenly between the edges. The rows and columns of a raster in a projected CRS (UTM, Web Mercator) are
 even in metres, so its own grid would be drawn in the wrong place.
 
-- **Both textures are warped to EPSG:4326** where the source's CRS is projected (`_whole_extent` in
-  `titiler-app/app/main.py`). `X-Image-Bounds` is then that same area in longitude and latitude.
+- **Both textures are warped to EPSG:4326** wherever the source's coordinates are not longitude and latitude as WGS84
+  counts them, which every projected CRS is a case of (`_whole_extent` in `titiler-app/app/main.py`). `X-Image-Bounds` is then that same area in longitude and latitude.
 - **The warp takes the nearest cell**, so every pixel is a value the data holds. A pixel off the raster has alpha 0.
 - **A raster in longitude and latitude is not warped**: its texture is its own grid, as before. *Geographic* does not
   say that much: a CRS counting its longitudes from Paris or Jakarta, or its latitudes from a rotated pole, is
@@ -146,7 +148,8 @@ even in metres, so its own grid would be drawn in the wrong place.
   `bbox` and the WMTS bounding box record. A box past 180, or one with its west east of its east, was not chosen: map
   clients and the spatial queries would each need to learn it. The texture gets pixels no larger than the raster's
   cells instead, up to the 4096 of any other. Beyond that it is as coarse as any global texture at the cap, 0.09
-  degrees a pixel. Most of it is empty, and compresses to little.
+  degrees a pixel. Most of it is empty, and compresses to little. The cap holds whatever `max_size` a request gives: this is the one
+  texture made larger than its raster, so nothing else would bound the memory it takes.
 - **The vector texture's 422 stays** for components on different grids. Two on one projected grid are warped alike.
   The warp moves the arrows and does not turn them: components measured along a projected grid's own axes, not
   east and north, still point off by the angle between grid north and true north, as they do wherever they are read.
@@ -174,8 +177,13 @@ and that picture was kept under the old one.
   still being read in that worker, for such a reader could put old bytes back.
 - **A COG is marked before it is overwritten** (`rewriting`), and its new version is published once its row commits. In
   between Titiler reads it afresh each time and no cache keeps what it draws; a picture drawn across the change is not
-  kept either, because the version is read again after drawing. A write that failed leaves the mark until the next
-  that succeeds or the next `warm_palette`, which costs speed and shows nothing wrong.
+  kept either, because the version is read again after drawing. The mark is set just before the bytes are sent, and taken
+  back where storage answered that it refused them.
+- **Otherwise a mark stays until a write of that timestep is recorded.** The write got no answer, or its row was rolled
+  back after it: storage may then hold other bytes than the row's version names. No whole publish (a harvest,
+  `warm_palette`) puts that version back over them, or a texture kept under it would show one data and the tiles
+  another. The timestep is drawn slowly, and right, until its file or unit is tried again. The limit: the mark is
+  only in Redis. If Redis loses it before then, or the Variable is renamed, the old version is published over the new bytes.
 
 What it costs: a Redis hash field for each drawable asset, about 100 bytes, and one more Redis read for each tile. A
 missing version is always safe and slow, so a release that does not know of versions, or a Redis that lost them, draws
