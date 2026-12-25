@@ -9,6 +9,7 @@ ingestion queue, which fetches those files (ADR 0042 §8).
 """
 
 from datetime import timedelta
+from functools import partial
 from urllib.parse import urlsplit
 
 from django.contrib.postgres.fields import ArrayField
@@ -625,6 +626,7 @@ class VariableMapping(models.Model):
     def _move_vectors(self, was: str) -> None:
         """Have each vector Variable computed from the field `was` computed from this row's field instead
         (ADR 0048): its part is the same quantity, read from another array."""
+        from georiva.core.machine_plane.data_versions import publish_data_versions
         from georiva.core.models import Asset
 
         for vector in vectors_over(self.variable.collection, was):
@@ -637,6 +639,8 @@ class VariableMapping(models.Model):
             # Its rows name no array, so no harvest rewrites them: whatever was computed
             # of one before now, such as its area statistics, is out of date.
             Asset.objects.filter(store_q(), variable=vector).update(modified=timezone.now())
+            # So is the picture of one: an update sends no signal, and the save above came before it (#1080).
+            transaction.on_commit(partial(publish_data_versions, vector), robust=True)
 
     def clean(self):
         from georiva.core.selection import SelectionInvalid, selection_of

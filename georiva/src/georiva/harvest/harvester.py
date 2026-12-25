@@ -172,9 +172,10 @@ def harvest(
             with moves_asked_once():
                 _index_window(feed, collection, upstream, result, published, recheck=recheck)
         except Exception:
-            # The next harvest finds what this one wrote current, and would not announce it. One whose worker is
-            # stopping has no time to: the derivations sweep finds what the products are missing.
+            # Failed or cancelled. The next harvest finds what this one wrote current, and would not announce it. One
+            # whose worker is stopping has no time to: the derivations sweep finds what the products are missing.
             published.announce()
+            published.tell_titiler()
             raise
 
     return run_tracked(
@@ -189,12 +190,22 @@ def harvest(
 
 
 class _Published:
-    """The Items whose assets one harvest created or re-synced, announced once (``items_published``): the
-    products reading the collection run on them (ADR 0066 §9)."""
+    """What one harvest wrote, told to those who read it, however the harvest ends.
+
+    The Items whose assets it created or re-synced are announced once (``items_published``): the products reading
+    the collection run on them (ADR 0066 §9). And the tile server is told of its Variables' assets: a re-sync
+    rewrites them without saving a row (ADR 0043 §3, #1080)."""
 
     def __init__(self, collection):
         self.collection = collection
         self._item_pks: set[int] = set()
+        #: The Variables whose assets may have been rewritten since the tile server was last told.
+        self.variables: tuple = ()
+
+    def tell_titiler(self) -> None:
+        variables, self.variables = self.variables, ()
+        for variable in variables:
+            publish_drawn_assets(variable)
 
     def note(self, item_pk: int) -> None:
         self._item_pks.add(item_pk)
@@ -332,6 +343,7 @@ def _index_window(
             logger.warning("Harvest %s: rejected asset %r of item %s — %s", feed.name, key, item.id, refusal)
         return bool(refusal)
 
+    published.variables = tuple(variables.values())
     progress.phase(INDEXING, total=len(items))
     counted()
     for item in items:
@@ -403,11 +415,8 @@ def _index_window(
     counted()
 
     # Cancelled: what was indexed stays, and nothing is withdrawn, for a listing read in
-    # part says nothing of what is gone. The tile server is told of what was re-synced, as below.
-    if result.cancel_asked():
-        for variable in variables.values():
-            publish_drawn_assets(variable)
-        result.stop_if_cancelled()
+    # part says nothing of what is gone.
+    result.stop_if_cancelled()
 
     # Last, and only here: the window was listed whole and indexed (ADR 0042 §6).
     progress.phase(REMOVING)
@@ -452,10 +461,7 @@ def _index_window(
     if not result.cancel_asked():
         result.removed += _drop_what_is_not_kept(collection, jurisdiction, now, found)
 
-    # A re-sync rewrites hrefs without saving a row, so the tile server is told
-    # once, here, where the window's Remote assets now are (ADR 0043 §3).
-    for variable in variables.values():
-        publish_drawn_assets(variable)
+    published.tell_titiler()
 
     _keep_harvested_as(as_harvested)
 

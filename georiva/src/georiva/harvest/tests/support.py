@@ -9,7 +9,14 @@ from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
 from django_redis import get_redis_connection
 
-from georiva.core.machine_plane.remote_assets import PUBLISHED_FIELD, REMOTE_ASSETS_KEY_PREFIX, variable_key
+from georiva.core.machine_plane.addresses import data_version_token
+from georiva.core.machine_plane.data_versions import data_versions_key
+from georiva.core.machine_plane.remote_assets import (
+    PUBLISHED_FIELD,
+    REMOTE_ASSETS_KEY_PREFIX,
+    timestep_field,
+    variable_key,
+)
 from georiva.core.models import Asset, Catalog, Collection, Item, Unit, Variable
 from georiva.harvest.harvester import harvest
 from georiva.harvest.models import HarvestFeed, VariableMapping
@@ -69,6 +76,16 @@ class HarvestFeedMixin:
         )
         VariableMapping.objects.create(feed=self.feed, asset_key=asset_key, variable=variable)
         return variable
+
+
+def assert_its_version_is_published(test, asset):
+    """The tile server is told which data `asset` holds as its row now stands (#1080)."""
+    asset = Asset.objects.select_related("item", "variable__collection__catalog__organisation").get(pk=asset.pk)
+    collection = asset.variable.collection
+    slugs = collection.catalog.organisation.slug, collection.catalog.slug, collection.slug, asset.variable.slug
+    field = timestep_field(asset.item.time, asset.item.reference_time)
+    published = get_redis_connection("default").hget(data_versions_key(*slugs), field)
+    test.assertEqual(published, data_version_token(asset.modified, asset.checksum).encode())
 
 
 #: Titiler's own address for Django: a host that belongs to no organisation.
