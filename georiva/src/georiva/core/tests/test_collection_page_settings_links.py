@@ -94,6 +94,12 @@ class PanelsLeadToTheirTabTests(_Page):
 
         self.assertEqual(details_rows(self.client.get(self.url))["Past forecasts"], "Kept Change")
 
+    def test_a_forecast_that_keeps_the_past_of_its_latest_run_only_says_so(self):
+        self.update(is_forecast=True, retain_past_forecasts=True, retain_latest_run_only=True)
+
+        rows = details_rows(self.client.get(self.url))
+        self.assertEqual(rows["Past forecasts"], "Kept for the latest run only Change")
+
     def test_a_collection_that_is_not_a_forecast_has_no_retention_to_lead_to(self):
         response = self.client.get(self.url)
 

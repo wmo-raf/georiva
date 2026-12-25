@@ -120,7 +120,7 @@ def first_step_by(read, run_start: datetime) -> datetime | None:
         usual = _least_lead(others)
         return held[0] if usual is None else min(held[0], run_start + usual)
     latest = run_start + (held[1] - held[0])
-    if held[0] > latest and not retention.is_pruned(read.collection):
+    if held[0] > latest and not retention.prunes_past(read.collection):
         usual = _least_lead(others)
         if usual is not None:
             latest = max(latest, run_start + usual)
