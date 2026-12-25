@@ -199,6 +199,48 @@ class PaletteTests(SimpleTestCase):
         self.assertIsNone(step_list.palette_entry("reduce_dimension"))
 
 
+class AdviceTests(SimpleTestCase):
+    """What a step does that a person may not expect, said without refusing it."""
+
+    def advice(self, outline=None, arguments=None, **sizes):
+        graph, areas = step_list.add(reduce_over_t(), "contour_areas")
+        graph, clean = step_list.add(graph, "clean_polygons")
+        nodes = graph["process_graph"]
+        if outline is not None:
+            nodes[areas]["arguments"]["outline"] = outline
+        nodes[clean]["arguments"].update(sizes)
+        found = step_list.advice(step_list.parse(graph), arguments)
+        self.assertTrue(all(advice.node_id == clean for advice in found))
+        return [advice.message for advice in found]
+
+    def test_a_clean_up_that_changes_whole_cells_says_so(self):
+        for size in ("close_km", "min_area_km2", "simplify_km"):
+            with self.subTest(size):
+                (message,) = self.advice("cells", **{size: 10})
+                self.assertIn("Set them to 0", message)
+
+    def test_nothing_is_said_of_smooth_areas_or_of_sizes_at_0(self):
+        self.assertEqual(self.advice(close_km=10), [])
+        self.assertEqual(self.advice("smooth", close_km=10), [])
+        self.assertEqual(self.advice("cells"), [])
+        self.assertEqual(self.advice("cells", close_km=0, min_area_km2=0, simplify_km=0), [])
+
+    def test_values_kept_as_the_products_arguments_count_one_or_several(self):
+        size, outline = {"from_parameter": "close_km"}, {"from_parameter": "outline"}
+        self.assertEqual(len(self.advice("cells", {"close_km": 10}, close_km=size)), 1)
+        self.assertEqual(self.advice("cells", {"close_km": 0}, close_km=size), [])
+        several = {"close_km": [0, 10], "outline": ["smooth", "cells"]}
+        self.assertEqual(len(self.advice(outline, several, close_km=size)), 1)
+
+    def test_it_is_not_a_problem(self):
+        graph, areas = step_list.add(reduce_over_t(), "contour_areas")
+        graph, clean = step_list.add(graph, "clean_polygons")
+        before = step_list.problems(step_list.parse(graph))
+        graph["process_graph"][areas]["arguments"]["outline"] = "cells"
+        graph["process_graph"][clean]["arguments"]["close_km"] = 10
+        self.assertEqual(step_list.problems(step_list.parse(graph)), before)
+
+
 class ProblemTests(SimpleTestCase):
     def messages(self, graph, **kwargs):
         return [p.message for p in step_list.problems(step_list.parse(graph), **kwargs)]

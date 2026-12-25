@@ -304,7 +304,9 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     templates do not name it: it is asked at the areas step, in Steps, `smooth` until changed. `clean_polygons` is the
     same for both, and its default sizes suit a smooth outline: closing gaps of 2 cells also fills cells below the
     level, or with no value, between or inside an area, whether or not holes are kept; a smallest part of 4 cells² drops
-    a single cell. All three sizes at 0 keep exactly the cells, as the field's help text says. A process's `version` is not bumped for a new argument whose default
+    a single cell. All three sizes at 0 keep exactly the cells. The clean-up's card says so when
+    it follows whole cells with any size above 0, and so does the page the wizard's Next leads to. It is advice: it
+    refuses nothing and changes no value, since dropping lone cells of a noisy field may be what is wanted. A process's `version` is not bumped for a new argument whose default
     computes what it did, and the Steps form leaves an unwritten default unwritten, so no product is rebuilt by either.
 
 ### Admin

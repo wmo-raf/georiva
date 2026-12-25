@@ -56,6 +56,8 @@ class StepCard:
     #: Its variants' values, in words.
     variant_text: str = ""
     problems: list = field(default_factory=list)
+    #: What it does that may not be expected, in words: said, refusing nothing.
+    advice: list = field(default_factory=list)
     can_up: bool = False
     can_down: bool = False
     #: It combines with a second dataset: its lane may be added to, from its first step when it needs one.
@@ -254,15 +256,20 @@ def _parameter_note(parameter: str, argument: str) -> str:
     return _("the product's %(name)s") % {"name": parameter.replace("_", " ")}
 
 
-def list_cards(steps, arguments: dict | None, inputs=(), *, form=None, problems=()) -> list[StepCard]:
+def list_cards(steps, arguments: dict | None, inputs=(), *, form=None, problems=(), advice=()) -> list[StepCard]:
     """The cards of ``steps``, a list (``step_list.parse``) being changed: each with its fields from
-    ``form`` (a ``StepsForm``), its ``problems`` in words, and whether it may move up or down."""
+    ``form`` (a ``StepsForm``), its ``problems`` and ``advice`` in words, and whether it may move up or down."""
     numbers = step_list.numbers(steps)
     by_node = {entry.node_id: entry for entry in inputs}
     arguments = arguments or {}
-    about = {}
-    for problem in problems:
-        about.setdefault(problem.node_id, []).append(problem.message)
+
+    def by_step(said) -> dict:
+        about = {}
+        for one in said:
+            about.setdefault(one.node_id, []).append(one.message)
+        return about
+
+    unfit, advised = by_step(problems), by_step(advice)
 
     def cards(held) -> list[StepCard]:
         found = []
@@ -292,7 +299,8 @@ def list_cards(steps, arguments: dict | None, inputs=(), *, form=None, problems=
                     variant_text="; ".join(text(v, numbers) for v in form.variant_values(step.node_id))
                     if form is not None
                     else "",
-                    problems=about.get(step.node_id, []),
+                    problems=unfit.get(step.node_id, []),
+                    advice=advised.get(step.node_id, []),
                     can_up=i > 0 and not step.loads and not (i == 1 and loads_first),
                     can_down=i < len(held) - 1 and not step.loads,
                     combines=combines,
