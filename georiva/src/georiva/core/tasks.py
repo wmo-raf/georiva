@@ -23,7 +23,7 @@ def prune_forecast_items():
     total_deleted = sum(retention.prune(collection, now) for collection in retention.prunable_collections())
 
     logger.info("prune_forecast_items: removed %d items", total_deleted)
-    return f"Pruned {total_deleted} past forecast items"
+    return f"Pruned {total_deleted} forecast items"
 
 
 @app.task(
