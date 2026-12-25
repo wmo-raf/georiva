@@ -3,7 +3,8 @@
 Two settings, independent of each other. A forecast collection that does not retain past
 forecasts loses every Item whose valid time has passed. With ``retain_latest_run_only`` it
 loses every Item of a run older than its latest, which is its newest *complete* run: a run
-still arriving is kept, and so is the one before it until the new one is complete (ADR 0026).
+still arriving, or closed without a file its fetches declared, is kept, and so is the one
+before it until the new one is complete (ADR 0026).
 
 ``prune`` deletes those Items; ``retained_items_q`` says which are kept, for whoever holds
 rows that follow them (area statistics); ``retires`` tells whether a file's Items fall
@@ -56,31 +57,52 @@ def _is_retentions(collection) -> bool:
     return not Collection.objects.filter(pk=collection.pk, **_HARVESTED).exists()
 
 
-def _latest_run(collection, now: datetime, *, reopened: bool = False) -> datetime | None:
+def _latest_run(collection, now: datetime) -> datetime | None:
     """The reference time of the run *Keep the latest run only* holds: older ones are not kept.
 
-    The newest complete run (closed, ADR 0026) with an Item retention does not delete for its
-    age; ``None``, so that nothing is dropped, while there is none. A collection with no run
-    records at all (what a per-run product makes) can only say which run it holds is newest.
-
-    ``reopened`` counts a run that was complete once and is open again. Nothing is deleted on
-    that, but what was deleted when it was complete stays retired.
+    The newest complete run with an Item retention does not delete for its age; ``None``, so
+    that nothing is dropped, while there is none. Complete is closed (ADR 0026), and here also
+    lacking no file its fetches declared: a pull feed's run closes without the files that
+    failed, and one step of a new run must not replace the whole of the one before. A
+    collection with no run records at all (what a per-run product makes) can only say which
+    run it holds is newest.
     """
     from georiva.ingestion.models import RunIngestion
+    from georiva.ingestion.run_closers import runs_lacking_declared_files
 
-    held = Item.objects.filter(collection=collection, reference_time__isnull=False)
-    if not collection.retain_past_forecasts:
-        held = held.filter(time__gte=now)
-
+    held = _held(collection, now)
     runs = RunIngestion.objects.filter(collection=collection)
     if not runs.exists():
-        found = held
-    else:
-        complete = Q(status=RunIngestion.COMPLETE_STATUS)
-        if reopened:
-            complete |= Q(revision__gt=0)
-        found = runs.filter(complete, Exists(held.filter(reference_time=OuterRef("reference_time"))))
-    return found.order_by("-reference_time").values_list("reference_time", flat=True).first()
+        return held.order_by("-reference_time").values_list("reference_time", flat=True).first()
+    closed = list(
+        runs.filter(Exists(held.filter(reference_time=OuterRef("reference_time"))), status=RunIngestion.COMPLETE_STATUS)
+        .order_by("-reference_time")
+        .values_list("reference_time", flat=True)
+    )
+    lacking = runs_lacking_declared_files(collection, closed) if closed else set()
+    return next((reference_time for reference_time in closed if reference_time not in lacking), None)
+
+
+def _held(collection, now: datetime):
+    """The Items of a run that retention does not delete for their age."""
+    held = Item.objects.filter(collection=collection, reference_time__isnull=False)
+    return held if collection.retain_past_forecasts else held.filter(time__gte=now)
+
+
+def _was_replaced(collection, reference_time: datetime, now: datetime) -> bool:
+    """Whether a newer run retired the one at ``reference_time`` though it is not the latest
+    complete one now: it was complete once, and is open again or its plan has grown since.
+    Nothing is deleted on that, but what was deleted when it was complete stays retired."""
+    from georiva.ingestion.models import RunIngestion
+    from georiva.ingestion.run_closers import was_whole_at_a_close
+
+    newer = RunIngestion.objects.filter(
+        Exists(_held(collection, now).filter(reference_time=OuterRef("reference_time"))),
+        Q(status=RunIngestion.COMPLETE_STATUS) | Q(revision__gt=0),
+        collection=collection,
+        reference_time__gt=reference_time,
+    ).select_related("collection__catalog__organisation")
+    return any(was_whole_at_a_close(run) for run in newer.order_by("-reference_time"))
 
 
 def retained_items_q(collection, now: datetime, prefix: str = "") -> Q | None:
@@ -137,6 +159,8 @@ def retires(collection, *, valid_time_end: datetime | None, reference_time: date
     if not collection.retain_past_forecasts and valid_time_end is not None and valid_time_end < now:
         return True
     if collection.retain_latest_run_only and reference_time is not None:
-        latest = _latest_run(collection, now, reopened=True)
-        return latest is not None and reference_time < latest
+        latest = _latest_run(collection, now)
+        if latest is not None and reference_time < latest:
+            return True
+        return _was_replaced(collection, reference_time, now)
     return False

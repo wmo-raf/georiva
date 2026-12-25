@@ -320,15 +320,26 @@ step or two until the new run arrived, or for good if it did not. Retention (`co
   than it are deleted, complete or not, so one that arrives late goes at the next prune. Newer ones are arriving and
   are kept. While no run is closed, none is deleted. `closed_by` is not asked: a run closed on quiet counts, as it
   does for `latest_complete`.
+- **A closed run lacking a declared file is not complete here.** A pull feed's run closes when its fetch ends, without
+  the files that failed or are not published yet, so that nobody waits for them. One file of 41 would then replace the
+  whole run before it. So a closed run does not count while a file its fetches declared never reached the bucket: a
+  declared path no fetch has stored, or skipped as already there. It is kept, and so is the newest complete run before
+  it; older ones go. A path stored once that fails when fetched again is not lacking. A run no fetch declared (uploads,
+  pushes, drops) is complete once closed. When runs close, `latest_complete` and every other reader are as they were
+  (`run_closers.runs_lacking_declared_files`).
+- **A feed whose plan always holds a file that never comes has no complete run**, so this setting drops none of its
+  older runs. They go only as their steps pass, where past forecasts are not kept; where they are, every run stays until
+  the plan is put right.
 - **A reopened run is incomplete**, so it deletes nothing until it closes again. What was deleted while it was closed
-  stays *retired*: `revision` says it was complete once, and the Sweep does not bring the older run back to be deleted
-  again.
+  stays *retired*: its closings say it was complete once, and the Sweep does not bring the older run back to be deleted
+  again. A run that lacked a declared file at each closing never retired one.
 - **A collection with no run records** holds its newest run, as before. Those are the forecasts per-run products make,
   which have no `RunIngestion` rows (#1078): there, the previous run still goes with the first output of the new one.
 - **The two settings are independent.** *Keep past forecasts* says whether a step stays once its valid time has passed;
   *Keep the latest run only* whether an older run does. With both, the latest run is held whole, its past steps
   included, and STAC serves them. Before, the first setting switched the second off.
-- **Area statistics follow the Items**: their sweeps ask the same rule (`retention.retained_items_q`), so what is kept
-  keeps its statistics.
+- **Area statistics follow the Items**: their sweeps ask the same rule (`retention.retained_items_q`), so what
+  retention keeps keeps its statistics. Not so a harvested collection's: the sweeps apply these settings to it although
+  retention does not prune it, so Items it still holds can lose theirs or go without (issue #817, open).
 
 A harvested collection is still pruned only by its harvest (ADR 0042 §14).

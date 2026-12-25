@@ -27,7 +27,7 @@ from datetime import timedelta
 
 import pytz
 from django.conf import settings
-from django.db.models import Q
+from django.db.models import Exists, OuterRef, Q
 from django.utils import timezone as dj_timezone
 
 from georiva.events.context import new_chain
@@ -79,6 +79,13 @@ def _declared_files(collection, reference_time):
     )
 
 
+def _in_the_bucket() -> Q:
+    """Plan rows whose bytes are in the bucket: skipped only means they were already there."""
+    from georiva.sources.models import FetchedFile
+
+    return Q(status__in=[FetchedFile.Status.STORED, FetchedFile.Status.SKIPPED])
+
+
 def _being_fetched() -> Q:
     """Plan rows a fetch has still to settle. Only a running fetch settles any: a
     row left waiting or fetching under one that has ended brings nothing."""
@@ -95,18 +102,69 @@ def declared_expected_paths(collection, reference_time) -> set[str]:
     that can still arrive, or has.
 
     The Loader writes its whole plan before it fetches anything (#474), so the
-    files it has not reached yet are declared too. STORED and SKIPPED both mean
-    the bytes are in the bucket — skipped only means they were already there.
-    FAILED and NOT_PUBLISHED files are excluded: this fetch will not bring them,
-    so waiting for them would hold the run open forever.
+    files it has not reached yet are declared too. FAILED and NOT_PUBLISHED files
+    are excluded: this fetch will not bring them, so waiting for them would hold
+    the run open forever.
     """
-    from georiva.sources.models import FetchedFile
-
-    in_the_bucket = Q(status__in=[FetchedFile.Status.STORED, FetchedFile.Status.SKIPPED])
     return set(
         _declared_files(collection, reference_time)
-        .filter(in_the_bucket | _being_fetched())
+        .filter(_in_the_bucket() | _being_fetched())
         .values_list("file_path", flat=True)
+    )
+
+
+def runs_lacking_declared_files(collection, reference_times) -> set:
+    """Which of these model runs of ``collection`` lack a file a fetch declared: one that no
+    fetch, of any, has brought to the bucket. A run nothing was declared for lacks none.
+
+    Closing does not ask this: a run is not held open for a file that may never come. It is
+    for whoever must not take a closed run for a whole one. One query, however many runs.
+    """
+    from georiva.core.storage.filename import parse_path
+    from georiva.sources.models import FetchedFile
+
+    brought = FetchedFile.objects.filter(_in_the_bucket(), file_path=OuterRef("file_path"))
+    lacking = (
+        FetchedFile.objects.filter(
+            ~_in_the_bucket(),
+            ~Exists(brought),
+            fetch_run__data_feed__catalog_id=collection.catalog_id,
+            file_path__startswith=_collection_prefix(collection),
+        )
+        .order_by()
+        .values_list("file_path", flat=True)
+        .distinct()
+    )
+    # By the stamp of the key, which is what a run's files are found by.
+    declared = {parse_path(path)["reference_time"] for path in lacking} - {None}
+    stamps = {_reftime_stamp(reference_time) for reference_time in declared}
+    return {reference_time for reference_time in reference_times if _reftime_stamp(reference_time) in stamps}
+
+
+def was_whole_at_a_close(run) -> bool:
+    """Whether ``run`` has closed, now or before, when it lacked no file declared until then.
+
+    What it lacked at an earlier close cannot be read off its rows as they stand: a retry
+    brings the file since, or a later plan declares more of them.
+    """
+    from georiva.ingestion.models import RunIngestionClosed
+
+    closes = list(RunIngestionClosed.objects.filter(run=run).values_list("occurred_at", flat=True))
+    if not closes:
+        return False
+    declared, brought = {}, {}
+    rows = _declared_files(run.collection, run.reference_time)
+    arrived = set(rows.filter(_in_the_bucket()).values_list("pk", flat=True))
+    for pk, path, started_at, planned_at in rows.values_list("pk", "file_path", "started_at", "fetch_run__started_at"):
+        declared[path] = min(planned_at, declared.get(path, planned_at))
+        if pk in arrived:
+            # Its start and not its end: a file may be ingested, and close the run, before
+            # the Loader has marked its row. One skipped was there when its fetch planned it.
+            began = started_at or planned_at
+            brought[path] = min(began, brought.get(path, began))
+    return any(
+        all(path in brought and brought[path] <= closed for path, planned in declared.items() if planned <= closed)
+        for closed in closes
     )
 
 
