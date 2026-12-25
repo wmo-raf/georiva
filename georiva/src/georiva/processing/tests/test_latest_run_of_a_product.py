@@ -10,7 +10,7 @@ from unittest import mock
 from django.utils import timezone
 
 from georiva.core import retention
-from georiva.core.models import Collection, Item
+from georiva.core.models import Asset, Collection, Item, Variable
 from georiva.core.tasks import prune_forecast_items
 from georiva.events.context import ensure_context
 from georiva.ingestion.models import RunIngestion
@@ -73,6 +73,8 @@ class LatestRunCase(RunChainTestCase):
 
 FIRST = [(RUN_TIME, 1), (RUN_TIME, 2)]
 SECOND = [(LATER, 1), (LATER, 2)]
+LATEST = RUN_TIME + DAY
+THIRD = [(LATEST, 1), (LATEST, 2)]
 
 
 class WhichRunIsTheLatestTests(LatestRunCase):
@@ -252,3 +254,122 @@ class ReaderOfADroppedRunTests(LatestRunCase):
         self.assertEqual(RunIngestion.objects.get(pk=self.later.pk).status, RunIngestion.Status.CLOSED)
 
         self.assertEqual(self.held(self.peak), [*FIRST, (LATER, 1)])
+
+
+class ForecastThatKeepsItsLatestRunOnlyTests(LatestRunCase):
+    """The forecast drops a run once the next one closes, before its products have made that one."""
+
+    def setUp(self):
+        super().setUp()
+        Collection.objects.filter(pk=self.forecast.pk).update(retain_latest_run_only=True)
+
+    def close_the_latest(self):
+        """A third run closes, and its units wait for a worker: returns their messages."""
+        run, _ = publish_forecast_run(self.materializer, self.forecast, self.tp, LATEST)
+        with mock.patch(QUEUE) as delay:
+            self.close(run)
+        return [call.kwargs for call in delay.call_args_list]
+
+    def forecast_runs_held(self):
+        held = Item.objects.filter(collection=self.forecast).values_list("reference_time", flat=True)
+        return sorted(set(held))
+
+    def test_a_run_lacking_a_day_is_not_whole_once_the_forecast_drops_it(self):
+        self.later_items[0].delete()
+        self.close(self.later)
+        self.assertEqual(self.held(), [*FIRST, (LATER, 2)])
+
+        queued = self.close_the_latest()
+
+        self.assertEqual(self.held(), [*FIRST, (LATER, 2)])
+        self.assertEqual(self.forecast_runs_held(), [LATEST])
+        self.sweep()
+        self.assertEqual(self.held(), [*FIRST, (LATER, 2)])
+
+        for message in queued:
+            self.run_unit(message)
+        self.assertEqual(self.held(), THIRD)
+
+    def test_nor_down_the_chain(self):
+        self.start(self.peak)
+        self.keep(self.peak, latest_only=True)
+        self.later_items[0].delete()
+        self.close(self.later)
+        self.assertEqual(self.held(self.peak), [*FIRST, (LATER, 2)])
+
+        queued = self.close_the_latest()
+        with mock.patch(QUEUE) as delay:
+            for message in queued:
+                self.run_unit(message)
+        self.held()
+        self.assertEqual(self.made(self.daily), THIRD)
+
+        self.assertEqual(self.held(self.peak), [*FIRST, (LATER, 2)])
+
+        for call in delay.call_args_list:
+            self.run_unit(call.kwargs)
+        self.assertEqual(self.held(self.peak), THIRD)
+
+
+class TailPastTheForecastsEndTests(ForecastThatKeepsItsLatestRunOnlyTests):
+    """A run made whole, but for a third day its forecast never had, before the forecast dropped it."""
+
+    days = 3
+
+    test_a_run_lacking_a_day_is_not_whole_once_the_forecast_drops_it = None
+    test_nor_down_the_chain = None
+
+    def test_it_stays_until_the_next_is_whole_and_what_it_replaced_stays_gone(self):
+        self.start(self.peak)
+        self.keep(self.peak, latest_only=False)
+        self.close(self.later)
+        self.assertEqual(self.held(), SECOND)
+
+        queued = self.close_the_latest()
+        self.assertEqual(self.held(), SECOND)
+        self.assertEqual(self.forecast_runs_held(), [LATEST])
+        self.assertTrue(self.retires(RUN_TIME))
+        with ensure_context(actor="test"):
+            catch_up_product.apply(args=[self.daily.pk])
+        self.sweep()
+
+        self.assertEqual(self.held(self.peak), [*FIRST, *SECOND])
+        self.assertEqual(self.made(self.daily), SECOND)
+
+        for message in queued:
+            self.run_unit(message)
+        self.assertEqual(self.held(), THIRD)
+
+
+class OtherVariableReachesFurtherTests(LatestRunCase):
+    """Rain ends after two days; the forecast's temperature goes on for a third, which ``daily`` does not read."""
+
+    days = 3
+
+    def test_the_forecasts_end_is_that_of_the_variable_the_product_reads(self):
+        warmth = Variable.objects.create(
+            collection=self.forecast, name="Temperature", slug="t2m", source_unit=self.tp.unit, unit=self.tp.unit
+        )
+        for run_time in (RUN_TIME, LATER):
+            item = Item.objects.create(collection=self.forecast, time=run_time + 3 * DAY, reference_time=run_time)
+            Asset.objects.create(item=item, variable=warmth, href=f"{item.pk}.tif", format=Asset.Format.COG)
+
+        self.close(self.later)
+
+        self.assertEqual(self.held(), SECOND)
+
+
+class KeptOutputsOfADeletedProductTests(LatestRunCase):
+    def test_no_run_is_dropped_for_one_nobody_will_finish(self):
+        with mock.patch(QUEUE) as delay:
+            self.close(self.later)
+        self.run_unit(delay.call_args_list[0].kwargs)
+        collection = Collection.objects.get(pk=self.daily.output_collection_id)
+        products.delete(self.peak, keep_outputs=True)
+        products.delete(self.daily, keep_outputs=True)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            prune_forecast_items()
+
+        held = Item.objects.filter(collection=collection).values_list("reference_time", flat=True)
+        self.assertEqual(sorted(held), [RUN_TIME, RUN_TIME, LATER])

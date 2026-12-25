@@ -209,7 +209,7 @@ class PullRunRetentionTests(PullRunTestCase):
 
     def test_the_question_costs_one_query_however_many_runs_are_held(self):
         def asked():
-            with self.assertNumQueries(3):
+            with self.assertNumQueries(2):
                 retention.retained_items_q(self.collection, timezone.now())
 
         self.bring(self.oldest, 0, fails=(6,))
