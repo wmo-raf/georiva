@@ -14,7 +14,7 @@ from georiva.analysis.timeseries.tests import at
 from georiva.timeseries_store.models import TimeseriesStore
 from georiva.timeseries_store.tasks import delete_timeseries_store_repository
 
-from .support import FullZarrCollectionMixin
+from .support import FullZarrCollectionMixin, zarr_bucket_away
 
 RUN = at(1, 0)
 
@@ -57,6 +57,19 @@ class CollectionDeletedTests(FullZarrCollectionMixin, TestCase):
         delete_timeseries_store_repository.apply(args=(repo_path,), throw=True)
 
         self.assertNotEqual(files_under(self.zarr_root), [])
+
+    def test_a_repository_that_cannot_be_listed_is_not_taken_for_deleted(self):
+        """The task fails, so its retries run: an empty listing would leave the repository for good (#1081)."""
+        repo_path = self.store.repo_path
+        with self.captureOnCommitCallbacks(execute=False):
+            self.collection.delete()
+
+        with zarr_bucket_away():
+            result = delete_timeseries_store_repository.apply(args=(repo_path,), throw=False)
+
+        self.assertTrue(result.failed(), result.state)
+        delete_timeseries_store_repository.apply(args=(repo_path,), throw=True)
+        self.assertEqual(files_under(self.zarr_root), [])
 
 
 class DeleteRepositoryQueueTests(SimpleTestCase):
