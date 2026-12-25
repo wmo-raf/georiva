@@ -12,16 +12,16 @@
 
     <section class="gr-access-detail__effective">
         <h3>{% trans "Download access" %}</h3>
-        <p data-effective="{% if restricted_only_by %}restricted{% else %}{{ effective.setting.value }}{% endif %}">
-            {% if effective.is_restricted or restricted_only_by %}{% icon name="lock" classname="w-w-4 w-h-4" %}{% endif %}
-            {% if restricted_only_by %}
-                {% blocktrans with names=restricted_only_by|join:", " %}Restricted — because its u or v is restricted: {{ names }}{% endblocktrans %}
+        <p data-effective="{{ access.setting.value }}">
+            {% if access.is_restricted %}{% icon name="lock" classname="w-w-4 w-h-4" %}{% endif %}
+            {% if restricted_by %}
+                {% blocktrans with names=restricted_by|join:", " %}Restricted — because its u or v is restricted: {{ names }}{% endblocktrans %}
             {% elif source_is_self %}
-                {% blocktrans with setting=effective.setting.label %}{{ setting }} — set here{% endblocktrans %}
-            {% elif source %}
-                {% blocktrans with setting=effective.setting.label kind=source_kind_label name=source.name %}{{ setting }} — inherited from {{ kind }} {{ name }}{% endblocktrans %}
+                {% blocktrans with setting=access.setting.label %}{{ setting }} — set here{% endblocktrans %}
+            {% elif access.source %}
+                {% blocktrans with setting=access.setting.label kind=source_kind_label name=access.source.name %}{{ setting }} — inherited from {{ kind }} {{ name }}{% endblocktrans %}
             {% else %}
-                {% blocktrans with setting=effective.setting.label %}{{ setting }} — the default; nothing above this sets it{% endblocktrans %}
+                {% blocktrans with setting=access.setting.label %}{{ setting }} — the default; nothing above this sets it{% endblocktrans %}
             {% endif %}
         </p>
         {% if restricted_parts %}

@@ -75,8 +75,10 @@ async function open() {
   ready.forEach((listener) => listener());
 
   const tree = elements["gr-access-tree"];
+  const detail = elements["gr-access-detail"];
   return {
     tree,
+    detail,
     alerts,
     asked: (url) => waiting.filter((request) => request.url === url).length,
     async answer(url, nodes, { ok = true, flat = false } = {}) {
@@ -87,6 +89,7 @@ async function open() {
         ok,
         headers: { get: () => "application/json" },
         json: async () => (ok ? { nodes, flat } : { error: `${url} failed` }),
+        text: async () => `the pane of ${url}`,
       });
       await settle();
     },
@@ -102,6 +105,10 @@ async function open() {
     },
     async clickArrow() {
       tree.querySelector(".gr-tree-node__toggle").dispatch("click");
+      await settle();
+    },
+    async clickRow(at) {
+      tree.querySelectorAll(".gr-tree-node__name")[at].dispatch("click");
       await settle();
     },
     names: () => tree.querySelectorAll(".gr-tree-node__name").map((name) => name.textContent),
@@ -182,6 +189,31 @@ test("the failure of an earlier search is not reported", async () => {
 
   assert.deepEqual(page.alerts, []);
   assert.deepEqual(page.names(), ["rain"]);
+});
+
+test("a slow pane of the row clicked first is not shown under the second", async () => {
+  const page = await open();
+  await page.answer("/nodes", [node("rain"), node("radar")]);
+
+  await page.clickRow(0);
+  await page.clickRow(1);
+  await page.answer("/detail/radar");
+  await page.answer("/detail/rain");
+
+  assert.equal(page.detail.innerHTML, "the pane of /detail/radar");
+});
+
+test("the failure of the row clicked first is not reported", async () => {
+  const page = await open();
+  await page.answer("/nodes", [node("rain"), node("radar")]);
+
+  await page.clickRow(0);
+  await page.clickRow(1);
+  await page.answer("/detail/rain", [], { ok: false });
+  await page.answer("/detail/radar");
+
+  assert.deepEqual(page.alerts, []);
+  assert.equal(page.detail.innerHTML, "the pane of /detail/radar");
 });
 
 test("a vector restricted by its u or v says which", async () => {

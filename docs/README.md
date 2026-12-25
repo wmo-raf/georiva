@@ -68,6 +68,10 @@ reading order. If you're new, start at the top and work down.
     **[After the statistics and STAC corrections](upgrade-statistics-and-stac-corrections.md)**: which area statistics are
     missing and how to compute them, and what clients of the APIs will notice.
 
+    After an upgrade to the release holding #1083,
+    **[After the access and address corrections](upgrade-access-and-address-corrections.md)**: hostnames, accounts and
+    memberships stored wrongly, how to find them and how to repair them.
+
     With harvest feeds, before upgrading to the release holding #817:
     **[After harvested collections follow their forecast settings](upgrade-harvested-retention.md)**.
 

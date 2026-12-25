@@ -34,6 +34,7 @@ from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 from django.views.decorators.http import require_GET, require_POST
 
+from georiva.accounts.emails import email_is_taken, find_account
 from georiva.accounts.models import ApiKey
 from georiva.core.models import DownloadAccess
 from georiva.organisations.access import (
@@ -41,12 +42,10 @@ from georiva.organisations.access import (
     is_org_admin,
     require_active_org,
     require_org_member,
-    resolve_org_role,
 )
 from georiva.organisations.ownership import scope_rows
 
 from . import granting
-from .access import effective_download_access
 from .applied_policy import not_applied
 from .datasets import (
     CATALOG,
@@ -188,18 +187,17 @@ def live_grant_counts(nodes) -> dict[str, int]:
 
 def node_json(tree: DatasetTree, node, *, with_path: bool = False, grants: int | None = None) -> dict:
     """A node as the tree draws it: its own setting, its effective lock and the live grants set on it."""
-    effective = effective_download_access(node)
-    restricted_by = tree.restricted_only_by(node)
-    source = None if restricted_by else effective.source
+    access = tree.access(node)
+    source = access.source
     kind = kind_of(node)
     data = {
         "ref": ref_of(node),
         "kind": kind,
         "name": node.name,
         "own": node.download_access or None,
-        "effective": (DownloadAccess.RESTRICTED if restricted_by else effective.setting).value,
-        "restricted": tree.is_restricted(node),
-        "restricted_by": [part.name for part in restricted_by],
+        "effective": access.setting.value,
+        "restricted": access.is_restricted,
+        "restricted_by": [part.name for part in access.restricted_by],
         "source": ref_of(source) if source is not None else None,
         "source_name": source.name if source is not None else None,
         "grants": live_grant_counts([node])[ref_of(node)] if grants is None else grants,
@@ -260,8 +258,7 @@ def _detail(request, kind, pk):
     node = tree.node(kind, pk)
     if node is None:
         raise Http404("No such node in this organisation.")
-    effective = effective_download_access(node)
-    source = effective.source
+    access = tree.access(node)
     return render(
         request,
         "downloads/data_access/_node_detail.html",
@@ -272,13 +269,12 @@ def _detail(request, kind, pk):
             "path": tree.ancestors(node),
             "own": node.download_access or INHERIT,
             "choices": [(choice, SETTING_LABELS[choice]) for choice in choices_for(node)],
-            "effective": effective,
-            "restricted_only_by": [part.name for part in tree.restricted_only_by(node)],
+            "access": access,
+            "restricted_by": [part.name for part in access.restricted_by],
             "restricted_parts": [part.name for part in tree.restricted_parts(node)],
             "not_applied": not_applied(require_active_org(request)).around(node),
-            "source_is_self": source is node,
-            "source": source,
-            "source_kind_label": KIND_LABELS[kind_of(source)] if source is not None else "",
+            "source_is_self": access.source is node,
+            "source_kind_label": KIND_LABELS[kind_of(access.source)] if access.source is not None else "",
             "file_count": tree.file_count(node),
             "grants": grants_reaching(node),
             "recent_downloads": recent_downloads(node),
@@ -336,6 +332,7 @@ def set_access(request):
             "downloads/data_access/_confirm_restrict.html",
             {
                 "rows": [{**row, "kind_label": KIND_LABELS[row["kind"]]} for row in change.summary()],
+                "losing": change.vectors_lost(),
                 "setting_label": SETTING_LABELS[change.setting],
             },
             request=request,
@@ -386,9 +383,12 @@ def grant_access(request):
             return _invalid(" ".join(repeated.messages))
         return JsonResponse({"granted": [grant.pk for grant in grants], "group": group.name})
 
-    user = granting.find_account(form.cleaned_data["email"])
-    if user is not None and resolve_org_role(organisation, user) is not None:
-        return _invalid(_("%s is a member of this organisation and already downloads everything.") % user.email)
+    email = form.cleaned_data["email"]
+    user = find_account(email)
+    if user is not None and _is_member(organisation, user):
+        return _invalid(_needs_nothing(user))
+    if user is None and email_is_taken(email):
+        return _invalid(_unusable_email())
 
     with transaction.atomic():
         if user is None:
@@ -411,14 +411,18 @@ def grant_access(request):
 
 @require_GET
 def find_user(request):
-    """Whether one exact email has an account: ``found`` and that email, or ``found: false`` and nothing else.
+    """Whether one exact email has an account: ``found`` and that email, or ``found: false``,
+    with an ``error`` when no account can be made for it either.
 
     No partial matches and no other details, so an admin cannot browse or
     search another organisation's people (ADR 0057 §4).
     """
     if not is_org_admin(request):
         return _only_admins(_("Only organisation admins can grant access."))
-    user = granting.find_account(request.GET.get("email", ""))
+    email = request.GET.get("email", "")
+    user = find_account(email)
+    if user is None and email_is_taken(email):
+        return JsonResponse({"found": False, "error": _unusable_email()})
     if user is None:
         return JsonResponse({"found": False})
     return JsonResponse({"found": True, "email": user.email})
@@ -490,7 +494,24 @@ def _person_url(request, user_pk) -> str:
 
 
 def _is_member(organisation, person) -> bool:
-    return person.organisation_memberships.filter(organisation=organisation).exists()
+    """Whether ``person`` downloads everything here with no grant: by a membership, or as the instance admin.
+
+    Not ``resolve_org_role``, which is what a person may do now: a deactivated
+    member has no role, but is still a member, and is one again once reactivated.
+    """
+    return person.is_superuser or organisation.membership_for(person) is not None
+
+
+def _needs_nothing(person) -> str:
+    return _("%s is a member of this organisation and already downloads everything.") % person.email
+
+
+def _unusable_email() -> str:
+    """Said of an email whose account is deactivated, or that several accounts share.
+
+    Which of the two is not said, as Add member does not.
+    """
+    return _("That email cannot be used here. Ask the instance admin.")
 
 
 @require_GET
@@ -537,10 +558,13 @@ def data_user_add(request):
     if request.method != "POST" or not context["email"]:
         return render(request, "downloads/data_access/data_user_add.html", context)
 
-    user = granting.find_account(context["email"])
+    user = find_account(context["email"])
+    if user is None and email_is_taken(context["email"]):
+        context["error"] = _unusable_email()
+        return render(request, "downloads/data_access/data_user_add.html", context)
     if user is not None:
-        if resolve_org_role(organisation, user) is not None:
-            context["error"] = _("%s is a member of this organisation and already downloads everything.") % user.email
+        if _is_member(organisation, user):
+            context["error"] = _needs_nothing(user)
             return render(request, "downloads/data_access/data_user_add.html", context)
         granting.add_data_user(organisation, user, added_by=request.user)
         messages.success(request, _("%s is now one of this organisation's data users.") % user.email)
@@ -607,7 +631,7 @@ def data_user_groups(request, user_pk):
     if _is_member(organisation, person):
         held = set(person.access_groups.filter(organisation=organisation))
         if not held.issuperset(groups):
-            return _invalid(_("%s is a member of this organisation and already downloads everything.") % person.email)
+            return _invalid(_needs_nothing(person))
     granting.set_groups(organisation, person, groups, added_by=request.user)
     messages.success(request, _("Groups saved for %s.") % person.email)
     return redirect(_person_url(request, person.pk))

@@ -186,6 +186,22 @@ class ADataUserWhoBecameAMemberTests(AccessGroupsTestCase):
 
         self.assertContains(self.client.get(self.page), reverse("data_access_revoke", args=[grant.pk]))
 
+    def test_one_in_no_group_is_not_told_to_create_groups_that_exist(self):
+        self.researchers.memberships.all().delete()
+        DownloadGrant.objects.create(user=self.partner, collection=self.licensed)
+
+        response = self.client.get(self.page)
+
+        self.assertNotContains(response, "This organisation has no access groups yet.")
+        self.assertContains(response, "In none of this organisation's access groups.", html=True)
+
+    def test_the_instance_admin_is_not_put_in_a_group_either(self):
+        # They download everything too, though they hold no membership.
+        root = make_user("root", superuser=True)
+        DownloadGrant.objects.create(user=root, collection=self.licensed)
+
+        self.assertEqual(self.set_groups(root, self.researchers).status_code, 400)
+
     def test_a_member_is_not_put_in_another_group(self):
         agencies = AccessGroup.objects.create(organisation=self.kenya, name="Partner agencies")
 

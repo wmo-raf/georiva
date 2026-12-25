@@ -63,13 +63,22 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    account is how they prove identity: a browser session or one of their own `grv_` keys, never a shareable
    token, so every download is traceable to a person and revoking one person cuts off no-one else.
 
-   _One account per person holds wherever an account is made or its email changed
+   _One account per person holds in every form that makes an account or changes its email
    ([#1083](https://github.com/wmo-raf/georiva/issues/1083)): an email another account has, whatever its case, is
-   refused by Add member, Wagtail's Users and Account pages and Django's admin (`accounts/emails.py`). Two accounts
-   with one email could be granted to by nobody. An org admin adds a member as they add a data user, by exact email
-   first: an existing account joins with the chosen role, and otherwise one is created. That page says of an account
-   only whether the address has one, and only org admins can ask. The Account page, which every member reaches,
-   refuses without giving the reason._
+   refused by Add member, Wagtail's Users and Account pages and Django's admin. All of them run `User.clean`, which
+   `accounts/emails.py` wraps at startup (`refuse_taken_emails`). It is not a rule of the database, which has no
+   unique constraint on the email: `createsuperuser`, code that saves without `clean`, and two accounts created at the
+   same moment can still make a duplicate. Two active accounts with one email can be granted to by nobody. An org
+   admin adds a member as they add a data user, by exact email first: an existing account joins with the chosen role,
+   and otherwise one is created. That page says of an account only whether the address has one, and only org admins
+   can ask. The Account page, which every member reaches, refuses without giving the reason. An email whose only
+   account is deactivated, or that several share, is refused by Add member and the Download access page alike, which
+   say to ask the instance admin and not which of the two it is._
+
+   _So an organisation can make another organisation's data user its member, by their email alone. From then on the
+   organisation that created the account can no longer set its password or revoke its API keys: someone who belongs to
+   an organisation is looked after by that organisation's admins (`downloads/granting.py`). What it granted them it can still
+   revoke ([#1083](https://github.com/wmo-raf/georiva/issues/1083))._
 
    _A data user who becomes a member keeps their grants and groups, which apply again if the membership ends. Their page
    still opens from a group or a grant, though the Data users tab no longer lists them, so an admin can see these and
@@ -173,7 +182,8 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    _A vector whose u or v is Restricted is shown Restricted wherever a node's access is shown to be changed (the tree,
    its "restricted only" filter, the detail pane, a feed's Download access step), naming the u or v that restricts it,
    and the pane says that whoever takes its files needs access to those too. The confirmation gives a vector restricted
-   this way a row of its own when nothing selected holds it
+   this way a row of its own when nothing selected holds it. It also names the grants that reach a vector but not the u or v
+   becoming Restricted, which stop being enough, even for a vector that was Restricted already
    ([#1083](https://github.com/wmo-raf/georiva/issues/1083))._
 
    Before anything is restricted, a confirmation lists what it affects: file counts, direct links that will stop

@@ -436,7 +436,7 @@ services:
     # or a rollback apply that release's file. After editing it:
     # `just deploy-config-hashes`. CI checks it.
     labels:
-      org.georiva.config-sha256: 448a643883fae6193b284bb87491d3315d5a4b5a03b1171398d1b82369647e4d
+      org.georiva.config-sha256: 4504e47cccf1ba2aacb7d4786e94fb86ed8d9b5a786112e0c8e90cfecb445503
     # The only port this stack publishes. TLS terminates in front of it — see
     # "TLS" in README.md.
     ports:
