@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 
 import numpy as np
+from django.utils.dateparse import parse_datetime
 
 from georiva.core import values
 from georiva.core.values.timeseries_store import GRID, PERIOD, REFERENCE_TIME, STEP, TIME, repository
@@ -25,6 +26,13 @@ COORDINATES = (REFERENCE_TIME, STEP, PERIOD, TIME)
 
 #: The fingerprint of no asset at all.
 NO_ASSETS = "0@"
+
+#: The fingerprint of a run or period a backfill passed over: no assets have it, so it is read directly until it is
+#: written whole, even once its assets are those it was committed over again.
+PASSED_OVER = ""
+
+#: The longest reason kept of what could not be written: a pointer to what is wrong, not the whole story.
+WHY_LENGTH = 500
 
 
 def local_cogs(collection, *, kept_only: bool = True, leaving_out=(), **filters):
@@ -107,8 +115,56 @@ def judged_over(store, states: dict) -> dict:
     return {at: f"{state} {written}" for at, state in states.items()}
 
 
+def noted_starts(store) -> set:
+    """The runs or periods the record has a refusal or a failure of, standing or not."""
+    return {parse_datetime(stamp) for kept in ("at", refusals.FAILING) for stamp in store.refused.get(kept, {})}
+
+
+def note_failure(store, at, *, states: dict, why: str) -> None:
+    """Remember that the run or period at ``at`` could not be written, why, and when to try it again."""
+    entries = refusals.with_failure(
+        store.refused.get(refusals.FAILING, {}), at, judged_over(store, states), why[:WHY_LENGTH], waits=store.BACKOFF
+    )
+    logger.warning("Timeseries store %s: %s could not be written: %s", store.repo_path, at.isoformat(), why)
+    update(store, {"refused": {**store.refused, refusals.FAILING: entries}})
+
+
+def forget_failure(store, at) -> None:
+    """The run or period at ``at`` was written, or refused for its grid: it is not to be tried again."""
+    entries = store.refused.get(refusals.FAILING, {})
+    if at.isoformat() not in entries:
+        return
+    kept = {stamp: entry for stamp, entry in entries.items() if stamp != at.isoformat()}
+    refused = {name: value for name, value in store.refused.items() if name != refusals.FAILING}
+    update(store, {"refused": {**refused, **({refusals.FAILING: kept} if kept else {})}})
+
+
+def read_field(reading, asset):
+    """The asset's field, or :class:`.refusals.Unwritable` when its file is what is wrong: missing, or not readable.
+
+    Storage that does not answer is no file's fault: its own error is raised, and the store fails."""
+    try:
+        return reading.field(asset)
+    except Exception as exc:
+        where = f"{asset.href} ({asset.variable.slug})"
+        if not asset.location.is_stored():
+            raise refusals.Unwritable(f"{where} is not in storage.") from exc
+        raise refusals.Unwritable(f"{where} cannot be read: {exc}") from exc
+
+
+def let_go_of_grid(store) -> None:
+    """Have a store that has just dropped the last it held take the grid of what is written next, if anything was
+    refused for the one it had: that grid is nobody's any more. Its repository is written afresh."""
+    if not store.refused.get("at") and not store.refused.get("variables"):
+        return
+    logger.info("Timeseries store %s: nothing is left on its grid; it takes the next one's", store.repo_path)
+    failing = {name: value for name, value in store.refused.items() if name == refusals.FAILING}
+    update(store, {"committed_snapshot_id": "", "refused": failing})
+
+
 def refuse(store, at, *, states: dict, held, why: str) -> None:
     """Remember that the run or period at ``at`` was not written, and why."""
+    forget_failure(store, at)
     over = judged_over(store, states)
     entries = store.refused.get("at", {})
     entries = refusals.with_refusal(

@@ -9,7 +9,7 @@ from django.urls import reverse
 from django.utils.html import escape
 
 from georiva.analysis.timeseries.tests import at
-from georiva.core.models import Collection
+from georiva.core.models import Collection, Item
 from georiva.organisations.models import OrganisationMembership
 from georiva.organisations.testing import dial_org, join_org
 from georiva.organisations.tests.factories import grant_everything, make_user
@@ -21,7 +21,7 @@ REASON = "A derived product's forecast collection cannot have a timeseries store
 DIRECT, FULL_ZARR = Collection.TimeseriesRoute.DIRECT, Collection.TimeseriesRoute.FULL_ZARR
 
 
-class DerivedForecastTests(HeldUpdatesMixin, TestCase):
+class DerivedForecastMixin(HeldUpdatesMixin):
     def setUp(self):
         super().setUp()
         self.change(derived_by="product:1", timeseries_route=DIRECT)
@@ -43,6 +43,8 @@ class DerivedForecastTests(HeldUpdatesMixin, TestCase):
     def tab(self):
         return self.client.get(reverse("collection_settings", args=[self.collection.pk, "timeseries"]))
 
+
+class DerivedForecastTests(DerivedForecastMixin, TestCase):
     def test_switched_to_full_zarr_its_store_is_blocked_with_the_reason(self):
         self.save(self.collection, timeseries_route=FULL_ZARR)
         self.drain()
@@ -102,3 +104,53 @@ class DerivedForecastTests(HeldUpdatesMixin, TestCase):
         self.save(self.collection, timeseries_route=FULL_ZARR)
 
         self.assertNotEqual(self.store.status, TimeseriesStore.Status.BLOCKED)
+
+
+class ProductDeletedOutputsKeptTests(DerivedForecastMixin, TestCase):
+    """The product is deleted and its collection kept: nothing says a product made it but its items (#1081)."""
+
+    KEPT = "made by a derived product"
+
+    def setUp(self):
+        super().setUp()
+        Item.objects.filter(collection=self.collection).update(properties={"derivation": {"product": "product:1"}})
+        self.save(self.collection, timeseries_route=FULL_ZARR)
+        self.change(derived_by="")
+
+    def test_its_store_stays_blocked_with_the_reason_that_is_true_now(self):
+        self.sweep()
+        self.sign_in()
+
+        self.assertEqual(self.store.status, TimeseriesStore.Status.BLOCKED)
+        self.assertIn(self.KEPT, self.store.blocked_because)
+        self.assertContains(self.page(), self.KEPT)
+        self.assertContains(self.tab(), self.KEPT)
+
+    def test_a_store_already_ready_is_blocked_by_the_sweep(self):
+        TimeseriesStore.objects.update(status=TimeseriesStore.Status.READY, blocked_because="")
+
+        self.sweep()
+
+        self.assertEqual(self.store.status, TimeseriesStore.Status.BLOCKED)
+
+    def test_a_run_a_feed_brings_unblocks_it(self):
+        self.sweep()
+        self.add_run(at(2, 0), {at(2, 0): 30.0})
+        self.close_run(at(2, 0))
+        self.drain()
+
+        self.assertEqual(self.store.status, TimeseriesStore.Status.READY)
+        self.assertEqual(list(self.store.committed()), [at(2, 0)])
+
+    def test_a_forecast_waiting_for_its_first_run_is_not_blocked(self):
+        for items in ("a feed's, its run not recorded yet", "none"):
+            with self.subTest(items):
+                if items == "none":
+                    Item.objects.filter(collection=self.collection).delete()
+                else:
+                    Item.objects.filter(collection=self.collection).update(properties={})
+
+                self.sweep()
+                self.drain()
+
+                self.assertEqual(self.store.status, TimeseriesStore.Status.READY)

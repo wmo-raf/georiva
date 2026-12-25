@@ -109,6 +109,7 @@ class TimeseriesStore(BuildDisciplinedModel):
             "when none is; readers keep the committed snapshot until it is done."
         ),
     )
+    #: Also what could not be written, and when to try it again (``refusals.FAILING``, #1081).
     refused = models.JSONField(
         default=dict,
         blank=True,

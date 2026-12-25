@@ -145,6 +145,10 @@ class AssetLocation:
             raise ValueError(f"A remote asset has no key in our storage: {self.href}")
         return self.href
 
+    def is_stored(self) -> bool:
+        """Whether the object is in our assets bucket. Raises when the bucket does not answer."""
+        return storage.assets.exists(self.key)
+
     def public_url(self) -> str:
         """The URL a consumer reads the bytes at: the upstream's own, untouched, for a Remote asset."""
         if self.is_remote:

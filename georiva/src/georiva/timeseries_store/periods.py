@@ -31,7 +31,6 @@ from itertools import groupby
 import numpy as np
 from django.conf import settings
 from django.utils import timezone
-from django.utils.dateparse import parse_datetime
 
 from georiva.core import values
 from georiva.core.values.timeseries_store import LAYOUT, NO_TIME, PERIOD, TIME, epoch_seconds, repository
@@ -40,13 +39,19 @@ from . import refusals
 from .layout import SLOTS, NoPeriod, period_end, period_has_ended, period_layout
 from .shared import (
     NO_ASSETS,
+    PASSED_OVER,
     backfill_missing,
     coordinate,
     drop_left_out,
     fingerprints,
+    forget_failure,
     judged_over,
+    let_go_of_grid,
     local_cogs,
     no_beat,
+    note_failure,
+    noted_starts,
+    read_field,
     refuse,
     refuse_variable,
     refused_variables,
@@ -59,10 +64,6 @@ from .shared import (
 from .shared import grid as set_grid
 
 logger = logging.getLogger(__name__)
-
-#: The fingerprint of a period a backfill passed over, being revised: no assets have it, so the period is read
-#: directly until it is written whole, even once its assets are those it was committed over again.
-PASSED_OVER = ""
 
 
 def keeps_periods(collection) -> bool:
@@ -166,49 +167,81 @@ def standings(store, now: datetime | None = None) -> tuple[list, dict, set]:
 
 def refused_periods(store, period: str) -> dict[datetime, str]:
     """The periods refused over what they are now, by start: why."""
-    current = period_fingerprints(store.collection, period, _refused_starts(store))
-    return refusals.standing(store.refused.get("at", {}), judged_over(store, _states(period, current)))
+    return refusals.standing(store.refused.get("at", {}), judged_over(store, _noted_states(store, period)))
 
 
-def _refused_starts(store) -> set[datetime]:
-    return {parse_datetime(stamp) for stamp in store.refused.get("at", {})}
+def failing_periods(store, period: str) -> dict:
+    """The periods that could not be written over what they are now, by start (``refusals.Failure``)."""
+    entries = store.refused.get(refusals.FAILING, {})
+    return refusals.still_failing(entries, judged_over(store, _noted_states(store, period))) if entries else {}
 
 
-def _states(period: str, fingerprints_: dict) -> dict:
-    return {start: f"{period} {value}" for start, value in fingerprints_.items()}
+def _noted_states(store, period: str, *also) -> dict:
+    """What each refused or failing period (and ``also``) was judged over, as it is now."""
+    current = period_fingerprints(store.collection, period, {*noted_starts(store), *also})
+    return {start: f"{period} {value}" for start, value in current.items()}
 
 
 def refuse_period(store, start: datetime, period: str, *, held, why: str) -> None:
     """Leave the period starting at ``start`` out of the store, being on another grid (``refusals``)."""
-    current = period_fingerprints(store.collection, period, {*_refused_starts(store), start})
-    refuse(store, start, states=_states(period, current), held=held, why=why)
+    refuse(store, start, states=_noted_states(store, period, start), held=held, why=why)
+
+
+def note_failing_period(store, start: datetime, period: str, why: str) -> None:
+    """Leave the period starting at ``start`` for later: it could not be written (``refusals``)."""
+    note_failure(store, start, states=_noted_states(store, period, start), why=why)
 
 
 def next_period(store, now: datetime | None = None) -> datetime | None:
-    """The period to write next, or None when nothing is left to write but what is refused."""
-    return refusals.next_to_write(*standings(store, now))
+    """The period to write next, or None when nothing is left to write now but what is refused or waits to be tried
+    again."""
+    return refusals.next_in_turn(*standings(store, now), failing_periods(store, store.period))
 
 
-def choose_layout(store) -> bool:
+def choose_layout(store, *, beat=no_beat) -> bool:
     """Choose the store's period and chunk from the Collection's cadence and grid;
-    whether the store has them. The grid is the newest asset's.
+    whether the store has them. The grid is that of the newest asset that can be read.
 
     Chosen again by each build until something is committed: the cadence, the
     override or the grid may have been corrected since (#1081). What is
     committed is laid out anew by a rewrite only (``writer.needs_rewrite``)."""
     if store.period and store.committed_snapshot_id:
         return True
-    newest = assets(store.collection).order_by("-item__time").first()
-    if newest is None:
+    field = _newest_field(store, beat)
+    if field is None:
         return False
-    with values.session(in_unit=values.SOURCE_UNIT) as reading:
-        field = reading.field(newest)
     layout = wanted_layout(store.collection, height=field.height, width=field.width)
     fields = {"period": layout.period, "chunk_shape": list(layout.chunk)}
     type(store).objects.filter(pk=store.pk).update(**fields)
     for name, value in fields.items():
         setattr(store, name, value)
     return True
+
+
+def _newest_field(store, beat):
+    """The field of the newest asset, or of the newest of an earlier period while it cannot be read (#1081): a period
+    is written whole, so one whose newest cannot be read gives the store no grid. None without assets."""
+    from django.db.models.functions import Trunc
+
+    period = wanted_layout(store.collection, height=1, width=1).period
+    newest = (
+        assets(store.collection)
+        .annotate(start=Trunc("item__time", period, tzinfo=UTC))
+        .select_related("item", "variable")
+        .order_by("-start", "-item__time")
+        .distinct("start")
+    )
+    failure = None
+    with values.session(in_unit=values.SOURCE_UNIT) as reading:
+        for asset in newest.iterator():
+            try:
+                return read_field(reading, asset)
+            except refusals.Unwritable as failed:
+                failure = failure or failed
+            beat()
+    if failure is not None:
+        raise failure
+    return None
 
 
 def wanted_layout(collection, *, height: int, width: int):
@@ -338,7 +371,7 @@ def write_period_into(root, store, start: datetime, rows, *, period: str, chunk,
     if whole:
         times = sorted({epoch_seconds(row.item.time) for row in rows})
         if len(times) > slots:
-            raise ValueError(
+            raise refusals.TooManySteps(
                 f"The {period} from {start:%Y-%m-%d} holds {len(times)} steps; the store's period has {slots} "
                 "slots. Is the collection's time resolution right?"
             )
@@ -355,7 +388,7 @@ def write_period_into(root, store, start: datetime, rows, *, period: str, chunk,
             assets_ = list(assets_)
             fields = []
             for asset in assets_:
-                fields.append(reading.field(asset))
+                fields.append(read_field(reading, asset))
                 beat()
             height, width = set_grid(root, fields[0])
             if index is None:
@@ -418,6 +451,8 @@ def _drop_period(store, start: datetime) -> str | None:
     if snapshot_id:
         fields["committed_snapshot_id"] = snapshot_id
     update(store, fields)
+    if snapshot_id and not committed:
+        let_go_of_grid(store)
     return snapshot_id
 
 
@@ -439,9 +474,9 @@ def backfill(store, slug: str, facts) -> int:
     """Write kept Variable ``slug`` into every period the store has committed, then
     record it held (#911); commits made. Until then a reader reads it directly.
 
-    A period revised since it was committed is passed over (:data:`PASSED_OVER`):
+    A period revised since it was committed is passed over (:data:`.shared.PASSED_OVER`):
     it is pending, and is written whole, with this Variable, when its turn comes
-    (#1081)."""
+    (#1081). So is one this Variable cannot be written into, which is failing."""
     commits = 0
     for start in sorted(store.committed_period_starts()):
         facts.advance(0, label=f"{slug} {start.isoformat()}")
@@ -453,6 +488,10 @@ def backfill(store, slug: str, facts) -> int:
             except refusals.OffGrid as off:
                 refuse_variable(store, slug, _within(start, store.period), str(off))
                 return commits
+            except refusals.Unwritable as failed:
+                update(store, {"committed_periods": {**store.committed_periods, start.isoformat(): PASSED_OVER}})
+                note_failing_period(store, start, store.period, str(failed))
+                continue
             commits += 1
     update(store, {"held_variables": sorted({*store.held_variables, slug})})
     if commits:
@@ -464,20 +503,21 @@ def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
     """Drop every left-out Variable's array, backfill every kept Variable the store
     does not hold, then write the ended periods the store has not committed
     (:func:`next_period`) — ``at_most`` of them, or all; how many periods were
-    written. One on another grid than the store's is refused, and passed over.
+    written. One on another grid than the store's is refused, and passed over; one
+    that cannot be written is left for later (``refusals``).
 
     The update task asks for one (#910): a long archive is a chain of tasks, one
     period each, the next queued while any is left (``writer.needs_update``)."""
     if not (store.period and store.committed_snapshot_id):
         facts.phase("layout")  # it reads a file
-    if not choose_layout(store):
+    if not choose_layout(store, beat=partial(facts.advance, 0)):
         facts.phase("periods", total=0)
         return 0
     drop_left_out(store)
     backfill_missing(store, facts, backfill, then="periods")
     total = len(pending_periods(store)[:at_most])
     facts.phase("periods", total=total)
-    written = refused = 0
+    written = refused = failing = 0
     for _ in range(total):
         start = next_period(store)
         if start is None:
@@ -486,6 +526,13 @@ def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
         try:
             if write_period(store, start, beat=partial(facts.advance, 0)) is not None:
                 written += 1
+            forget_failure(store, start)
+        except refusals.Unwritable as failed:
+            if isinstance(failed, refusals.TooManySteps) and not store.committed_snapshot_id:
+                raise  # nothing was ever written in this layout: it is the layout that is wrong
+            note_failing_period(store, start, store.period, str(failed))
+            failing += 1
+            facts.count("failing", failing)
         except refusals.OffGrid as off:
             held = store.committed_period_starts() - {start}
             refuse_period(store, start, store.period, held=held, why=str(off))
