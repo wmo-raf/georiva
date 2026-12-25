@@ -28,7 +28,7 @@ class PublishPlan:
     first: bool
     #: Its digest changed: every output is made again.
     rebuild: bool
-    #: The units that run.
+    #: The units that run. Not those whose output retention has deleted: it would delete it again.
     run: list
     #: The units whose outputs are withdrawn: no longer made. Not those of a run that is open again, or
     #: has aged out of its forecast.
@@ -55,6 +55,8 @@ def plan(product) -> PublishPlan:
     made = made_units(product)
     retract = [unit for unit in made if unit_hash(unit) not in kept]
     changed = drafts.what_changed(product)
+    dropped = unit_list.dropped_by_retention(product, wanted)
+    wanted = [unit for unit in wanted if unit_hash(unit) not in dropped]
     if rebuild:
         return PublishPlan(digest, first=False, rebuild=True, run=wanted, retract=retract, changed=changed, held=held)
     live = {unit_hash(unit) for unit in unit_list.units(product)}

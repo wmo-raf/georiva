@@ -5,9 +5,6 @@ from __future__ import annotations
 import logging
 from contextlib import contextmanager
 
-from django.utils import timezone
-
-from georiva.core import retention
 from georiva.geoprocessing import periods as calendar_periods
 
 from ..staleness import mark_stale
@@ -128,27 +125,12 @@ def _ended_without_output(product) -> list[dict]:
 
     runs = DerivationRun.objects.filter(engine_type=product.engine_type).exclude(DerivationRun.waiting_q())
     failed = set(runs.filter(status=DerivationRun.Status.FAILED).values_list("unit_hash", flat=True))
-    deleted = runs.filter(status__in=DerivationRun.ENDED_WITH_OUTPUT, produced_item__isnull=True)
-    deleted = set(deleted.values_list("unit_hash", flat=True))
+    deleted = set(unit_list.without_output(runs).values_list("unit_hash", flat=True))
     if not failed and not deleted:
         return []
-    written = {collection.slug: collection for collection in reading.output_collections(product)}
-    now = timezone.now()
-
-    def retired(unit) -> bool:
-        collection = written.get(unit_list.variant_collection(product, unit)[0])
-        if collection is None:
-            return False
-        time, reference_time = unit_list.output_key(product, unit)
-        return retention.releases(collection, time=time, reference_time=reference_time, now=now)
-
-    # Which run is the latest is asked of the database once, not for each unit a newer run replaced.
-    with load.asking_once():
-        return [
-            unit
-            for unit in unit_list.units(product)
-            if (uhash := unit_hash(unit)) in failed or (uhash in deleted and not retired(unit))
-        ]
+    ended = [unit for unit in unit_list.units(product) if unit_hash(unit) in failed | deleted]
+    dropped = unit_list.dropped_by_retention(product, ended) - failed
+    return [unit for unit in ended if unit_hash(unit) not in dropped]
 
 
 def _run_units(product, chosen, *, dispatch, reason) -> int:

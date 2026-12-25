@@ -223,6 +223,42 @@ class RunMadeAgainTests(LatestRunCase):
         self.assertEqual(self.held(), [*FIRST, *SECOND])
 
 
+class PublishedAgainTests(LatestRunCase):
+    """The later run replaced the first, and the product is then published with another workflow."""
+
+    def change(self):
+        products.edit(self.daily, graph=window_graph("ecmwf/aifs-tp", "tp", undo=True, statistic="max"))
+
+    def runs_planned(self):
+        return [unit["run"] for unit in products.plan(self.daily).run]
+
+    def test_a_run_that_was_dropped_is_not_made_again(self):
+        self.close(self.later)
+        self.assertEqual(self.held(), SECOND)
+        self.change()
+
+        self.assertEqual(self.runs_planned(), [f"{LATER:%Y-%m-%dT%H:%M:%SZ}"] * 2)
+        with self.captureOnCommitCallbacks(execute=True):
+            self.start(self.daily)
+        self.sweep()
+
+        self.assertEqual(self.made(self.daily), SECOND)
+        self.assertEqual(products.plan(self.daily).run, [])
+
+    def test_a_run_still_there_is(self):
+        self.close(self.later)
+        self.change()
+
+        self.assertEqual(len(self.runs_planned()), 4)
+
+    def test_nor_is_an_output_deleted_by_hand_left_out(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            self.units_of(RUN_TIME)[0].produced_item.delete()
+        self.change()
+
+        self.assertEqual(len(self.runs_planned()), 2)
+
+
 class ReaderOfADroppedRunTests(LatestRunCase):
     """``peak`` reads ``daily``, which keeps its latest run only, and keeps every run itself."""
 
