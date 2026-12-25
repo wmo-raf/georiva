@@ -16,8 +16,10 @@ from django.shortcuts import redirect, render
 from django.urls import reverse
 from django.utils.translation import gettext as _
 
+from georiva.accounts.emails import email_is_taken, find_account
+
 from .access import get_org_object_or_404, require_active_org, require_org_admin, scoped_queryset
-from .forms import MemberCreateForm, MemberRoleForm, OrganisationEditForm
+from .forms import MemberCreateForm, MemberFindForm, MemberRoleForm, OrganisationEditForm
 from .models import OrganisationMembership
 
 
@@ -80,10 +82,17 @@ def organisation_members(request):
 
 
 def organisation_member_add(request):
+    """Add a member by exact email: an existing account joins with the chosen role, a new one is created.
+
+    There is one account per person (ADR 0057 §4), so the email is asked first,
+    and the page says no more about an account than the Download access page does:
+    whether that one address has one. Only an org admin may ask.
+    """
     organisation = require_active_org(request)
     require_org_admin(request)
+    notice = error = None
 
-    if request.method == "POST":
+    if request.method == "POST" and request.POST.get("create") == "1":
         form = MemberCreateForm(request.POST, organisation=organisation)
         if form.is_valid():
             user = form.save()
@@ -93,12 +102,35 @@ def organisation_member_add(request):
                 % {"user": user.get_username(), "host": organisation.hostname},
             )
             return redirect("organisation_members")
+    elif request.method == "POST":
+        form = MemberFindForm(request.POST)
+        if form.is_valid():
+            email, role = form.cleaned_data["email"], form.cleaned_data["role"]
+            user = find_account(email)
+            if user is not None:
+                _membership, added = OrganisationMembership.objects.get_or_create(
+                    organisation=organisation, user=user, defaults={"role": role}
+                )
+                if added:
+                    messages.success(
+                        request,
+                        _("%(email)s is now a member. They sign in at %(host)s with the account they already have.")
+                        % {"email": user.email, "host": organisation.hostname},
+                    )
+                    return redirect("organisation_members")
+                error = _("%s is already a member of this organisation.") % user.email
+            elif email_is_taken(email):
+                # Deactivated, or shared by several accounts from before that was refused.
+                error = _("The account with that email cannot be added here. Ask the instance admin.")
+            else:
+                notice = _("No account has that email. Create one for them.")
+                form = MemberCreateForm(initial={"email": email, "role": role}, organisation=organisation)
     else:
-        form = MemberCreateForm(organisation=organisation)
+        form = MemberFindForm()
 
     return render(
         request,
-        "organisations/organisation_member_form.html",
+        "organisations/organisation_member_add.html",
         {
             "breadcrumbs_items": _breadcrumbs(
                 {"url": reverse("organisation_members"), "label": _("Members")},
@@ -108,6 +140,9 @@ def organisation_member_add(request):
             "header_icon": "user",
             "organisation": organisation,
             "form": form,
+            "creating": isinstance(form, MemberCreateForm),
+            "notice": notice,
+            "error": error,
             "cancel_url": reverse("organisation_members"),
         },
     )

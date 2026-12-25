@@ -59,6 +59,14 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    account is how they prove identity: a browser session or one of their own `grv_` keys, never a shareable
    token, so every download is traceable to a person and revoking one person cuts off no-one else.
 
+   _One account per person holds wherever an account is made or its email changed
+   ([#1083](https://github.com/wmo-raf/georiva/issues/1083)): an email another account has, whatever its case, is
+   refused by Add member, Wagtail's Users and Account pages and Django's admin (`accounts/emails.py`). Two accounts
+   with one email could be granted to by nobody. An org admin adds a member as they add a data user, by exact email
+   first: an existing account joins with the chosen role, and otherwise one is created. That page says of an account
+   only whether the address has one, and only org admins can ask. The Account page, which every member reaches,
+   refuses without giving the reason._
+
 5. **The gate is a redirect, not a stream.** A restricted asset's `href`, and every download button for it,
    point at a GeoRiva download URL. That is a DRF view, so it accepts a session or an API key. It decides
    access, writes one **download log** row (user, key, asset, time) and redirects to a short-lived presigned

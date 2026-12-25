@@ -15,6 +15,8 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
+from georiva.accounts.emails import email_is_taken
+
 from .models import AccessGroup, DataUserLink
 
 
@@ -39,8 +41,8 @@ class DataUserForm(BaseUserCreationForm):
 
     def clean_email(self):
         email = self.cleaned_data["email"].strip()
-        User = get_user_model()
-        if User.objects.filter(email__iexact=email).exists() or User.objects.filter(username__iexact=email).exists():
+        # Their email becomes their username, so neither may be taken.
+        if email_is_taken(email) or get_user_model().objects.filter(username__iexact=email).exists():
             raise forms.ValidationError(_("That email already has an account. Grant to it instead."))
         return email
 
