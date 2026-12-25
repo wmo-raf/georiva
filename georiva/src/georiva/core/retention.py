@@ -62,25 +62,26 @@ def _latest_run(collection, now: datetime) -> datetime | None:
 
     The newest complete run with an Item retention does not delete for its age; ``None``, so
     that nothing is dropped, while there is none. Complete is closed (ADR 0026), and here also
-    lacking no file its fetches declared: a pull feed's run closes without the files that
-    failed, and one step of a new run must not replace the whole of the one before. A
+    with every file its fetches declared, come before the close: a pull feed's run closes
+    without the files that failed, and one step of a new run must not replace the whole of the one before. A
     collection with no run records at all (what a per-run product makes) can only say which
     run it holds is newest.
     """
     from georiva.ingestion.models import RunIngestion
-    from georiva.ingestion.run_closers import runs_lacking_declared_files
+    from georiva.ingestion.run_closers import runs_closed_without_declared_files
 
     held = _held(collection, now)
     runs = RunIngestion.objects.filter(collection=collection)
     if not runs.exists():
         return held.order_by("-reference_time").values_list("reference_time", flat=True).first()
-    closed = list(
+    closings = dict(
         runs.filter(Exists(held.filter(reference_time=OuterRef("reference_time"))), status=RunIngestion.COMPLETE_STATUS)
-        .order_by("-reference_time")
-        .values_list("reference_time", flat=True)
+        .order_by()
+        .values_list("reference_time", "closed_at")
     )
-    lacking = runs_lacking_declared_files(collection, closed) if closed else set()
-    return next((reference_time for reference_time in closed if reference_time not in lacking), None)
+    if not closings:
+        return None
+    return max(set(closings) - runs_closed_without_declared_files(collection, closings), default=None)
 
 
 def _held(collection, now: datetime):

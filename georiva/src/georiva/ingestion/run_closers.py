@@ -27,7 +27,8 @@ from datetime import timedelta
 
 import pytz
 from django.conf import settings
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import F, Min, Q
+from django.db.models.functions import Coalesce
 from django.utils import timezone as dj_timezone
 
 from georiva.events.context import new_chain
@@ -113,9 +114,13 @@ def declared_expected_paths(collection, reference_time) -> set[str]:
     )
 
 
-def runs_lacking_declared_files(collection, reference_times) -> set:
-    """Which of these model runs of ``collection`` lack a file a fetch declared: one that no
-    fetch, of any, has brought to the bucket. A run nothing was declared for lacks none.
+def runs_closed_without_declared_files(collection, closings) -> set:
+    """Which closed model runs of ``collection`` closed without a file a fetch declared: one that
+    no fetch, of any, has brought to the bucket, or that first came after the close. ``closings``
+    is ``{reference_time: closed_at}``. A run nothing was declared for is without none.
+
+    One that came since reopens the run once ingested, and the next close settles it; until
+    then the data is not there. One a fetch found in the bucket and skipped is not late.
 
     Closing does not ask this: a run is not held open for a file that may never come. It is
     for whoever must not take a closed run for a whole one. One query, however many runs.
@@ -123,22 +128,39 @@ def runs_lacking_declared_files(collection, reference_times) -> set:
     from georiva.core.storage.filename import parse_path
     from georiva.sources.models import FetchedFile
 
-    brought = FetchedFile.objects.filter(_in_the_bucket(), file_path=OuterRef("file_path"))
-    lacking = (
+    # When a row began, not when it ended: a file may be ingested, and close the run, before
+    # the Loader has marked its row.
+    began = Coalesce("started_at", "fetch_run__started_at")
+    never_came = Q(stored__isnull=True, skipped__isnull=True)
+    stored_first = Q(stored__isnull=False) & (Q(skipped__isnull=True) | Q(skipped__gte=F("stored")))
+    closed_at = {_reftime_stamp(reference_time): closed for reference_time, closed in closings.items()}
+    earliest = min((closed for closed in closed_at.values() if closed is not None), default=None)
+    wanted = never_came if earliest is None else never_came | (stored_first & Q(stored__gt=earliest))
+    suspects = (
         FetchedFile.objects.filter(
-            ~_in_the_bucket(),
-            ~Exists(brought),
             fetch_run__data_feed__catalog_id=collection.catalog_id,
             file_path__startswith=_collection_prefix(collection),
         )
         .order_by()
-        .values_list("file_path", flat=True)
-        .distinct()
+        .values("file_path")
+        .annotate(
+            stored=Min(began, filter=Q(status=FetchedFile.Status.STORED)),
+            skipped=Min(began, filter=Q(status=FetchedFile.Status.SKIPPED)),
+        )
+        .filter(wanted)
+        .values_list("file_path", "stored")
     )
-    # By the stamp of the key, which is what a run's files are found by.
-    declared = {parse_path(path)["reference_time"] for path in lacking} - {None}
-    stamps = {_reftime_stamp(reference_time) for reference_time in declared}
-    return {reference_time for reference_time in reference_times if _reftime_stamp(reference_time) in stamps}
+    without = set()
+    for path, stored in suspects:
+        # By the stamp of the key, which is what a run's files are found by.
+        reference_time = parse_path(path)["reference_time"]
+        stamp = reference_time and _reftime_stamp(reference_time)
+        if stamp not in closed_at:
+            continue
+        closed = closed_at[stamp]
+        if stored is None or (closed is not None and stored > closed):
+            without.add(stamp)
+    return {reference_time for reference_time in closings if _reftime_stamp(reference_time) in without}
 
 
 def was_whole_at_a_close(run) -> bool:

@@ -85,6 +85,46 @@ class PullRunRetentionTests(PullRunTestCase):
         self.assertTrue(self.retires(self.older))
         self.assertHeld(self.newer)
 
+    def test_files_a_retry_stored_do_not_count_until_the_run_has_closed_with_them(self):
+        self.bring(self.older, 0, 6, 12)
+        self.bring(self.newer, 0, fails=(6, 12))
+
+        self.fetch({(6, self.newer): nothing, (12, self.newer): nothing})
+
+        self.assertClosed(self.newer)
+        self.assertFalse(self.retires(self.older))
+        self.assertHeld(self.older, self.newer)
+
+        self.ingest(6, self.newer)
+        self.ingest(12, self.newer)
+
+        self.assertClosed(self.newer)
+        self.assertHeld(self.newer)
+
+    def test_a_stored_file_fetched_again_after_the_close_is_not_a_late_one(self):
+        self.bring(self.older, 0, 6)
+        self.bring(self.newer, 0, 6)
+
+        self.fetch({(0, self.newer): nothing, (6, self.newer): nothing})
+
+        self.assertClosed(self.newer)
+        self.assertHeld(self.newer)
+
+    def test_a_file_ingested_before_the_loader_marks_it_stored_is_not_a_late_one(self):
+        self.bring(self.older, 0, 6)
+        self.fetch({(0, self.newer): nothing, (6, self.newer): lambda: self.ingest_both(self.newer)})
+
+        self.assertClosed(self.newer)
+        self.assertLess(
+            self.run_row(self.newer).closed_at,
+            FetchedFile.objects.get(file_path=self.key(6, self.newer)).completed_at,
+        )
+        self.assertHeld(self.newer)
+
+    def ingest_both(self, run):
+        self.ingest(0, run)
+        self.ingest(6, run)
+
     def test_a_file_not_published_yet_is_lacking_too(self):
         self.bring(self.older, 0, 6)
         self.bring(self.newer, 0, fails=(6,), how=self.fails(error="not out yet"))

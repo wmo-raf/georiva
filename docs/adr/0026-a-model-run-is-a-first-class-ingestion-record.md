@@ -323,10 +323,11 @@ step or two until the new run arrived, or for good if it did not. Retention (`co
 - **A closed run lacking a declared file is not complete here.** A pull feed's run closes when its fetch ends, without
   the files that failed or are not published yet, so that nobody waits for them. One file of 41 would then replace the
   whole run before it. So a closed run does not count while a file its fetches declared never reached the bucket: a
-  declared path no fetch has stored, or skipped as already there. It is kept, and so is the newest complete run before
+  declared path no fetch has stored, or skipped as already there; nor while such a file, first stored after the run
+  closed, has not been ingested and the run closed again with it. It is kept, and so is the newest complete run before
   it; older ones go. A path stored once that fails when fetched again is not lacking. A run no fetch declared (uploads,
   pushes, drops) is complete once closed. When runs close, `latest_complete` and every other reader are as they were
-  (`run_closers.runs_lacking_declared_files`).
+  (`run_closers.runs_closed_without_declared_files`).
 - **A feed whose plan always holds a file that never comes has no complete run**, so this setting drops none of its
   older runs. They go only as their steps pass, where past forecasts are not kept; where they are, every run stays until
   the plan is put right.
