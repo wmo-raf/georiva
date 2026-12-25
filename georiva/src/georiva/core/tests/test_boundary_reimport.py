@@ -251,7 +251,8 @@ class TheMapsOutlineTests(BoundaryFixture):
         return GEOSGeometry(json.dumps(payload["boundary"])).extent if "boundary" in payload else None
 
     def test_it_follows_the_boundary(self):
-        catalog = self.make_catalog(clip_mode="display", boundary=self.old)
+        with self.captureOnCommitCallbacks(execute=True):
+            catalog = self.make_catalog(clip_mode="display", boundary=self.old)
         self.assertEqual(self.outline(catalog), (30, 0, 34, 4))
 
         self.load([("KE01", "West", NEW)])

@@ -5,9 +5,14 @@ The picker it renders, the style an Apply posts into being, and the range and
 curve a first style takes from its template when the operator ticks to (#800).
 """
 
+import json
+
+from django.db import transaction
 from django.test import TestCase
 from django.urls import reverse
+from django_redis import get_redis_connection
 
+from georiva.core.machine_plane.palette_cache import variable_cache_key
 from georiva.core.models import OutOfRange, StyleTemplate, Unit, Variable, VariableStyle
 from georiva.organisations.models import OrganisationMembership
 from georiva.organisations.testing import dial_org, make_org_tree, make_organisation
@@ -359,3 +364,53 @@ class WarningTests(ApplyStyleTemplateTestCase):
 
         (starved,) = self.warnings(response)
         self.assertIn("0–0.1 mm", starved)
+
+
+class FirstStyleTilesTests(ApplyStyleTemplateTestCase):
+    """What Titiler draws with after an Apply: the Redis payloads, not the rows (#1079)."""
+
+    def setUp(self):
+        super().setUp()
+        self.redis = get_redis_connection("default")
+        self.addCleanup(self._clear)
+        self._clear()
+
+    def _clear(self):
+        keys = list(self.redis.scan_iter(match="georiva:palette:*"))
+        if keys:
+            self.redis.delete(*keys)
+
+    def payload(self, variable, style=None):
+        raw = self.redis.get(variable_cache_key(variable, style))
+        return json.loads(raw) if raw else None
+
+    def assert_drawn(self, payload, *, vmin, vmax, curve, colours):
+        self.assertEqual((payload["vmin"], payload["vmax"], payload["curve"]), (vmin, vmax, curve))
+        self.assertIn("colormap", payload)
+        self.assertEqual({code: payload["colormap"][code] for code in colours}, colours)
+
+    def test_a_first_style_that_takes_the_templates_range_is_drawn_in_its_colours_over_it(self):
+        variable = self.make_variable("rain", "mm")
+        with self.captureOnCommitCallbacks(execute=True):
+            self.apply(_template(), variable, accept_encoding="on")
+
+        style = variable.styles.get()
+        for payload in (self.payload(variable), self.payload(variable, style)):
+            self.assert_drawn(
+                payload,
+                vmin=0.5,
+                vmax=5,
+                curve="sqrt",
+                # Below its levels, in its first band (sqrt puts code 64 near 0.8 mm; linear, 1.6), and at its last level.
+                colours={"0": [0, 0, 0, 0], "64": [255, 255, 255, 255], "255": [0, 0, 255, 255]},
+            )
+
+    def test_a_save_that_is_rolled_back_leaves_the_tiles_as_they_were(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            variable = self.make_variable("rain", "mm")
+        with self.captureOnCommitCallbacks(execute=True), transaction.atomic():
+            variable.value_max = 99
+            variable.save()
+            transaction.set_rollback(True)
+
+        self.assertEqual(self.payload(variable)["vmax"], 50)
