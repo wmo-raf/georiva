@@ -344,6 +344,8 @@ step or two until the new run arrived, or for good if it did not. Retention (`co
     whole by the rules above. The run's last step is that of the Variables the product reads: temperature may go on
     for days after rain ends. Nor is a day waited for whose first steps the forecast, still holding the run whole, has
     let go of for their age. A day in the middle of the run that could not be made is.
+    A pushed or uploaded run that closed on quiet without the last files of a Variable the product reads is taken to
+    end there, as the forecast itself takes that run for complete.
   - Once the forecast holds nothing of the run, it excuses no missing day: a partial run does not become whole because
     its input was dropped. A run that was whole but for days past its forecast's end is then no longer known to be. It
     stays until the next whole run, one run too many at most times, and what it had replaced stays retired.
