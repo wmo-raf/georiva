@@ -28,7 +28,8 @@
                     </td>
                     <td>
                         {% if row.restricted %}{% trans "Restricted" %}{% else %}{% trans "Open" %}{% endif %}
-                        {% if row.source %}<span class="gr-settings-meta">{% blocktrans with name=row.source %}from {{ name }}{% endblocktrans %}</span>{% endif %}
+                        {% if row.restricted_by %}<span class="gr-settings-meta">{% blocktrans with names=row.restricted_by|join:", " %}because its u or v is restricted: {{ names }}{% endblocktrans %}</span>
+                        {% elif row.source %}<span class="gr-settings-meta">{% blocktrans with name=row.source %}from {{ name }}{% endblocktrans %}</span>{% endif %}
                     </td>
                     <td>
                         <form method="post" class="gr-access-rows__form">

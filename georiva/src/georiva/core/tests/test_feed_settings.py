@@ -453,6 +453,31 @@ class DownloadAccessStepTests(_FeedSettings):
         collection.refresh_from_db()
         self.assertEqual(collection.download_access, "restricted")
 
+    def test_a_vector_is_restricted_by_its_u_or_v(self):
+        # As on the Download access page: its files are computed from them (ADR 0057 §1, #1083).
+        feed, collection, u10 = self.pull()
+        u10.sources = [("primary", {"source_name": "u10"})]
+        u10.save()
+        speed = Variable.objects.create(
+            collection=collection,
+            name="Wind speed",
+            slug="wind-speed",
+            source_unit=u10.source_unit,
+            unit=u10.unit,
+            transform_type=Variable.TransformType.VECTOR_MAGNITUDE,
+            sources=[("u_component", {"source_name": "u10"}), ("v_component", {"source_name": "v10"})],
+        )
+        url = self.url("feed_settings_download_access", feed)
+
+        confirm = self.client.post(url, {"node": f"variable:{u10.pk}", "setting": "restricted"})
+        self.assertContains(confirm, speed.name)
+        self.client.post(url, {"node": f"variable:{u10.pk}", "setting": "restricted", "confirmed": "1"})
+        response = self.client.get(url)
+
+        row = next(row for row in response.context["rows"] if row["name"] == speed.name)
+        self.assertTrue(row["restricted"])
+        self.assertContains(response, f"because its u or v is restricted: {u10.name}")
+
     def test_another_feeds_data_is_not_set_here(self):
         feed, _, _ = self.pull()
         _other, other_collection, _ = self.push()

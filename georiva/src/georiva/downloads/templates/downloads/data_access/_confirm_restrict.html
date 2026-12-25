@@ -2,7 +2,8 @@
 {% comment %}
     The confirmation shown before anything becomes Restricted (ADR 0057 §9):
     per selected node, the files that become gated and the grants already in
-    place, and that existing direct links stop working.
+    place, and that existing direct links stop working. A vector restricted with
+    its u or v, though not chosen, has a row too, saying what it is computed from.
 {% endcomment %}
 <div class="gr-access-confirm">
     <h2>{% blocktrans %}Set to {{ setting_label }}?{% endblocktrans %}</h2>
@@ -12,8 +13,14 @@
     <ul class="gr-access-confirm__rows">
         {% for row in rows %}
             <li data-ref="{{ row.kind }}:{{ row.node.pk }}">
-                <strong>{{ row.node.name }}</strong>
-                ({{ row.kind_label }}):
+                {% if row.computed_from %}
+                    <strong data-computed-from="{{ row.computed_from|join:", " }}">{{ row.node.name }}</strong>
+                    ({{ row.kind_label }},
+                    {% blocktrans with names=row.computed_from|join:", " %}computed from {{ names }}{% endblocktrans %}):
+                {% else %}
+                    <strong>{{ row.node.name }}</strong>
+                    ({{ row.kind_label }}):
+                {% endif %}
                 <span data-files="{{ row.files }}">
                     {% blocktrans count counter=row.files %}{{ counter }} file becomes restricted{% plural %}{{ counter }} files become restricted{% endblocktrans %}
                 </span>

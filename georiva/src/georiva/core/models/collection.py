@@ -407,21 +407,34 @@ class Collection(AbstractCollection, HarvestProvenance, TimeStampedModel, Cluste
         ``None`` for any other.
 
         A vector Variable of such a collection is computed from two of them
-        (ADR 0048). Asked of the harvest app by model label: core is not built on it.
+        (ADR 0048).
+        """
+        return self.store_mappings([self]).get(self.pk)
+
+    @staticmethod
+    def store_mappings(collections) -> dict[int, dict]:
+        """:meth:`store_mapping` of those of ``collections`` that have one, by
+        collection pk, in two queries however many they are.
+
+        Asked of the harvest app by model label: core is not built on it.
         """
         from django.apps import apps
 
-        if self.harvested_by_id is None:
-            return None
+        feed_of = {c.pk: c.harvested_by_id for c in collections if c.harvested_by_id is not None}
+        if not feed_of:
+            return {}
         try:
             feeds = apps.get_model("georivaharvest", "HarvestFeed")
         except LookupError:
-            return None
-        feed = feeds.objects.filter(pk=self.harvested_by_id).first()
-        if feed is None or not feed.is_store:
-            return None
-        # By field key: an array mapped at two Selections is two fields (#830).
-        return {row.field_key: row.variable for row in feed.variable_mappings.select_related("variable")}
+            return {}
+        rows = {feed.pk: {} for feed in feeds.objects.filter(pk__in=set(feed_of.values())) if feed.is_store}
+        if not rows:
+            return {}
+        mappings = apps.get_model("georivaharvest", "VariableMapping")
+        for row in mappings.objects.filter(feed__in=rows).select_related("variable"):
+            # By field key: an array mapped at two Selections is two fields (#830).
+            rows[row.feed_id][row.field_key] = row.variable
+        return {pk: rows[feed_pk] for pk, feed_pk in feed_of.items() if feed_pk in rows}
 
     @property
     def spatial_extent(self) -> list | None:
