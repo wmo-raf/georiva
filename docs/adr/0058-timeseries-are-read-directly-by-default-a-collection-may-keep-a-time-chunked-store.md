@@ -91,6 +91,8 @@ is dropped. (D) stays what it is: boundary statistics.
      period does not fill are NaN. The period is the longest whose spatial tile stays reasonable (at least 32 × 32,
      or the whole grid): an hourly archive is chunked by month, a daily one by year. A Collection without a time
      resolution keeps no store: it is blocked until one is set. Only assets of no run are stored this way.
+     *Since #1081:* until its first period is committed, a store's period and chunk are chosen again by each build, so a
+     time resolution corrected meanwhile is followed.
 
 6. **Chunk shape is computed, not chosen.** A chunk targets about 4–8 MB uncompressed
    (`time-extent × tile-h × tile-w × 4 bytes`): the time extent is the run or period, and the spatial tile is fitted
@@ -116,6 +118,11 @@ is dropped. (D) stays what it is: boundary statistics.
 8. **Revisions and retention work in whole chunks.** A revision to a closed run or period rewrites that run's or
    period's chunks. Retention drops whole runs or periods, so the store never holds data the COGs no longer have.
 
+   *Since #1081:* backfilling one Variable never settles a period for the others. It keeps the fingerprint the period
+   was committed over, and the slots of its steps; where the Variable has a step with no slot, the period is written
+   again with every Variable held. A period revised since it was committed is passed over, read directly, and written
+   whole when its turn comes, with the backfilled Variable.
+
 9. **Old snapshots are expired.** A scheduled job on `georiva-default` expires snapshots older than 7 days and
    garbage-collects their chunks, so rewrites do not grow storage without limit.
 
@@ -134,6 +141,10 @@ is dropped. (D) stays what it is: boundary statistics.
 11. **Store updates go on `georiva-bookkeeping`** (ADR 0037), dispatched with `delay`. A backed-up queue only delays
     the store, which stitched reads make harmless. The store record uses build discipline (ADR 0027) for its claim,
     lock and sweep.
+
+    *Since #1081:* a build saves its progress after each file it reads and each row of tiles it writes, a backfill in a
+    phase of its own, so a long run or period keeps its claim and one stuck on a file loses it (ADR 0055 §3). A store
+    that fails keeps its backoff: the sweep that notices ended periods marks only a settled store stale.
 
 12. **Run selection is explicit.** On the point and area endpoints:
     - no `reference_time`: one value per valid time, newest run wins (the meaning so far);

@@ -56,12 +56,14 @@ from . import periods, refusals
 from .layout import ChunkOverrideInvalid, NoPeriod, chunk_shape, retiled
 from .shared import (
     NO_ASSETS,
+    backfill_missing,
     coordinate,
     drop_left_out,
     fingerprints,
     judged_over,
     kept_variables,
     local_cogs,
+    no_beat,
     refuse,
     refuse_variable,
     refused_variables,
@@ -69,6 +71,7 @@ from .shared import (
     update,
     variable_array,
     variable_arrays,
+    write_tiles,
     written_variables,
 )
 from .shared import grid as set_grid
@@ -203,7 +206,7 @@ def notice_revised_runs() -> int:
     return marked
 
 
-def write_run(store, run) -> str | None:
+def write_run(store, run, *, beat=no_beat) -> str | None:
     """Write ``run`` into the store in one commit, every kept Variable's, and record it committed.
 
     A run whose local COGs are all gone — retention or deletion removed them
@@ -220,14 +223,18 @@ def write_run(store, run) -> str | None:
         _record(store, run, snapshot_id=snapshot_id or store.committed_snapshot_id, assets=assets)
         return snapshot_id
     snapshot_id, chunk = _write(
-        store, run.reference_time, rows, message=f"run {run.reference_time.isoformat()} revision {run.revision}"
+        store,
+        run.reference_time,
+        rows,
+        message=f"run {run.reference_time.isoformat()} revision {run.revision}",
+        beat=beat,
     )
     _record(store, run, snapshot_id=snapshot_id, assets=assets, chunk=chunk)
     logger.info("Timeseries store %s: wrote run %s (revision %s)", store.repo_path, run.reference_time, run.revision)
     return snapshot_id
 
 
-def _write(store, reference_time, rows, *, message: str, only: bool = False) -> tuple[str, tuple]:
+def _write(store, reference_time, rows, *, message: str, only: bool = False, beat=no_beat) -> tuple[str, tuple]:
     """Write ``rows`` (one run's assets) into the store in one commit; the snapshot and chunk.
 
     Every Variable array the rows do not write is emptied for the run (a
@@ -237,15 +244,20 @@ def _write(store, reference_time, rows, *, message: str, only: bool = False) -> 
 
     session = repository(store.repo_path, create=True).writable_session("main")
     root = zarr.open_group(session.store, mode="a")
-    chunk = _write_run_into(root, store, reference_time, rows, chunk=tuple(store.chunk_shape) or None, only=only)
+    chunk = tuple(store.chunk_shape) or None
+    chunk = _write_run_into(root, store, reference_time, rows, chunk=chunk, only=only, beat=beat)
     return session.commit(message), chunk
 
 
-def _write_run_into(root, store, reference_time, rows, *, chunk=None, only: bool = False) -> tuple[int, ...]:
+def _write_run_into(
+    root, store, reference_time, rows, *, chunk=None, only: bool = False, beat=no_beat
+) -> tuple[int, ...]:
     """Write one run's ``rows`` into the open store ``root``, uncommitted; the chunk used.
 
     ``chunk`` is the one the store's arrays have (or are to be made with);
-    None, before the store's first write, chooses it (:func:`wanted_chunk`)."""
+    None, before the store's first write, chooses it (:func:`wanted_chunk`).
+    ``beat`` is called after each file read and each row of tiles written, as
+    ``periods.write_period_into`` calls it."""
     steps = sorted({int((row.item.time - reference_time).total_seconds()) for row in rows})
     if chunk is None:
         # The first write lays out every step the closed runs have, in order, so the next run
@@ -255,7 +267,10 @@ def _write_run_into(root, store, reference_time, rows, *, chunk=None, only: bool
         run_index = None
         for variable, assets in groupby(rows, key=lambda row: row.variable):
             assets = list(assets)
-            fields = [reading.field(asset) for asset in assets]
+            fields = []
+            for asset in assets:
+                fields.append(reading.field(asset))
+                beat()
             height, width = set_grid(root, fields[0])
             if run_index is None:
                 if chunk is None:
@@ -271,7 +286,7 @@ def _write_run_into(root, store, reference_time, rows, *, chunk=None, only: bool
                 block[step_index[int((asset.item.time - reference_time).total_seconds())]] = field.data
             dimensions = [REFERENCE_TIME, STEP, "y", "x"]
             array = variable_array(root, variable.slug, chunk, shape=_shape(root), dimension_names=dimensions)
-            array[run_index] = block
+            write_tiles(array, run_index, block, beat=beat)
 
     if not only:
         # A Variable the run has no asset of holds nothing for it, not what an earlier revision held.
@@ -279,6 +294,7 @@ def _write_run_into(root, store, reference_time, rows, *, chunk=None, only: bool
         for name in variable_arrays(root):
             if name not in written:
                 root[name][run_index] = np.nan
+                beat()
     return tuple(chunk)
 
 
@@ -409,6 +425,7 @@ def rewrite_step(store, facts, *, at_most: int | None = None) -> int:
     total = len(todo[:at_most])
     facts.expect("rewrite")
     facts.phase("rewrite", total=total)
+    beat = partial(facts.advance, 0)
     tried = 0
     while tried < total and (start := next_up()) is not None:
         each = waiting.pop(start)
@@ -423,13 +440,13 @@ def rewrite_step(store, facts, *, at_most: int | None = None) -> int:
             done[label] = periods.period_fingerprints(store.collection, period, [each]).get(each, NO_ASSETS)
             rows = periods.period_assets(store, each, period).select_related("item", "variable")
             rows = list(rows.order_by("variable__slug", "item__time"))
-            write = partial(periods.write_period_into, root, store, each, rows, period=period, chunk=chunk)
+            write = partial(periods.write_period_into, root, store, each, rows, period=period, chunk=chunk, beat=beat)
         else:
             written_over[label] = run_fingerprints(store.collection, [each.reference_time]).get(
                 each.reference_time, NO_ASSETS
             )
             rows = run_assets(store, each.reference_time)
-            write = partial(_write_run_into, root, store, each.reference_time, rows, chunk=chunk)
+            write = partial(_write_run_into, root, store, each.reference_time, rows, chunk=chunk, beat=beat)
             if not rows and label in done:  # written earlier in this rewrite; its assets are gone now
                 held = [int(value) for value in root[REFERENCE_TIME][:]] if REFERENCE_TIME in root else []
                 if epoch_seconds(each.reference_time) in held:
@@ -527,7 +544,7 @@ def _drop_run(store, reference_time) -> str | None:
     return snapshot_id
 
 
-def backfill(store, slug: str) -> int:
+def backfill(store, slug: str, facts) -> int:
     """Write kept Variable ``slug`` for every run the store has committed, then record it held; commits made.
 
     One commit per run that has a local COG of it; until the last has landed
@@ -542,10 +559,12 @@ def backfill(store, slug: str) -> int:
     )
     commits = 0
     for reference_time in with_assets:
+        facts.advance(0, label=f"{slug} {reference_time.isoformat()}")
         rows = run_assets(store, reference_time, slugs=[slug])
+        message = f"backfill {slug} run {reference_time.isoformat()}"
         try:
             snapshot_id, chunk = _write(
-                store, reference_time, rows, message=f"backfill {slug} run {reference_time.isoformat()}", only=True
+                store, reference_time, rows, message=message, only=True, beat=partial(facts.advance, 0)
             )
         except refusals.OffGrid as off:
             refuse_variable(store, slug, {"item__reference_time": reference_time}, str(off))
@@ -640,10 +659,8 @@ def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
     if periods.keeps_periods(store.collection):
         return periods.bring_up_to_date(store, facts, at_most=at_most)
     drop_left_out(store)
-    for slug in sorted(written_variables(store) - set(store.held_variables)):
-        backfill(store, slug)
+    backfill_missing(store, facts, backfill, then="runs")
     total = len(pending_runs(store)[:at_most])
-    facts.expect("runs")
     facts.phase("runs", total=total)
     written = refused = 0
     for _ in range(total):
@@ -652,7 +669,7 @@ def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
             break
         facts.advance(0, label=run.reference_time.isoformat())
         try:
-            if write_run(store, run) is not None:
+            if write_run(store, run, beat=partial(facts.advance, 0)) is not None:
                 written += 1
         except refusals.OffGrid as off:
             refuse_run(store, run.reference_time, held=set(store.committed()) - {run.reference_time}, why=str(off))
