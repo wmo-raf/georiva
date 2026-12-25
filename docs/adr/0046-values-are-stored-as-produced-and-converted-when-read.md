@@ -60,6 +60,13 @@ for — the Variable's served unit unless the reader names another.**
    dBZ), one pint cannot make (a rate to an amount), or one with `scale ≤ 0` is refused. A positive scale keeps every
    stored minimum a minimum and every ordering an ordering, which rules 14 and 15 depend on.
 
+   *Amended (#1079):* a unit may carry a factor, as CF and UDUNITS allow (`0.1 mm`, `1e-3 kg m-2`), and the factor is
+   part of the conversion: a raw 50 in `0.1 mm` is 5 mm. pint's `.units` drops it, so a symbol is read with
+   `StatedUnit.of`, which keeps the factor beside the unit; a temperature is scaled first and offset after
+   (215 in `0.1 degC` is 21.5 °C). `0.1 mm` is a unit of its own, never matched to `mm`, nor is a symbol whose letter
+   case is its size (`Mm`) matched to the other (`mm`). A factor that is not a positive number is no unit and is refused.
+   GRIB's `(0 - 1)` is a fraction, not a factor of −1.
+
 5. **The Variable stores its `scale` and `offset`**, recomputed on save from `source_unit → unit`. They are how
    readers outside Django apply the conversion — Martin's SQL, tile-config's clients — with arithmetic and no unit
    library. pint lives in Django only.

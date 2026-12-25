@@ -1036,7 +1036,8 @@ _Avoid_: output unit, target unit, display unit
 
 **Scale and offset** (`Variable.scale`, `Variable.offset`):
 The positive affine conversion from source unit to served unit, computed with pint when the Variable is saved, so
-readers outside Django convert by arithmetic. A conversion that is not positive and affine is refused. See ADR 0046.
+readers outside Django convert by arithmetic. A conversion that is not positive and affine is refused. A factor in a
+unit (`0.1 mm`) is part of its scale. See ADR 0046.
 
 **Water flag**:
 A Variable's statement that its `kg m-2` is water, which allows `kg m-2 ↔ mm`. Proposed by a wizard, confirmed by an

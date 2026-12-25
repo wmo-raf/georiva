@@ -801,6 +801,18 @@ class WizardTakesTheSourceUnitFromTheStoreTests(StoreWizardMixin, TestCase):
         variable = Variable.objects.get()
         self.assertEqual((variable.source_unit, variable.unit), (self.kelvin, self.celsius))
 
+    def test_a_unit_with_a_factor_is_kept_and_served_by_it(self):
+        self.declare("temperature_2m", "0.1 degC", title="2 metre temperature")
+        self.reach_fields()
+
+        self.choose_temperature(unit_0=self.celsius.pk, low_0="-40", high_0="40", range_unit_0=self.celsius.pk)
+        self.save_store()
+
+        variable = Variable.objects.get()
+        self.assertEqual((variable.source_unit.symbol, variable.unit), ("0.1 degC", self.celsius))
+        self.assertEqual((variable.value_min, variable.value_max), (-400.0, 400.0))
+        self.assertEqual(variable.served(215), 21.5)
+
     def test_a_store_that_declares_no_unit_has_the_operator_say_what_its_values_are_in(self):
         self.declare("temperature_2m", "", title="2 metre temperature")
         self.reach_fields()

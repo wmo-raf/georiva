@@ -4,6 +4,7 @@ import numpy as np
 import xarray as xr
 from django.test import SimpleTestCase
 
+from georiva.core.unit_utils import Conversion
 from georiva.processing.workflows.standard import divide, subtract
 
 
@@ -70,6 +71,11 @@ class DivideTests(SimpleTestCase):
 
     def test_a_field_by_a_number_keeps_its_unit(self):
         self.assertEqual(divide(field([5, 6]), 2).attrs["units"], "mm")
+
+    def test_a_divisor_whose_unit_has_a_factor_keeps_it_whole(self):
+        result = divide(field([5, 6], "mm"), field([1, 1], "0.1 mm"))
+        self.assertEqual(result.attrs["units"], "mm/(0.1 mm)")
+        self.assertEqual(Conversion.between(result.attrs["units"], "dimensionless").scale, 10.0)
 
     def test_fields_in_different_units_are_a_unit_per_unit(self):
         self.assertEqual(divide(field([5, 6], "mm"), field([1, 1], "d")).attrs["units"], "mm/d")
