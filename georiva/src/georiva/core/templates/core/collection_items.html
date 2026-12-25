@@ -433,7 +433,7 @@
                             {% endwith %}
                         </td>
                         {# Areas are outlines, drawn by their levels: no range of values to colour over. #}
-                        <td class="w-font-mono">{% if var.no_range %}<span class="ci-muted">—</span>{% else %}{{ var.value_min|floatformat:"-3" }} – {{ var.value_max|floatformat:"-3" }}{% endif %}</td>
+                        <td class="w-font-mono">{% if var.no_range %}<span class="ci-muted">—</span>{% else %}{{ var.range_label|default:"—" }}{% endif %}</td>
                         <td>
                             {% if var.time_statistic == "instant" %}
                                 <span class="ci-muted">—</span>
