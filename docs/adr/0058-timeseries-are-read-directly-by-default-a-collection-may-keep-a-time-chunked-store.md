@@ -147,14 +147,19 @@ is dropped. (D) stays what it is: boundary statistics.
     once the three nearest to it were refused: a store whose own grid is the wrong one costs a few reads, not one per
     run. A run that closes later is always tried. When the three newest are all refused, the panel says to rebuild.
     A good run between two such rows of three is missed, and counted among those not tried. Once the last run or
-    period on the store's grid is dropped, with others refused for it, the store takes the next one's grid by itself.
+    period on the store's grid is dropped, the store takes the next one's grid by itself, whether that comes before or
+    after (#1081).
 
     *Since #1081:* a run or period with a file that is missing or cannot be read is left out too, and those after it are
-    written, however many there are. So is a period with more steps than the slots of a store that already holds others.
+    written, however many there are. So is a period with more steps than its slots, in a store's first builds and in a
+    rewrite as in any other. When no period could be written at all, and one has too many steps, the store fails and asks
+    whether the time resolution is right; once its slots change, each is tried again at once.
     It is tried again after those not tried yet, once 5 minutes, then 15, then an hour have passed, or at once when its
     assets change; the Timeseries panel names it, with why. A Variable's backfill, and a rewrite, pass over it too; it is
-    then read directly. A rewrite that can read nothing at all fails, and readers keep the store as it was. Storage that
-    does not answer is no run's fault: the store fails, and is retried whole.
+    then read directly. A rewrite that can write nothing at all fails, and readers keep the store as it was. Storage that
+    does not answer is no run's fault: the store fails, and is retried whole. Reading a raster fails alike when a file
+    is corrupt and when it could not be fetched, so a file is blamed only once storage has served every byte of it and
+    it still cannot be read.
 
 11. **Store updates go on `georiva-bookkeeping`** (ADR 0037), dispatched with `delay`. A backed-up queue only delays
     the store, which stitched reads make harmless. The store record uses build discipline (ADR 0027) for its claim,
@@ -162,7 +167,8 @@ is dropped. (D) stays what it is: boundary statistics.
 
     *Since #1081:* a build saves its progress after each file it reads and each row of tiles it writes, a backfill in a
     phase of its own, so a long run or period keeps its claim and one stuck on a file loses it (ADR 0055 §3). A store
-    that fails keeps its backoff: the sweep that notices ended periods marks only a settled store stale.
+    that fails keeps its backoff: the sweep that notices ended periods marks only a settled store stale. A build whose
+    claim was taken back stops: it commits nothing more, and changes nothing on the record (ADR 0054).
 
 12. **Run selection is explicit.** On the point and area endpoints:
     - no `reference_time`: one value per valid time, newest run wins (the meaning so far);

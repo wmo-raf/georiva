@@ -41,17 +41,19 @@ from .shared import (
     NO_ASSETS,
     PASSED_OVER,
     backfill_missing,
+    commit,
     coordinate,
     drop_left_out,
     fingerprints,
-    forget_failure,
+    forget_failures,
     judged_over,
-    let_go_of_grid,
+    let_go_of_grid_if_empty,
     local_cogs,
     no_beat,
     note_failure,
     noted_starts,
     read_field,
+    read_fields,
     refuse,
     refuse_variable,
     refused_variables,
@@ -59,6 +61,7 @@ from .shared import (
     update,
     variable_array,
     variable_arrays,
+    write_in_turn,
     write_tiles,
 )
 from .shared import grid as set_grid
@@ -76,7 +79,7 @@ def grace() -> timedelta:
     return timedelta(hours=settings.GEORIVA_TIMESERIES_STORE_PERIOD_GRACE_HOURS)
 
 
-def blocked_reason(collection) -> str | None:
+def no_period_reason(collection) -> str | None:
     """Why ``collection``'s store cannot be written by period, or None."""
     try:
         period_layout(time_resolution=collection.time_resolution, height=1, width=1)
@@ -101,11 +104,11 @@ def _within(start: datetime, period: str) -> dict:
 
 def period_fingerprints(collection, period: str, starts) -> dict[datetime, str]:
     """The fingerprint of the local COGs of no run in each period starting at one
-    of ``starts`` (``shared.fingerprints``), by period start."""
+    of ``starts`` (``shared.fingerprints``), by period start. None by no period: a store still by run has none."""
     from django.db.models.functions import Trunc
 
     starts = set(starts)
-    if not starts:
+    if not (period and starts):
         return {}
     found = fingerprints(
         collection,
@@ -167,7 +170,7 @@ def standings(store, now: datetime | None = None) -> tuple[list, dict, set]:
 
 def refused_periods(store, period: str) -> dict[datetime, str]:
     """The periods refused over what they are now, by start: why."""
-    return refusals.standing(store.refused.get("at", {}), judged_over(store, _noted_states(store, period)))
+    return refusals.standing(store.refused.get(refusals.AT, {}), judged_over(store, _noted_states(store, period)))
 
 
 def failing_periods(store, period: str) -> dict:
@@ -211,10 +214,9 @@ def choose_layout(store, *, beat=no_beat) -> bool:
     if field is None:
         return False
     layout = wanted_layout(store.collection, height=field.height, width=field.width)
-    fields = {"period": layout.period, "chunk_shape": list(layout.chunk)}
-    type(store).objects.filter(pk=store.pk).update(**fields)
-    for name, value in fields.items():
-        setattr(store, name, value)
+    if store.chunk_shape and (store.period, store.chunk_shape[0]) != (layout.period, layout.slots):
+        forget_failures(store)  # a period with too many steps for its slots may have as many as it needs now
+    update(store, {"period": layout.period, "chunk_shape": list(layout.chunk)})
     return True
 
 
@@ -294,7 +296,7 @@ def notice_ended_periods(now: datetime | None = None) -> int:
             store = TimeseriesStore.of(collection)
             if store.status not in (store.Status.READY, store.Status.NO_DATA):
                 continue
-            if blocked_reason(collection) is None and needs_update(store, now):
+            if store.blocked_reason() is None and needs_update(store, now):
                 store.mark_stale()
                 marked += 1
         except Exception:  # one store that cannot be asked does not keep the others from being swept
@@ -337,7 +339,7 @@ def write_period(store, start: datetime, *, only: str | None = None, beat=no_bea
     write_period_into(root, store, start, rows, period=store.period, chunk=chunk, slot_of=slot_of, beat=beat)
 
     what = f"backfill {only} " if only else ""
-    snapshot_id = session.commit(f"{what}{store.period} from {start.isoformat()}")
+    snapshot_id = commit(store, session, f"{what}{store.period} from {start.isoformat()}")
     if only:
         update(store, {"committed_snapshot_id": snapshot_id, "last_commit_at": timezone.now()})
     else:
@@ -386,10 +388,7 @@ def write_period_into(root, store, start: datetime, rows, *, period: str, chunk,
         index = None
         for variable, assets_ in groupby(rows, key=lambda row: row.variable):
             assets_ = list(assets_)
-            fields = []
-            for asset in assets_:
-                fields.append(read_field(reading, asset))
-                beat()
+            fields = read_fields(reading, assets_, beat=beat)
             height, width = set_grid(root, fields[0])
             if index is None:
                 index = _period_index(root, start, slots)
@@ -444,15 +443,15 @@ def _drop_period(store, start: datetime) -> str | None:
             root[TIME][span] = NO_TIME
             for name in variable_arrays(root):
                 root[name][span] = np.nan
-            snapshot_id = session.commit(f"drop {store.period} from {start.isoformat()}")
+            snapshot_id = commit(store, session, f"drop {store.period} from {start.isoformat()}")
             logger.info("Timeseries store %s: dropped the %s from %s", store.repo_path, store.period, start)
     committed = {stamp: value for stamp, value in store.committed_periods.items() if stamp != start.isoformat()}
     fields = {"committed_periods": committed}
     if snapshot_id:
         fields["committed_snapshot_id"] = snapshot_id
     update(store, fields)
-    if snapshot_id and not committed:
-        let_go_of_grid(store)
+    if snapshot_id:
+        let_go_of_grid_if_empty(store)
     return snapshot_id
 
 
@@ -504,7 +503,8 @@ def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
     does not hold, then write the ended periods the store has not committed
     (:func:`next_period`) — ``at_most`` of them, or all; how many periods were
     written. One on another grid than the store's is refused, and passed over; one
-    that cannot be written is left for later (``refusals``).
+    that cannot be written is left for later (``refusals``). When none ever could be, and one has more steps than its
+    slots, it raises that one's reason: it asks whether the time resolution is right.
 
     The update task asks for one (#910): a long archive is a chain of tasks, one
     period each, the next queued while any is left (``writer.needs_update``)."""
@@ -516,29 +516,32 @@ def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
     drop_left_out(store)
     backfill_missing(store, facts, backfill, then="periods")
     total = len(pending_periods(store)[:at_most])
-    facts.phase("periods", total=total)
-    written = refused = failing = 0
-    for _ in range(total):
-        start = next_period(store)
-        if start is None:
-            break
-        facts.advance(0, label=start.isoformat())
-        try:
-            if write_period(store, start, beat=partial(facts.advance, 0)) is not None:
-                written += 1
-            forget_failure(store, start)
-        except refusals.Unwritable as failed:
-            if isinstance(failed, refusals.TooManySteps) and not store.committed_snapshot_id:
-                raise  # nothing was ever written in this layout: it is the layout that is wrong
-            note_failing_period(store, start, store.period, str(failed))
-            failing += 1
-            facts.count("failing", failing)
-        except refusals.OffGrid as off:
-            held = store.committed_period_starts() - {start}
-            refuse_period(store, start, store.period, held=held, why=str(off))
-            refused += 1
-            facts.count("refused", refused)
-        facts["runs_written"] = written
-        facts["snapshot_id"] = store.committed_snapshot_id
-        facts.advance()
+    beat = partial(facts.advance, 0)
+
+    def turns():
+        while (start := next_period(store)) is not None:
+            yield start, partial(write_period, store, start, beat=beat)
+
+    written = write_in_turn(
+        store,
+        facts,
+        turns(),
+        phase="periods",
+        total=total,
+        note=lambda start, why: note_failing_period(store, start, store.period, why),
+        refuse=lambda start, why: refuse_period(
+            store, start, store.period, held=store.committed_period_starts() - {start}, why=why
+        ),
+    )
+    if not store.committed_snapshot_id and next_period(store) is None and (why := _too_many_steps(store)):
+        raise refusals.TooManySteps(why)
     return written
+
+
+def _too_many_steps(store) -> str | None:
+    """Why the latest failing period with more steps than its slots could not be written, or None without one."""
+    for start, failure in sorted(failing_periods(store, store.period).items(), reverse=True):
+        steps = period_assets(store, start, store.period).order_by().values("item__time").distinct().count()
+        if steps > store.chunk_shape[0]:
+            return failure.why
+    return None

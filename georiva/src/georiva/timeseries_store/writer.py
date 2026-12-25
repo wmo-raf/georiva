@@ -59,18 +59,21 @@ from .shared import (
     NO_ASSETS,
     PASSED_OVER,
     backfill_missing,
+    commit,
     coordinate,
     drop_left_out,
     fingerprints,
     forget_failure,
+    forget_failures,
+    is_emptied,
     judged_over,
     kept_variables,
-    let_go_of_grid,
+    let_go_of_grid_if_empty,
     local_cogs,
     no_beat,
     note_failure,
     noted_starts,
-    read_field,
+    read_fields,
     refuse,
     refuse_variable,
     refused_variables,
@@ -78,6 +81,7 @@ from .shared import (
     update,
     variable_array,
     variable_arrays,
+    write_in_turn,
     write_tiles,
     written_variables,
 )
@@ -87,16 +91,19 @@ logger = logging.getLogger(__name__)
 
 
 def blocked_reason(collection) -> str | None:
-    """Why ``collection``'s store cannot be written by run, or None.
+    """Why ``collection`` cannot have a Timeseries store as it is, or None: the one answer, whoever asks and whatever
+    route it is on.
 
-    A run is written once it has closed, and only ingestion and harvest record
-    runs (``RunIngestion``): a derived product's forecast has none to close."""
-    if collection.is_forecast and collection.derived_by:
+    By period, it needs a time resolution (``periods.no_period_reason``). By run, it needs runs that close, and only
+    ingestion and harvest record runs (``RunIngestion``): a derived product's forecast has none."""
+    if periods.keeps_periods(collection):
+        return periods.no_period_reason(collection)
+    if collection.derived_by:
         return (
             "A derived product's forecast collection cannot have a timeseries store: GeoRiva does not record when "
             "each of its runs is complete. Its timeseries are read directly from its files."
         )
-    if collection.is_forecast and _made_by_a_product_since_deleted(collection):
+    if _made_by_a_product_since_deleted(collection):
         return (
             "This collection's forecasts were made by a derived product that has been deleted: GeoRiva did not record "
             "when each of their runs was complete, so they cannot be kept in a timeseries store. Its timeseries are "
@@ -167,7 +174,7 @@ def standings(store) -> tuple[list, dict, set]:
 
 def refused_runs(store) -> dict:
     """The runs refused over what they are now, by reference time: why."""
-    return refusals.standing(store.refused.get("at", {}), judged_over(store, _noted_states(store)))
+    return refusals.standing(store.refused.get(refusals.AT, {}), judged_over(store, _noted_states(store)))
 
 
 def failing_runs(store) -> dict:
@@ -236,7 +243,9 @@ def needs_update(store) -> bool:
     """Whether the store has a closed run (or, for a Collection without runs, an
     ended period), a kept Variable or a left-out one still to write or drop, a
     run that is gone to forget, or a rewrite in another chunk to begin or carry
-    on (#915)."""
+    on (#915), or a grid to let go of."""
+    if is_emptied(store) and (store.refused.get(refusals.AT) or store.refused.get(refusals.VARIABLES)):
+        return True  # emptied before a store let go of its grid by itself (``shared.let_go_of_grid_if_empty``)
     if periods.keeps_periods(store.collection) and not store.committed_snapshot_id:
         return periods.needs_update(store)  # no Variable is held before its first period is
     if set(store.held_variables) != written_variables(store) or needs_rewrite(store):
@@ -291,7 +300,7 @@ def write_run(store, run, *, beat=no_beat) -> str | None:
         snapshot_id = _drop_runs(store, [run.reference_time])
         _record(store, run, snapshot_id=snapshot_id or store.committed_snapshot_id, assets=assets)
         if snapshot_id:
-            _let_go_of_grid_if_empty(store)
+            let_go_of_grid_if_empty(store)
         return snapshot_id
     snapshot_id, chunk = _write(
         store,
@@ -319,7 +328,7 @@ def _write(store, reference_time, rows, *, message: str, only: bool = False, bea
     # Before anything is committed, a chunk on the record is one chosen by period, before the Collection was a forecast.
     chunk = tuple(store.chunk_shape) if store.committed_snapshot_id else None
     chunk = _write_run_into(root, store, reference_time, rows, chunk=chunk, only=only, beat=beat)
-    return session.commit(message), chunk
+    return commit(store, session, message), chunk
 
 
 def _write_run_into(
@@ -340,10 +349,7 @@ def _write_run_into(
         run_index = None
         for variable, assets in groupby(rows, key=lambda row: row.variable):
             assets = list(assets)
-            fields = []
-            for asset in assets:
-                fields.append(read_field(reading, asset))
-                beat()
+            fields = read_fields(reading, assets, beat=beat)
             height, width = set_grid(root, fields[0])
             if run_index is None:
                 if chunk is None:
@@ -541,10 +547,8 @@ def rewrite_step(store, facts, *, at_most: int | None = None) -> int:
             if rows:
                 write()
             if rows or changed:
-                session.commit(f"rewrite: {label}")
+                commit(store, session, f"rewrite: {label}")
             forget_failure(store, start)
-        except refusals.TooManySteps:
-            raise  # no period of its layout is wrong, the layout is; readers keep the one they have
         except refusals.Unwritable as failed:
             del done[label]
             if by_period:
@@ -564,7 +568,7 @@ def rewrite_step(store, facts, *, at_most: int | None = None) -> int:
         facts.advance()
     if next_up() is None:
         if not done and (left := failing()):
-            # Nothing could be read of all it holds: readers keep what was written.
+            # Nothing of all it holds could be written: readers keep what was written.
             raise refusals.Unwritable(left[max(left)].why)
         _finish_rewrite(store, repo)
     return tried
@@ -581,6 +585,7 @@ def _begin_rewrite(store, repo, target: dict, *, steps: list[int]) -> None:
     coordinate; a store by run lays out its ``steps`` afresh, in order."""
     import zarr
 
+    store.require_claim()
     if REWRITE_BRANCH in repo.list_branches():
         repo.delete_branch(REWRITE_BRANCH)
     repo.create_branch(REWRITE_BRANCH, store.committed_snapshot_id)
@@ -593,7 +598,9 @@ def _begin_rewrite(store, repo, target: dict, *, steps: list[int]) -> None:
         coordinate(root, STEP, steps)
     if LAYOUT in root.attrs:
         del root.attrs[LAYOUT]
-    session.commit(f"begin a rewrite in chunk {target['chunk']}")
+    commit(store, session, f"begin a rewrite in chunk {target['chunk']}")
+    if target["period"] and (target["period"], target["chunk"][0]) != (store.period, store.chunk_shape[0]):
+        forget_failures(store)  # a period with too many steps for its slots may have as many as it needs now
     update(store, {"rewrite": {**target, "kept": sorted(written_variables(store)), "done": {}}})
     logger.info("Timeseries store %s: rewriting in chunk %s", store.repo_path, target["chunk"])
 
@@ -605,6 +612,7 @@ def _finish_rewrite(store, repo) -> None:
     there and finishes again, and one left behind is deleted by the next rewrite
     or by :func:`collect_garbage`."""
     rewrite = store.rewrite
+    store.require_claim()
     tip = repo.lookup_branch(REWRITE_BRANCH)
     repo.reset_branch("main", tip)
     fields = {
@@ -641,13 +649,7 @@ def forget_gone_runs(store) -> None:
         fields["committed_snapshot_id"] = snapshot_id
     update(store, fields)
     if snapshot_id:
-        _let_go_of_grid_if_empty(store)
-
-
-def _let_go_of_grid_if_empty(store) -> None:
-    """Once the last run with anything in it is dropped (``shared.let_go_of_grid``)."""
-    if all(store.committed_run_assets.get(stamp) == NO_ASSETS for stamp in store.committed_runs):
-        let_go_of_grid(store)
+        let_go_of_grid_if_empty(store)
 
 
 def _drop_runs(store, reference_times) -> str | None:
@@ -667,7 +669,7 @@ def _drop_runs(store, reference_times) -> str | None:
         for name in variable_arrays(root):
             root[name][held.index(epoch_seconds(reference_time))] = np.nan
     label = ", ".join(reference_time.isoformat() for reference_time in dropped)
-    snapshot_id = session.commit(f"drop run {label}")
+    snapshot_id = commit(store, session, f"drop run {label}")
     logger.info("Timeseries store %s: dropped run %s, whose assets are gone", store.repo_path, label)
     return snapshot_id
 
@@ -791,6 +793,8 @@ def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
     reason = store.blocked_reason()
     if reason:
         raise BuildBlocked(reason)
+    if not store.rewrite:
+        let_go_of_grid_if_empty(store)
     if needs_rewrite(store):
         return rewrite_step(store, facts, at_most=at_most)
     if periods.keeps_periods(store.collection):
@@ -799,29 +803,21 @@ def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
     forget_gone_runs(store)
     backfill_missing(store, facts, backfill, then="runs")
     total = len(pending_runs(store)[:at_most])
-    facts.phase("runs", total=total)
-    written = refused = failing = 0
-    for _ in range(total):
-        run = next_run(store)
-        if run is None:
-            break
-        facts.advance(0, label=run.reference_time.isoformat())
-        try:
-            if write_run(store, run, beat=partial(facts.advance, 0)) is not None:
-                written += 1
-            forget_failure(store, run.reference_time)
-        except refusals.Unwritable as failed:
-            note_failing_run(store, run.reference_time, str(failed))
-            failing += 1
-            facts.count("failing", failing)
-        except refusals.OffGrid as off:
-            refuse_run(store, run.reference_time, held=set(store.committed()) - {run.reference_time}, why=str(off))
-            refused += 1
-            facts.count("refused", refused)
-        facts["runs_written"] = written
-        facts["snapshot_id"] = store.committed_snapshot_id
-        facts.advance()
-    return written
+    beat = partial(facts.advance, 0)
+
+    def turns():
+        while (run := next_run(store)) is not None:
+            yield run.reference_time, partial(write_run, store, run, beat=beat)
+
+    return write_in_turn(
+        store,
+        facts,
+        turns(),
+        phase="runs",
+        total=total,
+        note=partial(note_failing_run, store),
+        refuse=lambda at, why: refuse_run(store, at, held=set(store.committed()) - {at}, why=why),
+    )
 
 
 def collect_garbage(store, older_than) -> None:

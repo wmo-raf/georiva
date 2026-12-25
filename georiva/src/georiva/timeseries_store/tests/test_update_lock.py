@@ -8,9 +8,11 @@ from django.test import TestCase
 from django.utils import timezone
 
 from georiva.analysis.timeseries.tests import at
+from georiva.core.models import Collection
+from georiva.core.values.timeseries_store import repository
 from georiva.events.context import new_context
 from georiva.events.tasks import context_to_headers
-from georiva.timeseries_store import writer
+from georiva.timeseries_store import refusals, writer
 from georiva.timeseries_store.models import TimeseriesStore, TimeseriesStoreBuildLog
 from georiva.timeseries_store.tasks import collect_timeseries_store_garbage, update_timeseries_store
 
@@ -67,6 +69,64 @@ class UpdateLockTests(FullZarrCollectionMixin, TestCase):
             self.run_update()
 
         self.assertReplacementUntouched()
+
+    def lose_claim_while_writing(self):
+        """The update loses its claim as it puts its first tiles; the record and the repository's branches before."""
+        variable_array, pending = writer.variable_array, [self.lose_claim]
+
+        def interrupted(*args, **kwargs):
+            if pending:
+                pending.pop()()
+            return variable_array(*args, **kwargs)
+
+        before = self.state()
+        with mock.patch.object(writer, "variable_array", interrupted):
+            result = self.run_update()
+        self.assertEqual(pending, [], "the build never got as far as writing")
+        self.assertTrue(result.successful())
+        self.assertReplacementUntouched()
+        return before
+
+    def state(self):
+        repo = repository(self.store.repo_path)
+        fields = ("committed_runs", "committed_run_assets", "committed_snapshot_id", "chunk_shape", "refused")
+        record = TimeseriesStore.objects.filter(pk=self.store.pk).values(*fields).get()
+        return record, repo.lookup_branch("main")
+
+    def test_an_update_that_loses_its_claim_while_writing_commits_and_records_nothing(self):
+        self.add_run(at(2, 0), {at(2, 0): 30.0})
+        with mock.patch.object(update_timeseries_store, "delay"):
+            self.close_run(at(2, 0))
+        TimeseriesStore.objects.filter(pk=self.store.pk).update(status="stale", locked_by="", locked_at=None)
+
+        before = self.lose_claim_while_writing()
+
+        self.assertEqual(self.state(), before)
+
+    def test_nor_does_a_rewrite(self):
+        Collection.objects.filter(pk=self.collection.pk).update(timeseries_tile_height=5, timeseries_tile_width=5)
+
+        before = self.lose_claim_while_writing()
+
+        self.assertEqual(self.state(), before)
+        self.assertEqual(self.store.rewrite["done"], {})
+
+    def test_one_that_cannot_read_a_file_after_losing_its_claim_notes_nothing(self):
+        self.add_run(at(2, 0), {at(2, 0): 30.0})
+        with mock.patch.object(update_timeseries_store, "delay"):
+            self.close_run(at(2, 0))
+        TimeseriesStore.objects.filter(pk=self.store.pk).update(status="stale", locked_by="", locked_at=None)
+        before = self.state()
+
+        def lose_and_fail(*args, **kwargs):
+            self.lose_claim()
+            raise refusals.Unwritable("a file is not in storage")
+
+        with mock.patch.object(writer, "read_fields", side_effect=lose_and_fail):
+            self.run_update()
+
+        self.assertReplacementUntouched()
+        self.assertEqual(self.state(), before)
 
     def test_the_store_is_settled_before_its_size_is_measured(self):
         """Measuring lists every object of the store, and nothing beats its lock meanwhile."""

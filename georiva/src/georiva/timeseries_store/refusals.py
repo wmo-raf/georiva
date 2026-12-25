@@ -37,9 +37,9 @@ ENOUGH = 3
 KEPT_AT_AN_END = ENOUGH
 
 
-#: Where :attr:`.models.TimeseriesStore.refused` keeps the runs or periods that could not be written, beside those
-#: refused for their grid (``at``).
-FAILING = "failing"
+#: What :attr:`.models.TimeseriesStore.refused` keeps: the runs or periods refused for their grid, and the Variables;
+#: and the runs or periods that could not be written.
+AT, VARIABLES, FAILING = "at", "variables", "failing"
 
 
 class OffGrid(ValueError):

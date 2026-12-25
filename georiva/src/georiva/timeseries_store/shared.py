@@ -8,6 +8,7 @@ neither the other's privates.
 from __future__ import annotations
 
 import logging
+from itertools import islice
 
 import numpy as np
 from django.utils.dateparse import parse_datetime
@@ -17,6 +18,7 @@ from georiva.core.values.timeseries_store import GRID, PERIOD, REFERENCE_TIME, S
 from georiva.formats.grid import SPACING_TOLERANCE_CELLS
 
 from . import refusals
+from .refusals import AT, FAILING, VARIABLES
 
 logger = logging.getLogger(__name__)
 
@@ -76,7 +78,7 @@ def kept_variables(collection) -> set[str]:
 def refused_variables(store) -> dict[str, str]:
     """The kept Variables that could not be backfilled, being on another grid than the store's, by slug: why.
     One is tried again once its files there change."""
-    entries = store.refused.get("variables", {})
+    entries = store.refused.get(VARIABLES, {})
     if not entries:
         return {}
     kept = kept_variables(store.collection)
@@ -97,7 +99,7 @@ def refuse_variable(store, slug: str, items: dict, why: str) -> None:
     at = {name: value.isoformat() for name, value in items.items()}
     entry = {"at": at, "over": _files_of(store, slug, at), "why": why}
     logger.warning("Timeseries store %s: %s is left out of it: %s", store.repo_path, slug, why)
-    update(store, {"refused": {**store.refused, "variables": {**store.refused.get("variables", {}), slug: entry}}})
+    update(store, {"refused": {**store.refused, VARIABLES: {**store.refused.get(VARIABLES, {}), slug: entry}}})
 
 
 def _files_of(store, slug: str, at: dict) -> str:
@@ -117,48 +119,81 @@ def judged_over(store, states: dict) -> dict:
 
 def noted_starts(store) -> set:
     """The runs or periods the record has a refusal or a failure of, standing or not."""
-    return {parse_datetime(stamp) for kept in ("at", refusals.FAILING) for stamp in store.refused.get(kept, {})}
+    return {parse_datetime(stamp) for kept in (AT, FAILING) for stamp in store.refused.get(kept, {})}
 
 
 def note_failure(store, at, *, states: dict, why: str) -> None:
     """Remember that the run or period at ``at`` could not be written, why, and when to try it again."""
     entries = refusals.with_failure(
-        store.refused.get(refusals.FAILING, {}), at, judged_over(store, states), why[:WHY_LENGTH], waits=store.BACKOFF
+        store.refused.get(FAILING, {}), at, judged_over(store, states), why[:WHY_LENGTH], waits=store.BACKOFF
     )
     logger.warning("Timeseries store %s: %s could not be written: %s", store.repo_path, at.isoformat(), why)
-    update(store, {"refused": {**store.refused, refusals.FAILING: entries}})
+    update(store, {"refused": {**store.refused, FAILING: entries}})
 
 
 def forget_failure(store, at) -> None:
     """The run or period at ``at`` was written, or refused for its grid: it is not to be tried again."""
-    entries = store.refused.get(refusals.FAILING, {})
+    entries = store.refused.get(FAILING, {})
     if at.isoformat() not in entries:
         return
     kept = {stamp: entry for stamp, entry in entries.items() if stamp != at.isoformat()}
-    refused = {name: value for name, value in store.refused.items() if name != refusals.FAILING}
-    update(store, {"refused": {**refused, **({refusals.FAILING: kept} if kept else {})}})
+    refused = {name: value for name, value in store.refused.items() if name != FAILING}
+    update(store, {"refused": {**refused, **({FAILING: kept} if kept else {})}})
+
+
+def forget_failures(store) -> None:
+    """Have every run or period that could not be written tried again now: what it could not be written in changed."""
+    if FAILING in store.refused:
+        update(store, {"refused": {name: value for name, value in store.refused.items() if name != FAILING}})
+
+
+def read_fields(reading, assets, *, beat) -> list:
+    """The field of each of ``assets`` (:func:`read_field`), with a ``beat`` after each."""
+    fields = []
+    for asset in assets:
+        fields.append(read_field(reading, asset))
+        beat()
+    return fields
 
 
 def read_field(reading, asset):
     """The asset's field, or :class:`.refusals.Unwritable` when its file is what is wrong: missing, or not readable.
 
-    Storage that does not answer is no file's fault: its own error is raised, and the store fails."""
+    Storage that does not answer is no file's fault: its own error is raised, and the store fails. GDAL says the same
+    of a file it could not fetch as of one it cannot decode, so a file is blamed only once storage has served every
+    byte of it, and it still could not be read."""
+    from rasterio.errors import RasterioError
+
+    unreadable = (RasterioError, FileNotFoundError, ValueError)  # rasterio's CRSError is a ValueError
     try:
         return reading.field(asset)
-    except Exception as exc:
+    except unreadable as exc:
         where = f"{asset.href} ({asset.variable.slug})"
         if not asset.location.is_stored():
             raise refusals.Unwritable(f"{where} is not in storage.") from exc
+        asset.location.fetch()
+    try:
+        return reading.field(asset)
+    except unreadable as exc:
         raise refusals.Unwritable(f"{where} cannot be read: {exc}") from exc
 
 
-def let_go_of_grid(store) -> None:
-    """Have a store that has just dropped the last it held take the grid of what is written next, if anything was
-    refused for the one it had: that grid is nobody's any more. Its repository is written afresh."""
-    if not store.refused.get("at") and not store.refused.get("variables"):
+def is_emptied(store) -> bool:
+    """Whether the store has a grid but nothing on it: all it held was dropped."""
+    return (
+        bool(store.committed_snapshot_id)
+        and not store.committed_periods
+        and all(store.committed_run_assets.get(stamp) == NO_ASSETS for stamp in store.committed_runs)
+    )
+
+
+def let_go_of_grid_if_empty(store) -> None:
+    """Have a store holding nothing any more take the grid of what is written next: the one it had is nobody's.
+    What was refused for that one is tried again, and its repository is written afresh."""
+    if not is_emptied(store):
         return
     logger.info("Timeseries store %s: nothing is left on its grid; it takes the next one's", store.repo_path)
-    failing = {name: value for name, value in store.refused.items() if name == refusals.FAILING}
+    failing = {name: value for name, value in store.refused.items() if name == FAILING}
     update(store, {"committed_snapshot_id": "", "refused": failing})
 
 
@@ -166,12 +201,12 @@ def refuse(store, at, *, states: dict, held, why: str) -> None:
     """Remember that the run or period at ``at`` was not written, and why."""
     forget_failure(store, at)
     over = judged_over(store, states)
-    entries = store.refused.get("at", {})
+    entries = store.refused.get(AT, {})
     entries = refusals.with_refusal(
         entries, at, over.get(at, ""), why, stands=refusals.standing(entries, over), held=held
     )
     logger.warning("Timeseries store %s: %s is left out of it: %s", store.repo_path, at.isoformat(), why)
-    update(store, {"refused": {**store.refused, "at": entries}})
+    update(store, {"refused": {**store.refused, AT: entries}})
 
 
 def drop_left_out(store) -> str | None:
@@ -188,7 +223,7 @@ def drop_left_out(store) -> str | None:
         for name in dropped:
             del root[name]
         if dropped:
-            snapshot_id = session.commit(f"drop {', '.join(sorted(dropped))}")
+            snapshot_id = commit(store, session, f"drop {', '.join(sorted(dropped))}")
             logger.info("Timeseries store %s: dropped %s", store.repo_path, ", ".join(sorted(dropped)))
     fields = {"held_variables": held}
     if snapshot_id:
@@ -211,10 +246,40 @@ def backfill_missing(store, facts, backfill, *, then: str) -> None:
 
 
 def update(store, fields: dict) -> None:
-    """Save ``fields`` on the store's record, and in memory."""
-    type(store).objects.filter(pk=store.pk).update(**fields)
-    for name, value in fields.items():
-        setattr(store, name, value)
+    """Save ``fields`` on the store's record, and in memory, as long as the build holds it (``save_build``)."""
+    store.save_build(**fields)
+
+
+def commit(store, session, message: str) -> str:
+    """Commit what ``session`` wrote, as long as the build holds the store; the snapshot."""
+    store.require_claim()
+    return session.commit(message)
+
+
+def write_in_turn(store, facts, turns, *, phase: str, total: int, note, refuse) -> int:
+    """Write up to ``total`` of ``turns`` — ``(start, write)`` of each run or period, the next asked for once the one
+    before is settled — in ``phase``; how many were written. One that cannot be is noted (``note(start, why)``), one
+    on another grid refused (``refuse(start, why)``)."""
+    facts.phase(phase, total=total)
+    written = refused = failing = 0
+    for start, write in islice(turns, total):
+        facts.advance(0, label=start.isoformat())
+        try:
+            if write() is not None:
+                written += 1
+            forget_failure(store, start)
+        except refusals.Unwritable as failed:
+            note(start, str(failed))
+            failing += 1
+            facts.count("failing", failing)
+        except refusals.OffGrid as off:
+            refuse(start, str(off))
+            refused += 1
+            facts.count("refused", refused)
+        facts["runs_written"] = written
+        facts["snapshot_id"] = store.committed_snapshot_id
+        facts.advance()
+    return written
 
 
 def grid(root, field) -> tuple[int, int]:

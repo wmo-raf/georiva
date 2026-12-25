@@ -149,6 +149,11 @@ class AssetLocation:
         """Whether the object is in our assets bucket. Raises when the bucket does not answer."""
         return storage.assets.exists(self.key)
 
+    def fetch(self) -> None:
+        """Read every byte of the object in our assets bucket and keep none: raises what the storage raises
+        when it cannot serve it, which GDAL does not tell from a file it cannot decode."""
+        storage.assets.digest(self.key)
+
     def public_url(self) -> str:
         """The URL a consumer reads the bytes at: the upstream's own, untouched, for a Remote asset."""
         if self.is_remote:
