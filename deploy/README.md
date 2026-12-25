@@ -284,7 +284,8 @@ the last 7 days. What they do not find:
 - a model run someone asked to delete, or a harvest or retry someone asked for: ask again;
 - files of deleted items, which stay in storage:
   `docker compose exec georiva python manage.py cleanup_asset_orphans --all` lists them, and
-  `--apply` deletes them. It does not look at collections that were deleted;
+  `--apply` deletes them, those of deleted collections included. It keeps what was written in the
+  last 24 hours;
 - a collection's extent after items were deleted: `manage.py recalculate_extents`;
 - older area statistics, if boundaries had just been loaded again: `manage.py compute_boundary_stats --all`.
 
@@ -294,26 +295,27 @@ Three of the bugs fixed in this release left something behind. The upgrade does 
 
 - **Files and dates of deleted items.** Up to v0.6.0 every `docker compose down` emptied the queue,
   and with it the deletions still waiting. Run the two commands for deleted items' files and for
-  extents [above](#the-queue) once. For what deleted *collections* left, list the folders that belong
-  to none, in `docker compose exec georiva python manage.py shell`:
+  extents [above](#the-queue) once. The timeseries stores of deleted *collections* are not files of
+  items: list the folders that belong to none, in
+  `docker compose exec georiva python manage.py shell`:
 
   ```python
-  from georiva.core.models import Asset, Collection
+  from georiva.core.models import Collection
   from georiva.core.storage import storage
   from georiva.timeseries_store.models import TimeseriesStore
 
   owned = {f"{c.catalog.storage_prefix}/{c.slug}" for c in Collection.objects.all()}
-  for bucket in (storage.assets, storage.zarr):
-      for org in bucket.list_directories():
-          for catalog in bucket.list_directories(org):
-              for folder in bucket.list_directories(catalog):
-                  used = Asset.objects.filter(href__startswith=f"{folder}/").exists() or TimeseriesStore.objects.filter(repo_path__startswith=f"{folder}/").exists()
-                  if folder not in owned and not used:
-                      print(bucket.bucket_name, folder)
+  bucket = storage.zarr
+  for org in bucket.list_directories():
+      for catalog in bucket.list_directories(org):
+          for folder in bucket.list_directories(catalog):
+              used = TimeseriesStore.objects.filter(repo_path__startswith=f"{folder}/").exists()
+              if folder not in owned and not used:
+                  print(folder)
   ```
 
   Check the list, then delete a folder's files with
-  `for key in bucket.list_keys(folder): bucket.delete(key)`, naming the bucket and the folder yourself.
+  `for key in bucket.list_keys(folder): bucket.delete(key)`, naming the folder yourself.
 - **Harvest feeds' windows.** On a feed's settings the dates were read in the time zone the user had
   chosen under **Account**, not in UTC: midnight typed in Nairobi was stored as 21:00 UTC the day
   before. Dates given in the wizard were right. They are now shown in UTC: open **Settings →
