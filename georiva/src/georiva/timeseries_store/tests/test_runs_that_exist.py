@@ -79,3 +79,47 @@ class VariableLeftOutDuringARewriteTests(ThreeRunsMixin, TestCase):
         self.assertEqual(self.values(self.point()), SERIES)
         self.assertEqual(self.opened, [])
         self.assertEqual(self.store.chunk_shape, [1, 1, 5, 4])
+
+
+class DeletedRunTests(ThreeRunsMixin, TestCase):
+    def delete_run(self, run) -> None:
+        """Delete the run's items as an admin does (``core.item_deletion``)."""
+        with self.captureOnCommitCallbacks(execute=True):
+            Item.objects.filter(collection=self.collection, reference_time=run).delete()
+            RunIngestion.items_deleted(self.collection, [run])
+
+    def assert_dropped(self, run) -> None:
+        self.assertNotIn(run, self.store.committed())
+        self.assertNotIn(run.isoformat(), self.store.committed_run_assets)
+        root = store_root(self.collection)
+        index = list(root[REFERENCE_TIME][:]).index(epoch_seconds(run))
+        self.assertTrue(np.isnan(root["t2"][index]).all())
+
+    def test_a_run_an_admin_deleted_is_dropped_from_the_store(self):
+        self.delete_run(RUNS[0])
+        self.assertEqual(self.drain(), 1)
+
+        self.assert_dropped(RUNS[0])
+        self.assertEqual(set(self.store.committed()), set(RUNS[1:]))
+        self.assertEqual(self.values(self.point()), SERIES[1:])
+        self.assertEqual(self.opened, [])
+
+    def test_the_sweep_drops_a_run_whose_own_update_was_lost(self):
+        self.delete_run(RUNS[0])
+        self.queued.clear()
+        TimeseriesStore.objects.update(status=TimeseriesStore.Status.READY, locked_by="", locked_at=None)
+
+        self.sweep()
+        self.drain()
+
+        self.assert_dropped(RUNS[0])
+
+    def test_a_deleted_run_ingested_again_is_written_again(self):
+        self.delete_run(RUNS[0])
+        self.drain()
+        self.add_run(RUNS[0], {RUNS[0]: 50.0})
+        self.close_run(RUNS[0])
+        self.drain()
+
+        self.assertEqual(self.values(self.point()), [("2026-03-01T00", 53.0), *SERIES[1:]])
+        self.assertEqual(self.opened, [])

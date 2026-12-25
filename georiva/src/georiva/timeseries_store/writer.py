@@ -104,6 +104,16 @@ def pending_runs(store) -> list:
     return [run for run in closed if not _holds(store, run, committed, current)]
 
 
+def gone_runs(store) -> list:
+    """The runs the store holds that are no longer there at all, oldest first: an admin deleted their items, and the
+    run's row went with them (``RunIngestion.items_deleted``)."""
+    from georiva.ingestion.models import RunIngestion
+
+    committed = store.committed()
+    there = RunIngestion.objects.filter(collection=store.collection, reference_time__in=list(committed))
+    return sorted(set(committed) - set(there.values_list("reference_time", flat=True)))
+
+
 def standings(store) -> tuple[list, dict, set]:
     """The store's closed runs as they now are, by reference time: those pending, those refused among them (why, by
     reference time), and those it holds. A run held with nothing in it says nothing of the grid, and is in none."""
@@ -169,13 +179,14 @@ def run_assets(store, reference_time, slugs=None) -> list:
 
 def needs_update(store) -> bool:
     """Whether the store has a closed run (or, for a Collection without runs, an
-    ended period), a kept Variable or a left-out one still to write or drop, or a
-    rewrite in another chunk to begin or carry on (#915)."""
+    ended period), a kept Variable or a left-out one still to write or drop, a
+    run that is gone to forget, or a rewrite in another chunk to begin or carry
+    on (#915)."""
     if set(store.held_variables) != written_variables(store) or needs_rewrite(store):
         return True
     if periods.keeps_periods(store.collection):
         return periods.needs_update(store)
-    return next_run(store) is not None
+    return next_run(store) is not None or bool(gone_runs(store))
 
 
 def notice_revised_runs() -> int:
@@ -214,7 +225,7 @@ def write_run(store, run) -> str | None:
     assets = run_fingerprints(store.collection, [run.reference_time]).get(run.reference_time, NO_ASSETS)
     rows = run_assets(store, run.reference_time)
     if not rows:
-        snapshot_id = _drop_run(store, run.reference_time)
+        snapshot_id = _drop_runs(store, [run.reference_time])
         _record(store, run, snapshot_id=snapshot_id or store.committed_snapshot_id, assets=assets)
         return snapshot_id
     snapshot_id, chunk = _write(
@@ -509,9 +520,25 @@ def _finish_rewrite(store, repo) -> None:
     logger.info("Timeseries store %s: rewritten in chunk %s", store.repo_path, rewrite["chunk"])
 
 
-def _drop_run(store, reference_time) -> str | None:
-    """Empty every cell the store holds for the run at ``reference_time``, in one
-    commit; the snapshot, or None when the store does not hold the run."""
+def forget_gone_runs(store) -> None:
+    """Drop every run that is no longer there (:func:`gone_runs`), in one commit, and forget it was committed."""
+    gone = gone_runs(store)
+    if not gone:
+        return
+    snapshot_id = _drop_runs(store, gone)
+    stamps = {reference_time.isoformat() for reference_time in gone}
+    fields = {
+        name: {stamp: value for stamp, value in getattr(store, name).items() if stamp not in stamps}
+        for name in ("committed_runs", "committed_run_assets")
+    }
+    if snapshot_id:
+        fields["committed_snapshot_id"] = snapshot_id
+    update(store, fields)
+
+
+def _drop_runs(store, reference_times) -> str | None:
+    """Empty every cell the store holds for the runs at ``reference_times``, in one
+    commit; the snapshot, or None when the store holds none of them."""
     import zarr
 
     if not store.committed_snapshot_id:
@@ -519,13 +546,15 @@ def _drop_run(store, reference_time) -> str | None:
     session = repository(store.repo_path).writable_session("main")
     root = zarr.open_group(session.store, mode="a")
     held = [int(value) for value in root[REFERENCE_TIME][:]] if REFERENCE_TIME in root else []
-    if epoch_seconds(reference_time) not in held:
+    dropped = [reference_time for reference_time in reference_times if epoch_seconds(reference_time) in held]
+    if not dropped:
         return None
-    index = held.index(epoch_seconds(reference_time))
-    for name in variable_arrays(root):
-        root[name][index] = np.nan
-    snapshot_id = session.commit(f"drop run {reference_time.isoformat()}")
-    logger.info("Timeseries store %s: dropped run %s, whose assets are gone", store.repo_path, reference_time)
+    for reference_time in dropped:
+        for name in variable_arrays(root):
+            root[name][held.index(epoch_seconds(reference_time))] = np.nan
+    label = ", ".join(reference_time.isoformat() for reference_time in dropped)
+    snapshot_id = session.commit(f"drop run {label}")
+    logger.info("Timeseries store %s: dropped run %s, whose assets are gone", store.repo_path, label)
     return snapshot_id
 
 
@@ -622,9 +651,9 @@ def repo_size(store) -> int:
 
 
 def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
-    """Drop every left-out Variable's array, backfill every kept Variable the store
-    does not hold, then write the closed runs the store does not hold at their
-    revision (:func:`next_run`) — ``at_most`` of them, or all; how many runs were
+    """Drop every left-out Variable's array and every run that is gone, backfill
+    every kept Variable the store does not hold, then write the closed runs the
+    store does not hold at their revision (:func:`next_run`) — ``at_most`` of them, or all; how many runs were
     written. One on another grid than the store's is refused, and passed over
     (``refusals``).
 
@@ -642,6 +671,7 @@ def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
     if periods.keeps_periods(store.collection):
         return periods.bring_up_to_date(store, facts, at_most=at_most)
     drop_left_out(store)
+    forget_gone_runs(store)
     for slug in sorted(written_variables(store) - set(store.held_variables)):
         backfill(store, slug)
     total = len(pending_runs(store)[:at_most])
