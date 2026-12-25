@@ -271,7 +271,7 @@ class SweepMarginTests(AssetsBucketTestCase):
             )
 
     def test_an_old_orphan_is_swept(self):
-        key = self.put(f"{self.prefix}/v/2026/03/01/old.tif", modified=timezone.now() - timedelta(hours=1))
+        key = self.put(f"{self.prefix}/v/2026/03/01/old.tif", modified=timezone.now() - timedelta(days=2))
 
         self.sweep()
 
