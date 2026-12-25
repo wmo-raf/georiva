@@ -76,6 +76,19 @@ from .shared import grid as set_grid
 logger = logging.getLogger(__name__)
 
 
+def blocked_reason(collection) -> str | None:
+    """Why ``collection``'s store cannot be written by run, or None.
+
+    A run is written once it has closed, and only ingestion and harvest record
+    runs (``RunIngestion``): a derived product's forecast has none to close."""
+    if collection.is_forecast and collection.derived_by:
+        return (
+            "A derived product's forecast collection cannot have a timeseries store: GeoRiva does not record when "
+            "each of its runs is complete. Its timeseries are read directly from its files."
+        )
+    return None
+
+
 def run_fingerprints(collection, reference_times) -> dict:
     """The fingerprint of each of ``reference_times``' runs' local COGs, by reference time."""
     from django.db.models import F
@@ -194,7 +207,8 @@ def notice_revised_runs() -> int:
     hold its closed runs as they now are; how many were marked.
 
     The sweep's safety net for a revision or a removal whose own dispatch was
-    lost: deleting a run's assets dispatches the store's update (``signals``)."""
+    lost: deleting a run's assets dispatches the store's update (``signals``).
+    One that cannot be written at all (:func:`blocked_reason`) is blocked instead."""
     from georiva.core.models import Collection
 
     from .models import TimeseriesStore
@@ -207,7 +221,9 @@ def notice_revised_runs() -> int:
     ).select_related("collection")
     for store in stores:
         try:
-            if needs_update(store):
+            if store.blocked_reason():
+                TimeseriesStore.block_unless_buildable(store.pk, force=True)
+            elif needs_update(store):
                 store.mark_stale()
                 marked += 1
         except Exception:  # one store that cannot be asked does not keep the others from being swept
