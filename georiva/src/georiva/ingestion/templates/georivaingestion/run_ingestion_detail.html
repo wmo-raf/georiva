@@ -57,7 +57,7 @@
         <dt>{% trans "Collection" %}</dt>
         <dd>{{ run.collection.catalog.slug }} / {{ run.collection.slug }}</dd>
         <dt>{% trans "Reference time" %}</dt>
-        <dd>{{ run.reference_time|utc|date:"Y-m-d H:i" }}Z</dd>
+        <dd>{{ run.reference_time|utc|date:"Y-m-d H:i e" }}</dd>
         <dt>{% trans "Status" %}</dt>
         <dd>{{ run.get_status_display }}</dd>
         <dt>{% trans "Revision" %}</dt>

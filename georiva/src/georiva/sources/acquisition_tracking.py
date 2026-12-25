@@ -9,6 +9,7 @@ collection was since deleted, and FetchedFile.file_path then still names it.
 
 from __future__ import annotations
 
+from datetime import UTC
 from statistics import median
 
 # Liveness verdict thresholds (run_liveness). Tuning knobs, not settings —
@@ -220,7 +221,6 @@ def retry_display(run):
     """What the run page says about this run's place in a retry lineage (#480):
     where its own retry stands, and the run it is itself a retry of."""
     from django.urls import reverse
-    from django.utils import timezone
     from django.utils.translation import gettext as _
 
     from georiva.sources.retry_policy import max_retries
@@ -233,8 +233,8 @@ def retry_display(run):
     if retried_as is not None:
         own = {"text": _("Retried as run #%d") % retried_as.pk, "url": run_url(retried_as), "arrow": "→"}
     elif run.retry_due_at is not None:
-        due = timezone.localtime(run.retry_due_at).strftime("%H:%M")
-        text = _("Retry %(n)d/%(max)d due at %(time)s")
+        due = run.retry_due_at.astimezone(UTC).strftime("%H:%M")
+        text = _("Retry %(n)d/%(max)d due at %(time)s UTC")
         own = {"text": text % {"n": run.retry_number, "max": max_retries(), "time": due}}
     elif run.parked:
         done = run.retries_used()

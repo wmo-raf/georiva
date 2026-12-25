@@ -1,5 +1,5 @@
 {% extends "core/feeds/page/base.html" %}
-{% load i18n wagtailadmin_tags events_tags %}
+{% load i18n tz wagtailadmin_tags events_tags %}
 
 
 {% block extra_css %}
@@ -388,11 +388,11 @@
         </tr>
         <tr>
             <th>{% trans "Started" %}</th>
-            <td class="gaqd-meta">{{ run.started_at|default:"—" }}</td>
+            <td class="gaqd-meta">{{ run.started_at|utc|date:"Y-m-d H:i:s e"|default:"—" }}</td>
         </tr>
         <tr>
             <th>{% trans "Finished" %}</th>
-            <td class="gaqd-meta">{{ run.finished_at|default:"—" }}</td>
+            <td class="gaqd-meta">{{ run.finished_at|utc|date:"Y-m-d H:i:s e"|default:"—" }}</td>
         </tr>
         <tr>
             <th>{% trans "Duration" %}</th>
@@ -494,8 +494,8 @@
                             {% endif %}
                         </td>
                         <td><span class="gaqd-mono">{{ row.file.file_path }}</span></td>
-                        <td class="gaqd-meta">{{ row.file.started_at|default:"—" }}</td>
-                        <td class="gaqd-meta">{{ row.file.completed_at|default:"—" }}</td>
+                        <td class="gaqd-meta">{{ row.file.started_at|utc|date:"Y-m-d H:i:s e"|default:"—" }}</td>
+                        <td class="gaqd-meta">{{ row.file.completed_at|utc|date:"Y-m-d H:i:s e"|default:"—" }}</td>
                         <td class="gaqd-num">{{ row.file.bytes_transferred|filesizeformat }}</td>
                         <td>
                             {% if row.file.error %}

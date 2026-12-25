@@ -1,9 +1,10 @@
-{% load i18n wagtailadmin_tags %}
+{% load i18n tz wagtailadmin_tags %}
 {% comment %}
     An Object page's activity list (a feed's Runs or Deliveries, ADR 0060 §3; a product's Runs):
     chips counting every record whatever the filter, so a clicked chip never hides the others,
     then When, Outcome, What happened and a figure, newest first. A day the
     Calendar view opened (`?day=`) narrows it all, chips too, and shows first as a chip clearing it.
+    A time is UTC's, as the Calendar view's days are (#1079).
     Takes `activity`, from core.views.object_page.Activity, and `empty_text`.
 {% endcomment %}
 {% if activity.total or activity.active or activity.day %}
@@ -45,7 +46,7 @@
         <tbody>
             {% for row in activity.rows %}
                 <tr>
-                    <td class="gr-object-activity__when"><a href="{{ row.url }}">{{ row.when|date:"Y-m-d H:i" }}</a></td>
+                    <td class="gr-object-activity__when"><a href="{{ row.url }}">{{ row.when|utc|date:"Y-m-d H:i e" }}</a></td>
                     <td data-outcome="{{ row.outcome }}"><span class="gr-status gr-status--{{ row.colour }}">{{ row.outcome_label }}</span></td>
                     <td>
                         <span class="gr-object-activity__what">{{ row.summary }}</span>

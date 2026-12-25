@@ -1,6 +1,6 @@
-{% load i18n events_tags %}
+{% load i18n tz events_tags %}
 {# One member of a group or repeat: when, what, and the way into its own branch. #}
-<time title="{{ member.occurred_at|date:'Y-m-d H:i:s' }}">+{{ member.offset|elapsed }}</time>
+<time title="{{ member.occurred_at|utc|date:'Y-m-d H:i:s e' }}">+{{ member.offset|elapsed }}</time>
 <span class="gr-rail__member-summary" title="{% if member.row %}{{ member.row.summary }}{% else %}{{ member.event_type }}{% endif %}">
     {% if member.row %}{{ member.row.summary }}{% else %}{{ member.event_type }}{% endif %}
 </span>

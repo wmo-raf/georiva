@@ -73,7 +73,7 @@
 
     <p class="w-text-16">
         {% if reference_time %}
-            {% blocktrans with run=reference_time|utc|date:"Y-m-d H:i" count counter=plan.item_count %}
+            {% blocktrans with run=reference_time|utc|date:"Y-m-d H:i e" count counter=plan.item_count %}
                 Delete the {{ run }} run: {{ counter }} item of <strong>{{ collection.name }}</strong>?
             {% plural %}
                 Delete the {{ run }} run: {{ counter }} items of <strong>{{ collection.name }}</strong>?
@@ -128,8 +128,8 @@
                 <div>
                     <dt>{% trans "Valid times" %}</dt>
                     <dd class="w-font-mono">
-                        {{ plan.time_start|utc|date:"Y-m-d H:i" }}
-                        {% if plan.time_end != plan.time_start %}→ {{ plan.time_end|utc|date:"Y-m-d H:i" }}{% endif %}
+                        {{ plan.time_start|utc|date:"Y-m-d H:i e" }}
+                        {% if plan.time_end != plan.time_start %}→ {{ plan.time_end|utc|date:"Y-m-d H:i e" }}{% endif %}
                     </dd>
                 </div>
             </dl>
@@ -183,7 +183,7 @@
                     </p>
                     <ul class="gr-delete-runs">
                         {% for run in plan.runs_reopened %}
-                            <li class="w-text-14 w-font-mono">{{ run|utc|date:"Y-m-d H:i" }}</li>
+                            <li class="w-text-14 w-font-mono">{{ run|utc|date:"Y-m-d H:i e" }}</li>
                         {% endfor %}
                     </ul>
                 {% endif %}
@@ -193,7 +193,7 @@
                     </p>
                     <ul class="gr-delete-runs">
                         {% for run in plan.runs_dropped %}
-                            <li class="w-text-14 w-font-mono">{{ run|utc|date:"Y-m-d H:i" }}</li>
+                            <li class="w-text-14 w-font-mono">{{ run|utc|date:"Y-m-d H:i e" }}</li>
                         {% endfor %}
                     </ul>
                 {% endif %}

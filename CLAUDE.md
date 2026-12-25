@@ -303,7 +303,9 @@ Environment variables in `.env` (see `.env.sample` for all options):
 - `AWS_*` / `MINIO_*` — S3/MinIO connection
 - `GEORIVA_CELERY_*_WORKER_CONCURRENCY` — Worker scaling
 - `TIME_ZONE` / `LANGUAGE_CODE` — what the admin starts in (`config/admin_locale.py`); Django's own settings stay UTC
-  and `en-us`. An admin template showing a data time writes `{{ time|utc|date:… }}`. A number that is not only read by
+  and `en-us`. An admin template showing when data is of, or when a run, delivery or event happened, writes
+  `{{ time|utc|date:"Y-m-d H:i e" }}`, whose `e` prints "UTC"; only times about accounts and access (API keys, grants, the
+  download log) follow the reader's zone. A number that is not only read by
   people — in an `<input>`'s value, a `data-` or `style` attribute, an inline script — takes `|unlocalize`: French
   writes 1.5 as `1,5`, which a number input shows as blank. A Django form's own widgets need nothing
 

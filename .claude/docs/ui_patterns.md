@@ -57,6 +57,7 @@ Four parts, top to bottom:
    - an **activity list**: outcome chips that count the whole set and filter it (`?outcome=`), then a listing table
      of When / Outcome / What happened / a figure, paginated (`?p=`) — `core/object_page/_activity_list.html` with
      `object_page.activity()`. `?day=YYYY-MM-DD` narrows it, chips too, to one UTC day, shown as a chip clearing it;
+     When is in UTC and says so, whatever the reader's time zone;
    - a **month calendar** of the same activity, behind a List | Calendar switch (`?view=calendar&month=YYYY-MM`,
      `_activity_views.html`): one square a day, its colour how the day went and its strength how busy it was against
      the schedule, a cross on a failed day and a dot on a mixed one; hovering says what the day held, clicking opens
