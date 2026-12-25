@@ -73,6 +73,12 @@ is dropped. (D) stays what it is: boundary statistics.
    Turning the route on backfills the store in the background; turning it off stops updates, and the store is deleted
    after the admin confirms.
 
+   *Since #1081:* a derived product's forecast collection cannot have a store. A run is written once it closes (§7),
+   and only ingestion and harvest record runs; the derivation engine registers Items with a `reference_time` and no
+   run. Its store is blocked, and the Timeseries tab and panel say why; its series are read directly, under the step
+   cap (§13). The sweep clears the block when the collection is no longer a forecast or no longer a product's output.
+   A product's output without runs is stored by period like any other.
+
 3. **COGs stay the source of truth.** Maps, tiles, WMTS, downloads and STAC keep reading COGs. The Timeseries store
    is a derived copy that serves timeseries only and can be rebuilt from the COGs at any time.
 
@@ -116,6 +122,7 @@ is dropped. (D) stays what it is: boundary statistics.
 
 8. **Revisions and retention work in whole chunks.** A revision to a closed run or period rewrites that run's or
    period's chunks. Retention drops whole runs or periods, so the store never holds data the COGs no longer have.
+   A run an admin deleted, whose row went with its items (ADR 0053 §6), is dropped too and no longer counted.
 
 9. **Old snapshots are expired.** A scheduled job on `georiva-default` expires snapshots older than 7 days and
    garbage-collects their chunks, so rewrites do not grow storage without limit.

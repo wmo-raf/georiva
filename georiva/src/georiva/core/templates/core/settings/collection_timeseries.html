@@ -8,6 +8,13 @@
 {% endcomment %}
 
 {% block tab_fields %}
+    {% if store_blocked_because %}
+        <div class="help-block help-warning">
+            {% icon name="warning" %}
+            {{ store_blocked_because }}
+        </div>
+    {% endif %}
+
     {% if form.time_resolution %}
         {% formattedfield form.time_resolution %}
     {% else %}
@@ -19,6 +26,7 @@
             </dd>
         </dl>
     {% endif %}
+
     {% formattedfield form.timeseries_route %}
 
     <dl class="gr-settings-tab__explain">

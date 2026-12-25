@@ -253,10 +253,14 @@ class TimeseriesTab(SettingsTab):
     def get_context(self, request, form):
         # The chunk overrides are shown without being asked for when one is in force, was just
         # posted, or was refused: each of which the manager must see.
+        from georiva.timeseries_store.writer import blocked_reason
+
         return {
             "advanced_open": any(
                 form[name].value() not in (None, "") or form[name].errors for name in CHUNK_OVERRIDE_FIELDS
-            )
+            ),
+            # Said before Full Zarr is chosen, not only once its store is blocked (ADR 0058).
+            "store_blocked_because": blocked_reason(form.instance),
         }
 
     def after_save(self, request, collection, form):
