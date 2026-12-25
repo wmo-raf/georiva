@@ -135,7 +135,15 @@ even in metres, so its own grid would be drawn in the wrong place.
 - **Both textures are warped to EPSG:4326** where the source's CRS is projected (`_whole_extent` in
   `titiler-app/app/main.py`). `X-Image-Bounds` is then that same area in longitude and latitude.
 - **The warp takes the nearest cell**, so every pixel is a value the data holds. A pixel off the raster has alpha 0.
-- **A raster in longitude and latitude is not warped**: its texture is its own grid, as before.
+- **A raster in longitude and latitude is not warped**: its texture is its own grid, as before. *Geographic* does not
+  say that much: a CRS counting its longitudes from Paris or Jakarta, or its latitudes from a rotated pole, is
+  geographic too. `is_lon_lat` decides, by whether the CRS puts places within half a degree of where WGS84 does. Django
+  (`geoprocessing/placement.py`) and Titiler (`app/longitudes.py`) each hold a copy of the rule: change both together.
+- **A raster on both sides of the antimeridian, or over a pole, keeps the extent -180..180** that its Asset, the STAC
+  `bbox` and the WMTS bounding box record. A box past 180, or one with its west east of its east, was not chosen: map
+  clients and the spatial queries would each need to learn it. The texture gets pixels no larger than the raster's
+  cells instead, up to the 4096 of any other. Beyond that it is as coarse as any global texture at the cap, 0.09
+  degrees a pixel. Most of it is empty, and compresses to little.
 - **The vector texture's 422 stays** for components on different grids. Two on one projected grid are warped alike.
   The warp moves the arrows and does not turn them: components measured along a projected grid's own axes, not
   east and north, still point off by the angle between grid north and true north, as they do wherever they are read.
