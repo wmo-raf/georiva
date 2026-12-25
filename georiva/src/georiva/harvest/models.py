@@ -113,7 +113,8 @@ class HarvestFeed(DataFeed):
         verbose_name=_("Keep runs from the last (days)"),
         help_text=_(
             "For a forecast store: only runs started in the last this many days are indexed, and older ones are "
-            "dropped as time passes. A run inside the window keeps all its steps, however far ahead they reach."
+            "dropped as time passes. A run inside the window keeps all its steps, however far ahead they reach, "
+            "unless the collection's Forecast retention keeps less."
         ),
     )
 
@@ -269,12 +270,17 @@ class HarvestFeed(DataFeed):
         """Make its collection a forecast exactly when it harvests one. Only a
         store feed knows: an items feed's collection is left as it stands.
         Called as the feed is saved — even with no field to write — and as its
-        collection is created, the two moments either can change."""
+        collection is created, the two moments either can change. One made a
+        forecast keeps its past forecasts until somebody says otherwise (#817)."""
         collection = collection or self.collection
         if collection is None or not self.is_store or collection.is_forecast == self.harvests_a_forecast:
             return
         collection.is_forecast = self.harvests_a_forecast
-        collection.save(update_fields=["is_forecast"])
+        changed = ["is_forecast"]
+        if collection.is_forecast:
+            collection.retain_past_forecasts = True
+            changed.append("retain_past_forecasts")
+        collection.save(update_fields=changed)
 
     def save(self, *args, **kwargs):
         super().save(*args, **kwargs)
@@ -402,6 +408,10 @@ class HarvestFeed(DataFeed):
         )
         DataFeedCollectionLink.objects.get_or_create(data_feed=self, collection=collection)
         self.mark_collection(collection)
+        if collection.is_forecast and not collection.retain_past_forecasts:
+            # A forecast that was there before this feed: harvested from now on, it starts as any other (#817).
+            collection.retain_past_forecasts = True
+            collection.save(update_fields=["retain_past_forecasts"])
         return collection
 
     def fixed_fields(self) -> frozenset[str]:
