@@ -168,6 +168,15 @@ class CollectionItemsOrderTests(TestCase):
         self.assertIn("2026-12-01 06:00", cell)
         self.assertNotIn("2026-12-01 00:00", cell)
 
+    def test_the_lead_time_is_exact(self):
+        for minutes in (0, 30, 90):
+            self.item(self.RUN_A + timedelta(minutes=minutes), self.RUN_A)
+
+        response = self.client.get(self.url)
+
+        for said in ("(+0h)", "(+30min)", "(+1h30min)"):
+            self.assertContains(response, said)
+
     def test_without_runs_valid_times_read_newest_first(self):
         older = self.item(datetime(2026, 11, 1, tzinfo=UTC))
         newer = self.item(datetime(2026, 11, 2, tzinfo=UTC))

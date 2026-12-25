@@ -19,6 +19,7 @@ Its Area map view, the statistic and colours of the item page's area map
 """
 
 import json
+import math
 from urllib.parse import urlencode
 
 from django import forms
@@ -183,7 +184,9 @@ def parse_stops(post):
         try:
             value = float(row["value"])
         except ValueError:
-            raise ValidationError({"stops": _("Not a number: %(value)s") % {"value": row["value"]}}) from None
+            value = math.nan
+        if not math.isfinite(value):  # "inf" and "nan" are floats to Python, and no stop
+            raise ValidationError({"stops": _("Not a number: %(value)s") % {"value": row["value"]}})
         entries.append({"value": value, "color": row["color"]})
     return entries
 
@@ -928,6 +931,7 @@ def variable_styling(request, collection_pk, variable_pk):
         # The preview bar's legend comes from here too, data or none (#812).
         "colours_url": reverse("variable_style_colours", args=[collection.pk, variable.pk]),
         "new_style_url": style_url(),
+        "cancel_url": style_url(selected) if selected else None,
         "grayscale_gradient": GRAYSCALE_GRADIENT,
         "default_stepped_classes": DEFAULT_STEPPED_CLASSES,
         "mode_choices": VariableStyle.Mode.choices,

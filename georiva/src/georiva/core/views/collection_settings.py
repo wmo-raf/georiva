@@ -70,7 +70,10 @@ class ForecastRetentionTab(SettingsTab):
         "retain_past_forecasts": _(
             "Ticked, items stay once their valid time has passed. Unticked, a cleanup removes them."
         ),
-        "retain_latest_run_only": _("Ticked, only the items of the most recent run are meant to be held."),
+        "retain_latest_run_only": _(
+            "Ticked, older runs are deleted once a newer one is complete, whether or not past forecasts are kept. "
+            "While a run is still arriving, the one before it stays."
+        ),
     }
 
     @classmethod

@@ -15,6 +15,7 @@ from wagtail.models import Orderable
 
 from georiva.core import raster_crs
 from georiva.core.grids import Grid, extent_of
+from georiva.core.lead_times import lead_label
 from georiva.core.utils import iso_utc_z
 
 from .base import AbstractAsset, AbstractSpatialItem, HarvestProvenance
@@ -265,16 +266,22 @@ class Item(AbstractSpatialItem, HarvestProvenance, TimeStampedModel, Clusterable
     @property
     def horizon(self):
         """Forecast horizon as timedelta."""
-        if self.reference_time:
+        if self.reference_time is not None:
             return self.time - self.reference_time
         return None
 
     @property
     def horizon_hours(self):
-        """Forecast horizon in hours."""
-        if self.horizon:
+        """Forecast horizon in hours: 0.0 at the run's first step, a fraction where steps are
+        minutes apart, None for an item of no run. To show it, use ``lead_label``."""
+        if self.horizon is not None:
             return self.horizon.total_seconds() / 3600
         return None
+
+    @property
+    def lead_label(self) -> str:
+        """The horizon as people read it ("+6h", "+30min"), or "" for an item of no run."""
+        return lead_label(self.horizon) if self.horizon is not None else ""
 
     @property
     def is_forecast(self):

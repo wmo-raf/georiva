@@ -1,6 +1,6 @@
 """The item preview page draws what Titiler can draw."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -32,6 +32,16 @@ class ItemPreviewTests(TestCase):
         response = self._preview(STORE, Asset.Format.ZARR)
         self.assertContains(response, 'data-visualizable="true"')
         self.assertContains(response, "encoded-preview.png")
+
+    def test_the_header_says_the_exact_lead_time(self):
+        run = datetime(2026, 11, 16, tzinfo=UTC)
+        for lead, said in ((0, "+0h"), (30, "+30min"), (90, "+1h30min"), (360, "+6h")):
+            with self.subTest(said):
+                item = Item.objects.create(
+                    collection=self.tree["collection"], time=run + timedelta(minutes=lead), reference_time=run
+                )
+                response = self.client.get(reverse("item_preview", args=[item.pk]))
+                self.assertContains(response, f"Forecast {said}")
 
     def test_a_zarr_kept_here_is_not_drawn(self):
         # A Zarr that is no Upstream store has no tile route to ask.

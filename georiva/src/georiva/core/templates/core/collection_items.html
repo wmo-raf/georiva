@@ -312,7 +312,7 @@
                 <tr>
                     <th scope="row">{% trans "Past forecasts" %}</th>
                     <td>
-                        {% if collection.retain_past_forecasts %}{% trans "Kept" %}{% else %}{% trans "Deleted once their time has passed" %}{% endif %}
+                        {% if collection.retain_past_forecasts and collection.retain_latest_run_only %}{% trans "Kept for the latest run only" %}{% elif collection.retain_past_forecasts %}{% trans "Kept" %}{% else %}{% trans "Deleted once their time has passed" %}{% endif %}
                         {% if settings_links.forecast_retention %}
                             <a href="{{ settings_links.forecast_retention }}">{% trans "Change" %}</a>
                         {% endif %}
@@ -624,7 +624,7 @@
                             {{ item.time_label }}
                             {% if item.reference_time %}
                                 <span class="help-text ci-horizon-note">
-                                    (+{{ item.horizon_hours|floatformat:0 }}h)
+                                    ({{ item.lead_label }})
                                 </span>
                             {% endif %}
                         </td>
