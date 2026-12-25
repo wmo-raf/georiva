@@ -401,7 +401,7 @@ class FirstStyleTilesTests(ApplyStyleTemplateTestCase):
                 vmin=0.5,
                 vmax=5,
                 curve="sqrt",
-                # Below its levels, in its first band (sqrt puts code 64 near 0.8 mm; linear, 1.6), and at its last level.
+                # Below its levels, in its first band (code 64 is near 0.8 mm; if linear, 1.6), at its last level.
                 colours={"0": [0, 0, 0, 0], "64": [255, 255, 255, 255], "255": [0, 0, 255, 255]},
             )
 
