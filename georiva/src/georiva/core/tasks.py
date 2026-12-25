@@ -80,7 +80,7 @@ def delete_asset_objects(self, hrefs: list[str], deleted_at: str) -> dict:
         if self.request.retries >= self.max_retries:
             logger.error(
                 "delete_asset_objects: gave up on %d object(s) after %d retries (%s); "
-                "run cleanup_asset_orphans to reclaim them",
+                "run cleanup_asset_orphans --all to reclaim them",
                 len(hrefs),
                 self.max_retries,
                 exc,
@@ -90,7 +90,7 @@ def delete_asset_objects(self, hrefs: list[str], deleted_at: str) -> dict:
 
     if summary["failed"]:
         logger.error(
-            "delete_asset_objects: %d object(s) could not be deleted; run cleanup_asset_orphans to reclaim them",
+            "delete_asset_objects: %d object(s) could not be deleted; run cleanup_asset_orphans --all to reclaim them",
             summary["failed"],
         )
     logger.info("delete_asset_objects: %s", summary)
