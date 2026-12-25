@@ -735,8 +735,8 @@ _Avoid_: catalog accordion, catalog list, catalog listing
 The one admin page for looking at a Collection and its Variables: a single scrolling page of read-only panels —
 details, variables, timeseries store, items, history. Every Collection has it, whatever fills it (a pull feed, a
 push feed, a harvest feed or a Derived product). It is where the fields with no form are read (slug, catalog, CRS, bounds,
-time resolution, the forecast flag) and where the Collection's Settings are opened from, by one "Settings" button. It
-is not tabbed, and nothing is changed on it but the deletion of items (ADR 0053, ADR 0059).
+the forecast flag, and the time resolution once it is set) and where the Collection's Settings are opened from, by one
+"Settings" button. It is not tabbed, and nothing is changed on it but the deletion of items (ADR 0053, ADR 0059).
 _Avoid_: collection items page, items list, collection detail page, collection edit form
 
 **Settings tab**:
@@ -1273,10 +1273,11 @@ build until its configuration changes is **blocked**, not failed: the model's `b
 registers in `build_discipline.hooks` — is asked before every claim and on every sweep, a build can refuse with
 `BuildBlocked`, and the app hears of each change into blocked through the `build_blocked` signal. A build with nothing to
 build from raises `BuildNoData` and ends `no_data`, its attempt too. `failed` is retried with backoff (5 min, 15 min,
-then hourly), reset by a re-queue, a configuration save or new inputs. Crash recovery depends on the claim: a
+then hourly), reset by a re-queue, a configuration save or new inputs. New inputs that arrive while a build runs leave its
+record `stale` when it ends, so it is built again. Crash recovery depends on the claim: a
 **started** claim (`celery-…`) is kept alive by its build's progress save — that save is the heartbeat; only a builder
 that names no phases gets a tick that saves for it — and is abandoned after about two minutes of silence, its `running` attempt completed as a
-failure, "worker lost", with the phases it reached; a **queued** claim keeps the 30-minute lock expiry; a task that fails before its build starts releases its
+failure, "worker lost", with the phases it reached, and should that build end after all it settles nothing, the record being its replacement's; a **queued** claim keeps the 30-minute lock expiry; a task that fails before its build starts releases its
 claim (`ChainedBuildTask`), its attempt carrying the chain's Correlation, and sends `build_task_failed` for its app to record. Lives in `core.build_discipline` as abstract models (`BuildDisciplinedModel`,
 `BuildAttemptLog`) plus `dispatch_build` / `sweep_builds`; grain-free, so a per-`Variable` and a per-`Collection`
 builder use the same base. Deliberately **not** a writer abstraction — no `BasePublisher`, no registry. See

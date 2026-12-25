@@ -492,9 +492,11 @@ class Bucket:
         what is under one, is paying three requests where it needs one — and a
         published area is thousands of small objects.
 
-        A folder that cannot be listed is logged and left out. A caller to whom
-        that is not the same as an empty one passes ``on_error``, called with
-        the folder's path and the exception.
+        A path nothing was ever written under holds no keys. A folder that
+        cannot be listed raises: an empty answer would have a delete report
+        success and leave everything there (#1081). A caller that would rather
+        have what could be listed passes ``on_error``, called with the folder's
+        path and the exception; that folder is then left out.
         """
         keys = []
 
@@ -506,9 +508,10 @@ class Bucket:
             # an ordinary answer on a first run — not a failure worth logging.
             return keys
         except Exception as e:
+            if on_error is None:
+                raise
             logger.error("Failed to list keys in %s: %s", path, e)
-            if on_error:
-                on_error(path, e)
+            on_error(path, e)
             return keys
 
         keys.extend(f"{path}/{name}" if path else name for name in filenames)
@@ -520,8 +523,22 @@ class Bucket:
 
         return keys
 
+    def folder_size(self, path: str) -> int:
+        """The bytes every object under the folder ``path`` takes together.
+
+        On S3 the listing gives them, a thousand objects a request, where
+        ``list_files`` asks about each object.
+        """
+        if not self.is_s3:
+            return sum(entry.get("size") or 0 for entry in self.list_files(path, recursive=True))
+        pages = self.storage.connection.meta.client.get_paginator("list_objects_v2").paginate(
+            Bucket=self.storage.bucket_name, Prefix=f"{path.rstrip('/')}/"
+        )
+        return sum(entry["Size"] for page in pages for entry in page.get("Contents", []))
+
     def list_directories(self, path: str = "", on_error=None) -> list[str]:
-        """The folders directly under a path; ``on_error`` as in :meth:`list_keys`."""
+        """The folders directly under a path. One that cannot be listed has none; ``on_error``, when given, is
+        called with its path and the exception."""
         try:
             dirs, _ = self.storage.listdir(path)
             return [f"{path}/{d}" if path else d for d in dirs]

@@ -166,6 +166,14 @@ class SaveTests(AddFromSampleBase):
         self.assertEqual({primary_source_name(v) for v in winds.variables.all()}, {"10u", "10v"})
         self.assertTrue(any("new collection Winds" in m for m in self.messages(response)))
 
+    def test_a_new_collections_time_resolution_is_asked_for_and_kept(self):
+        page = self.client.get(self.base + "collections/")
+        self.assertContains(page, '<option value="daily">Daily</option>', html=True)
+
+        self.save([{"name": "Winds", "slug": "winds", "time_resolution": "daily"}], [_assignment("10u")])
+
+        self.assertEqual(Collection.objects.get(slug="winds").time_resolution, "daily")
+
     def test_a_new_collection_whose_slug_the_catalog_has_is_refused(self):
         response = self.save([{"name": "Surface"}], [_assignment("10u")])
         self.assertEqual(response.status_code, 200)

@@ -73,6 +73,14 @@ is dropped. (D) stays what it is: boundary statistics.
    Turning the route on backfills the store in the background; turning it off stops updates, and the store is deleted
    after the admin confirms.
 
+   *Since #1081:* a derived product's forecast collection cannot have a store. A run is written once it closes (§7),
+   and only ingestion and harvest record runs; the derivation engine registers Items with a `reference_time` and no
+   run. Its store is blocked, and the Timeseries tab and panel say why; its series are read directly, under the step
+   cap (§13). The sweep clears the block when the collection is no longer a forecast or no longer a product's output.
+   Deleting the product and keeping its outputs does not clear it: its items still say a product made them. It clears
+   once a feed or a harvest has recorded a run of the collection.
+   A product's output without runs is stored by period like any other.
+
 3. **COGs stay the source of truth.** Maps, tiles, WMTS, downloads and STAC keep reading COGs. The Timeseries store
    is a derived copy that serves timeseries only and can be rebuilt from the COGs at any time.
 
@@ -90,7 +98,10 @@ is dropped. (D) stays what it is: boundary statistics.
      slots, the most steps that cadence can put in one (744 for an hourly month, 366 for a daily year); slots a
      period does not fill are NaN. The period is the longest whose spatial tile stays reasonable (at least 32 × 32,
      or the whole grid): an hourly archive is chunked by month, a daily one by year. A Collection without a time
-     resolution keeps no store: it is blocked until one is set. Only assets of no run are stored this way.
+     resolution keeps no store: it is blocked until one is set, on its Timeseries tab. The push feed wizard asks for
+     one for each collection (#1081). Only assets of no run are stored this way.
+     *Since #1081:* until its first period is committed, a store's period and chunk are chosen again by each build, so a
+     time resolution corrected meanwhile is followed.
 
 6. **Chunk shape is computed, not chosen.** A chunk targets about 4–8 MB uncompressed
    (`time-extent × tile-h × tile-w × 4 bytes`): the time extent is the run or period, and the spatial tile is fitted
@@ -115,6 +126,12 @@ is dropped. (D) stays what it is: boundary statistics.
 
 8. **Revisions and retention work in whole chunks.** A revision to a closed run or period rewrites that run's or
    period's chunks. Retention drops whole runs or periods, so the store never holds data the COGs no longer have.
+   A run an admin deleted, whose row went with its items (ADR 0053 §6), is dropped too and no longer counted.
+
+   *Since #1081:* backfilling one Variable never settles a period for the others. It keeps the fingerprint the period
+   was committed over, and the slots of its steps; where the Variable has a step with no slot, the period is written
+   again with every Variable held. A period revised since it was committed is passed over, read directly, and written
+   whole when its turn comes, with the backfilled Variable.
 
 9. **Old snapshots are expired.** A scheduled job on `georiva-default` expires snapshots older than 7 days and
    garbage-collects their chunks, so rewrites do not grow storage without limit.
@@ -129,11 +146,29 @@ is dropped. (D) stays what it is: boundary statistics.
     backfilled for the same reason is left out by itself. The untried are taken from both ends, and an end is given up
     once the three nearest to it were refused: a store whose own grid is the wrong one costs a few reads, not one per
     run. A run that closes later is always tried. When the three newest are all refused, the panel says to rebuild.
-    A good run between two such rows of three is missed, and counted among those not tried.
+    A good run between two such rows of three is missed, and counted among those not tried. Once the last run or
+    period on the store's grid is dropped, the store takes the next one's grid by itself, whether that comes before or
+    after (#1081).
+
+    *Since #1081:* a run or period with a file that is missing or cannot be read is left out too, and those after it are
+    written, however many there are. So is a period with more steps than its slots, in a store's first builds and in a
+    rewrite as in any other. When no period could be written at all, and one has too many steps, the store fails and asks
+    whether the time resolution is right; once its slots change, each is tried again at once.
+    It is tried again after those not tried yet, once 5 minutes, then 15, then an hour have passed, or at once when its
+    assets change; the Timeseries panel names it, with why. A Variable's backfill, and a rewrite, pass over it too; it is
+    then read directly. A rewrite that can write nothing at all fails, and readers keep the store as it was. Storage that
+    does not answer is no run's fault: the store fails, and is retried whole. Reading a raster fails alike when a file
+    is corrupt and when it could not be fetched, so a file is blamed only once storage has served every byte of it and
+    it still cannot be read.
 
 11. **Store updates go on `georiva-bookkeeping`** (ADR 0037), dispatched with `delay`. A backed-up queue only delays
     the store, which stitched reads make harmless. The store record uses build discipline (ADR 0027) for its claim,
     lock and sweep.
+
+    *Since #1081:* a build saves its progress after each file it reads and each row of tiles it writes, a backfill in a
+    phase of its own, so a long run or period keeps its claim and one stuck on a file loses it (ADR 0055 §3). A store
+    that fails keeps its backoff: the sweep that notices ended periods marks only a settled store stale. A build whose
+    claim was taken back stops: it commits nothing more, and changes nothing on the record (ADR 0054).
 
 12. **Run selection is explicit.** On the point and area endpoints:
     - no `reference_time`: one value per valid time, newest run wins (the meaning so far);
@@ -156,6 +191,10 @@ is dropped. (D) stays what it is: boundary statistics.
 
 16. **Storage.** A Timeseries store lives in the zarr bucket, org-first like every other key. Deleting its
     Collection (or the catalog or organisation holding it) deletes its repository once the delete commits.
+    *Since #1081:* each store has a repository path of its own (`timeseries-<id>.icechunk`), never one an earlier
+    store had. A build still writing a store as it is deleted leaves objects behind, and Icechunk makes a repository
+    only where there are none. Such a build queues the delete again once it has stopped writing. A repository that
+    cannot be listed is not taken for an empty one: the delete is retried.
 
 ## Consequences
 

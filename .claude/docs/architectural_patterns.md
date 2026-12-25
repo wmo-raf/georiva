@@ -210,7 +210,8 @@ it is (ADR 0025, ADR 0037):
   so a preview never waits behind a product's backfill of hundreds of units on `georiva-processing` (ADR 0066 §25)
 
 Declare the queue on the task and dispatch with `delay(...)`. `apply_async(queue=...)` silently overrides the
-declaration, so the same test walks the package AST and fails if any dispatch site names a queue.
+declaration, so the same test walks the package AST and fails if any dispatch site names a queue. A task that declares
+none runs on `georiva-default` (`CELERY_TASK_DEFAULT_QUEUE`); core's own must each declare one.
 
 **Task patterns** (seen in `ingestion/tasks.py` and `core/tasks.py`):
 

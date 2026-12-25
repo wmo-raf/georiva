@@ -13,6 +13,7 @@ from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.template.defaultfilters import filesizeformat
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.text import slugify
 from django.utils.translation import gettext as _
 
@@ -694,6 +695,8 @@ def check_collection_setup(collections, assignments, scanned_variables, *, catal
             c["slug"] = slugify(c.get("name", ""))
         if c.get("existing_id") is not None or not c.get("name", "").strip():
             continue
+        if (c.get("time_resolution") or "") not in ("", *Collection.TimeResolution.values):
+            errors.append(_("Choose a time resolution from the list for collection '%s'.") % c["name"])
         if not c["slug"]:
             errors.append(_("Collection '%s' needs a name with a Latin letter or digit in it.") % c["name"])
         elif not slug_is_valid(Collection, c["slug"]):
@@ -857,7 +860,7 @@ def check_collection_setup(collections, assignments, scanned_variables, *, catal
 
 @adds_a_feed(_push_feed)
 def upload_wizard_step4(request):
-    from georiva.core.models import Unit
+    from georiva.core.models import Collection, Unit
 
     session = _session(request)
     if not session.get("selected_variable_names"):
@@ -882,6 +885,7 @@ def upload_wizard_step4(request):
                 ),
                 "degree_unit_id": degree_unit().pk,
                 "collection_base_name": collection_base_name,
+                "time_resolutions": Collection.TimeResolution.choices,
                 "units_json": json.dumps(units),
                 "prefill_collections_json": prefill_collections_json,
                 "prefill_assignments_json": prefill_assignments_json,
@@ -935,6 +939,7 @@ def upload_wizard_step4(request):
 
 @adds_a_feed(_push_feed)
 def upload_wizard_step5(request):
+    from georiva.core.models import Collection
 
     session = _session(request)
     if not session.get("assignments"):
@@ -947,6 +952,7 @@ def upload_wizard_step5(request):
         catalog = _session_catalog(request, session)
         catalog_display = catalog.name if catalog is not None else None
 
+    resolutions = dict(Collection.TimeResolution.choices)
     collections_display = []
     for idx, coll in enumerate(session.get("collections", [])):
         variables = [a for a in session.get("assignments", []) if a.get("collection_idx") == idx]
@@ -954,6 +960,7 @@ def upload_wizard_step5(request):
             {
                 "name": coll["name"],
                 "slug": coll["slug"],
+                "time_resolution": resolutions.get(coll.get("time_resolution"), ""),
                 "variables": variables,
             }
         )
@@ -1013,7 +1020,8 @@ def _unit_for_assignment(assignment: dict):
 def provision_collections(catalog, collections, *, new_collection_fields=None) -> dict:
     """The Collections a Collection Setup names, by their index in it: one of the catalog's
     own for an ``existing_id``, else the one its slug names, created with ``new_collection_fields``
-    when the catalog has none. Called inside the caller's transaction."""
+    when the catalog has none. A time resolution it was given is kept, but never over one the
+    Collection has. Called inside the caller's transaction."""
     from georiva.core.models import Collection
 
     found = {}
@@ -1021,11 +1029,19 @@ def provision_collections(catalog, collections, *, new_collection_fields=None) -
         if coll_data.get("existing_id"):
             found[idx] = Collection.objects.get(catalog=catalog, pk=coll_data["existing_id"])
             continue
-        found[idx], _created = Collection.objects.get_or_create(
+        resolution = coll_data.get("time_resolution") or ""
+        collection, created = Collection.objects.get_or_create(
             catalog=catalog,
             slug=coll_data["slug"],
-            defaults={"name": coll_data["name"], **(new_collection_fields or {})},
+            defaults={"name": coll_data["name"], "time_resolution": resolution, **(new_collection_fields or {})},
         )
+        if resolution and not created and not collection.time_resolution:
+            # Only while it is still blank: another may have set it since it was read (ADR 0059 §4).
+            Collection.objects.filter(pk=collection.pk, time_resolution="").update(
+                time_resolution=resolution, modified=timezone.now()
+            )
+            collection.refresh_from_db(fields=["time_resolution", "modified"])
+        found[idx] = collection
     return found
 
 

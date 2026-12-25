@@ -377,6 +377,9 @@ Do this after the files are in again.
   files; those after it are written. The collection's Timeseries panel names it, with why. It is tried again when its files change. Where three
   in a row are refused, those beyond them are not tried, only counted. When none of the newest fits, the panel says to rebuild the store.
   If one variable is on a grid of its own, leave it out of the store.
+- A run or period with a missing or damaged file no longer stops a Full Zarr store (#1081). It is left out, those after it are written, and
+  it is tried again after 5 minutes, 15 minutes, then every hour, or at once when its files are sent again. The Timeseries panel names it,
+  with why.
 - An asset from before the upgrade does not say its grid: its item speaks for it, unless their sizes differ. Two files of the same size
   over different places, filling one item, are therefore not found by the query above. Send them again.
 - Harvested items outside their feed's window are not listed by a harvest, so those from before the upgrade still say EPSG:4326.

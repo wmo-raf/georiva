@@ -194,6 +194,9 @@ def build_attempt(log_model, target, kind=None):
                 facts["points_written"] = write(plan)
         except Exception as exc:
             publication.mark_failed(str(exc))
+
+    Each ``mark_…`` returns whether it applied. False means the build was taken
+    for dead and its record is a replacement's: stop, and announce nothing.
     """
     from georiva.events.context import current_context
 

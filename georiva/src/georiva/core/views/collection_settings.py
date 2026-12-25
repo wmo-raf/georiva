@@ -1,8 +1,9 @@
 """A Collection's Settings tabs (ADR 0059), reached from the Collection page's "Settings" button.
 
-The fields the pipeline depends on — slug, catalog, CRS, bounds, time
-resolution, the forecast flag — are on no tab: they are shown on the Collection
-page and cannot be changed.
+The fields the pipeline depends on — slug, catalog, CRS, bounds, the forecast
+flag — are on no tab: they are shown on the Collection page and cannot be
+changed. Nor can a time resolution once it is set; a blank one is set, once, on
+the Timeseries tab (#1081).
 """
 
 from django import forms
@@ -210,12 +211,17 @@ class TimeseriesTab(SettingsTab):
     template_name = "core/settings/collection_timeseries.html"
     widgets = {"timeseries_route": forms.RadioSelect}
     labels = {
+        "time_resolution": _("Time resolution"),
         "timeseries_route": _("Timeseries route"),
         "timeseries_tile_height": _("Tile height"),
         "timeseries_tile_width": _("Tile width"),
         "timeseries_chunk_period": _("Period"),
     }
     help_texts = {
+        "time_resolution": _(
+            "How far apart this collection's data is in time. A timeseries store of a collection without forecast "
+            "runs needs it. It cannot be changed once it is set."
+        ),
         # Each route is explained beside the field, in the tab's template.
         "timeseries_route": "",
         "timeseries_tile_height": _(
@@ -229,13 +235,32 @@ class TimeseriesTab(SettingsTab):
         ),
     }
 
+    def __init__(self, area, obj):
+        super().__init__(area, obj)
+        if not obj.time_resolution:
+            # Asked for only while there is none: what is stored already follows the one set (ADR 0059 §4).
+            self.fields = ("time_resolution", *self.fields)
+
+    def save(self, request, form):
+        with transaction.atomic():
+            if "time_resolution" in self.fields:
+                locked = Collection.objects.select_for_update().filter(pk=self.object.pk)
+                set_meanwhile = locked.values_list("time_resolution", flat=True).first()
+                if set_meanwhile:
+                    form.instance.time_resolution = set_meanwhile
+            return super().save(request, form)
+
     def get_context(self, request, form):
         # The chunk overrides are shown without being asked for when one is in force, was just
         # posted, or was refused: each of which the manager must see.
+        from georiva.timeseries_store.writer import blocked_reason
+
         return {
             "advanced_open": any(
                 form[name].value() not in (None, "") or form[name].errors for name in CHUNK_OVERRIDE_FIELDS
-            )
+            ),
+            # Said before Full Zarr is chosen, not only once its store is blocked (ADR 0058).
+            "store_blocked_because": blocked_reason(form.instance),
         }
 
     def after_save(self, request, collection, form):

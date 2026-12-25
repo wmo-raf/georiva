@@ -154,7 +154,12 @@ class AStoreWhosePlaceIsStaleTests(RunsMixin, TestCase):
                 self.close_on(day, east=0.5)
         self.reads = []
         write = writer.write_run
-        with mock.patch.object(writer, "write_run", side_effect=lambda s, run: self.reads.append(run) or write(s, run)):
+
+        def write_run(store, run, **how):
+            self.reads.append(run)
+            return write(store, run, **how)
+
+        with mock.patch.object(writer, "write_run", side_effect=write_run):
             self.sweep()
 
     def test_a_long_backlog_is_not_walked_through(self):
