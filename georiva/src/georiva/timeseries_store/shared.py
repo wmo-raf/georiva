@@ -141,6 +141,19 @@ def drop_left_out(store) -> str | None:
     return snapshot_id
 
 
+def backfill_missing(store, facts, backfill, *, then: str) -> None:
+    """``backfill(store, slug, facts)`` every written Variable the store does not hold, in a phase of its own, before
+    the phase named ``then``."""
+    missing = sorted(written_variables(store) - set(store.held_variables))
+    facts.expect(*(["backfill"] if missing else []), then)
+    if not missing:
+        return
+    facts.phase("backfill", total=len(missing))
+    for slug in missing:
+        backfill(store, slug, facts)
+        facts.advance()
+
+
 def update(store, fields: dict) -> None:
     """Save ``fields`` on the store's record, and in memory."""
     type(store).objects.filter(pk=store.pk).update(**fields)
@@ -202,6 +215,19 @@ def coordinate(root, name: str, wanted: list[int]) -> dict[int, int]:
         array[len(held) :] = missing
         held += missing
     return {value: index for index, value in enumerate(held)}
+
+
+def no_beat() -> None:
+    """The ``beat`` of a write nobody is watching."""
+
+
+def write_tiles(array, at, block, *, beat) -> None:
+    """Write ``block`` into a Variable's ``array`` at ``at`` of its first axis, one row of tiles at a time, with a
+    ``beat`` after each: a long period on a large grid is gigabytes, and takes minutes to put."""
+    for top in range(0, block.shape[-2], array.chunks[-2]):
+        rows = slice(top, top + array.chunks[-2])
+        array[at, ..., rows, :] = block[..., rows, :]
+        beat()
 
 
 def variable_arrays(root) -> list[str]:

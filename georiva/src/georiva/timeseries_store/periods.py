@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import logging
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from itertools import groupby
 
 import numpy as np
@@ -36,14 +37,16 @@ from georiva.core import values
 from georiva.core.values.timeseries_store import LAYOUT, NO_TIME, PERIOD, TIME, epoch_seconds, repository
 
 from . import refusals
-from .layout import NoPeriod, period_end, period_has_ended, period_layout
+from .layout import SLOTS, NoPeriod, period_end, period_has_ended, period_layout
 from .shared import (
     NO_ASSETS,
+    backfill_missing,
     coordinate,
     drop_left_out,
     fingerprints,
     judged_over,
     local_cogs,
+    no_beat,
     refuse,
     refuse_variable,
     refused_variables,
@@ -51,11 +54,15 @@ from .shared import (
     update,
     variable_array,
     variable_arrays,
-    written_variables,
+    write_tiles,
 )
 from .shared import grid as set_grid
 
 logger = logging.getLogger(__name__)
+
+#: The fingerprint of a period a backfill passed over, being revised: no assets have it, so the period is read
+#: directly until it is written whole, even once its assets are those it was committed over again.
+PASSED_OVER = ""
 
 
 def keeps_periods(collection) -> bool:
@@ -183,9 +190,13 @@ def next_period(store, now: datetime | None = None) -> datetime | None:
 
 
 def choose_layout(store) -> bool:
-    """Choose the store's period and chunk from the Collection's cadence and grid,
-    if not chosen yet; whether the store has them. The grid is the newest asset's."""
-    if store.period:
+    """Choose the store's period and chunk from the Collection's cadence and grid;
+    whether the store has them. The grid is the newest asset's.
+
+    Chosen again by each build until something is committed: the cadence, the
+    override or the grid may have been corrected since (#1081). What is
+    committed is laid out anew by a rewrite only (``writer.needs_rewrite``)."""
+    if store.period and store.committed_snapshot_id:
         return True
     newest = assets(store.collection).order_by("-item__time").first()
     if newest is None:
@@ -215,17 +226,25 @@ def wanted_layout(collection, *, height: int, width: int):
 
 
 def needs_update(store, now: datetime | None = None) -> bool:
-    """Whether a build would write anything: an ended period uncommitted, or a layout not yet chosen over assets."""
-    if not store.period:
+    """Whether a build would write anything: an ended period uncommitted, or a layout to choose over assets."""
+    if not store.period or _chosen_for_another_cadence(store):
         return assets(store.collection).exists()
     return next_period(store, now) is not None
+
+
+def _chosen_for_another_cadence(store) -> bool:
+    """Whether the store, nothing committed yet, has a period or slots its Collection's cadence no longer gives."""
+    slots = SLOTS.get(store.collection.time_resolution or "", {})
+    return not store.committed_snapshot_id and slots.get(store.period) != store.chunk_shape[0]
 
 
 def notice_ended_periods(now: datetime | None = None) -> int:
     """Mark stale the store of every Collection without runs on Full Zarr that has
     something to write; make the record of one that has none yet. How many were marked.
 
-    The sweep's first job: a period ends without any event to say so.
+    The sweep's first job: a period ends without any event to say so. A store
+    waiting for its build, or building, is left to it, and one that failed keeps
+    its backoff: marking it stale would try it again at once, every pass (#1081).
     """
     from georiva.core.models import Collection
 
@@ -240,6 +259,8 @@ def notice_ended_periods(now: datetime | None = None) -> int:
             if not assets(collection).exists():
                 continue
             store = TimeseriesStore.of(collection)
+            if store.status not in (store.Status.READY, store.Status.NO_DATA):
+                continue
             if blocked_reason(collection) is None and needs_update(store, now):
                 store.mark_stale()
                 marked += 1
@@ -248,11 +269,13 @@ def notice_ended_periods(now: datetime | None = None) -> int:
     return marked
 
 
-def write_period(store, start: datetime, *, only: str | None = None) -> str | None:
+def write_period(store, start: datetime, *, only: str | None = None, beat=no_beat) -> str | None:
     """Write the period starting at ``start`` into the store in one commit, and record it committed.
 
     With ``only`` (a Variable's slug), write that Variable alone and leave the
-    others' cells as they are: a backfill (#911).
+    others' cells as they are: a backfill (#911). A step of its own, that the
+    period has no slot for, moves the others' slots, so they are written with it
+    (#1081). The period's fingerprint is kept: it speaks for every Variable.
 
     A period with no asset left — retention or deletion removed them (#912) —
     is dropped: its slots emptied in one commit, and its record forgotten.
@@ -263,34 +286,63 @@ def write_period(store, start: datetime, *, only: str | None = None) -> str | No
     # Fingerprinted before the assets are read: one that changes meanwhile is rewritten again.
     written_over = period_fingerprints(store.collection, store.period, [start]).get(start, NO_ASSETS)
     every = period_assets(store, start, store.period).select_related("item", "variable")
-    rows = list((every.filter(variable__slug=only) if only else every).order_by("variable__slug", "item__time"))
+    every = every.order_by("variable__slug", "item__time")
+    rows = list(every.filter(variable__slug=only) if only else every)
     if not rows:
         return None if only else _drop_period(store, start)
 
     session = repository(store.repo_path, create=True).writable_session("main")
-    root = zarr.open_group(session.store, mode="a")
-    write_period_into(root, store, start, rows, every, period=store.period, chunk=tuple(store.chunk_shape), only=only)
+    # Nothing is committed to a store whose record says so: what a build that died left there may be laid out otherwise.
+    root = zarr.open_group(session.store, mode="a" if store.committed_snapshot_id else "w")
+    slot_of = None
+    if only:
+        slot_of = _held_slots(root, start, int(store.chunk_shape[0]))
+        if not {epoch_seconds(row.item.time) for row in rows} <= set(slot_of):
+            slot_of = None
+            rows = list(every.filter(variable__slug__in={*store.held_variables, only}))
+    chunk = tuple(store.chunk_shape)
+    write_period_into(root, store, start, rows, period=store.period, chunk=chunk, slot_of=slot_of, beat=beat)
 
     what = f"backfill {only} " if only else ""
     snapshot_id = session.commit(f"{what}{store.period} from {start.isoformat()}")
-    _record(store, start, written_over, snapshot_id=snapshot_id)
+    if only:
+        update(store, {"committed_snapshot_id": snapshot_id, "last_commit_at": timezone.now()})
+    else:
+        _record(store, start, written_over, snapshot_id=snapshot_id)
     logger.info("Timeseries store %s: wrote the %s from %s", store.repo_path, store.period, start)
     return snapshot_id
 
 
-def write_period_into(root, store, start: datetime, rows, every, *, period: str, chunk, only=None) -> None:
+def _held_slots(root, start: datetime, slots: int) -> dict[int, int]:
+    """The slot of each step the store lays out in the period starting at ``start``, by its time."""
+    held = [int(value) for value in root[PERIOD][:]] if PERIOD in root else []
+    if epoch_seconds(start) not in held:
+        return {}
+    first = held.index(epoch_seconds(start)) * slots
+    stamps = root[TIME][first : first + slots]
+    return {int(stamp): slot for slot, stamp in enumerate(stamps) if int(stamp) != NO_TIME}
+
+
+def write_period_into(root, store, start: datetime, rows, *, period: str, chunk, slot_of=None, beat=no_beat) -> None:
     """Write the period starting at ``start`` — its ``rows`` — into the open store
-    ``root``, uncommitted, by ``period`` in ``chunk``. ``every`` is all the period's
-    assets: the slots are their times, every Variable's together."""
+    ``root``, uncommitted, by ``period`` in ``chunk``.
+
+    The period's slots are its steps in time order, every Variable's together.
+    With ``slot_of``, the slots the store has given them already, only the
+    ``rows``' Variables are written, and the slots and the others' cells stay.
+
+    ``beat`` is called after each file read and each row of tiles written: a
+    period may take longer than a claim stays live unsaved (ADR 0055 §3, #1081)."""
     slots = int(chunk[0])
-    # The period's slots are its steps in time order, every Variable's together.
-    times = sorted({row.item.time for row in (every if only else rows)})
-    if len(times) > slots:
-        raise ValueError(
-            f"The {period} from {start:%Y-%m-%d} holds {len(times)} steps; the store's period has {slots} "
-            "slots. Is the collection's time resolution right?"
-        )
-    slot = {time: index for index, time in enumerate(times)}
+    whole = slot_of is None
+    if whole:
+        times = sorted({epoch_seconds(row.item.time) for row in rows})
+        if len(times) > slots:
+            raise ValueError(
+                f"The {period} from {start:%Y-%m-%d} holds {len(times)} steps; the store's period has {slots} "
+                "slots. Is the collection's time resolution right?"
+            )
+        slot_of = {time: index for index, time in enumerate(times)}
 
     layout = {"period": period, "slots": slots}
     if root.attrs.get(LAYOUT, layout) != layout:
@@ -301,27 +353,33 @@ def write_period_into(root, store, start: datetime, rows, every, *, period: str,
         index = None
         for variable, assets_ in groupby(rows, key=lambda row: row.variable):
             assets_ = list(assets_)
-            fields = [reading.field(asset) for asset in assets_]
+            fields = []
+            for asset in assets_:
+                fields.append(reading.field(asset))
+                beat()
             height, width = set_grid(root, fields[0])
             if index is None:
                 index = _period_index(root, start, slots)
                 span = slice(index * slots, (index + 1) * slots)
-                stamps = np.full(slots, NO_TIME, dtype=np.int64)
-                stamps[: len(times)] = [epoch_seconds(time) for time in times]
-                root[TIME][span] = stamps
+                if whole:
+                    stamps = np.full(slots, NO_TIME, dtype=np.int64)
+                    stamps[: len(times)] = times
+                    root[TIME][span] = stamps
             block = np.full((slots, height, width), np.nan, dtype=np.float32)
             for asset, field in zip(assets_, fields, strict=True):
                 require_grid(root, asset, field)
-                block[slot[asset.item.time]] = field.data
+                block[slot_of[epoch_seconds(asset.item.time)]] = field.data
             shape = (root[TIME].shape[0], height, width)
-            variable_array(root, variable.slug, chunk, shape=shape, dimension_names=[TIME, "y", "x"])[span] = block
+            array = variable_array(root, variable.slug, chunk, shape=shape, dimension_names=[TIME, "y", "x"])
+            write_tiles(array, span, block, beat=beat)
 
-    if not only:
+    if whole:
         # A Variable the period has no asset of holds nothing for it, not what an earlier write held.
         written = {row.variable.slug for row in rows}
         for name in variable_arrays(root):
             if name not in written:
                 root[name][span] = np.nan
+                beat()
 
 
 def _record(store, start: datetime, assets: str, *, snapshot_id: str) -> None:
@@ -377,14 +435,21 @@ def _period_index(root, start: datetime, slots: int) -> int:
     return index
 
 
-def backfill(store, slug: str) -> int:
+def backfill(store, slug: str, facts) -> int:
     """Write kept Variable ``slug`` into every period the store has committed, then
-    record it held (#911); commits made. Until then a reader reads it directly."""
+    record it held (#911); commits made. Until then a reader reads it directly.
+
+    A period revised since it was committed is passed over (:data:`PASSED_OVER`):
+    it is pending, and is written whole, with this Variable, when its turn comes
+    (#1081)."""
     commits = 0
     for start in sorted(store.committed_period_starts()):
-        if period_assets(store, start, store.period).filter(variable__slug=slug).exists():
+        facts.advance(0, label=f"{slug} {start.isoformat()}")
+        if start not in answerable_periods(store, [start]):
+            update(store, {"committed_periods": {**store.committed_periods, start.isoformat(): PASSED_OVER}})
+        elif period_assets(store, start, store.period).filter(variable__slug=slug).exists():
             try:
-                write_period(store, start, only=slug)
+                write_period(store, start, only=slug, beat=partial(facts.advance, 0))
             except refusals.OffGrid as off:
                 refuse_variable(store, slug, _within(start, store.period), str(off))
                 return commits
@@ -403,13 +468,13 @@ def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
 
     The update task asks for one (#910): a long archive is a chain of tasks, one
     period each, the next queued while any is left (``writer.needs_update``)."""
-    facts.expect("periods")
+    if not (store.period and store.committed_snapshot_id):
+        facts.phase("layout")  # it reads a file
     if not choose_layout(store):
         facts.phase("periods", total=0)
         return 0
     drop_left_out(store)
-    for slug in sorted(written_variables(store) - set(store.held_variables)):
-        backfill(store, slug)
+    backfill_missing(store, facts, backfill, then="periods")
     total = len(pending_periods(store)[:at_most])
     facts.phase("periods", total=total)
     written = refused = 0
@@ -419,7 +484,7 @@ def bring_up_to_date(store, facts, *, at_most: int | None = None) -> int:
             break
         facts.advance(0, label=start.isoformat())
         try:
-            if write_period(store, start) is not None:
+            if write_period(store, start, beat=partial(facts.advance, 0)) is not None:
                 written += 1
         except refusals.OffGrid as off:
             held = store.committed_period_starts() - {start}
