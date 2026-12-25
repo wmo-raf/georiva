@@ -11,8 +11,8 @@ from georiva.analysis.timeseries.tests import at
 from georiva.events.context import new_context
 from georiva.events.tasks import context_to_headers
 from georiva.timeseries_store import writer
-from georiva.timeseries_store.models import TimeseriesStore, TimeseriesStoreBuildLog
-from georiva.timeseries_store.tasks import collect_timeseries_store_garbage, update_timeseries_store
+from georiva.timeseries_store.models import TimeseriesStore
+from georiva.timeseries_store.tasks import update_timeseries_store
 
 from .support import FullZarrCollectionMixin
 
@@ -67,3 +67,19 @@ class UpdateLockTests(FullZarrCollectionMixin, TestCase):
             self.run_update()
 
         self.assertReplacementUntouched()
+
+    def test_the_store_is_settled_before_its_size_is_measured(self):
+        """Measuring lists every object of the store, and nothing beats its lock meanwhile."""
+        seen = []
+
+        def measure(store):
+            seen.append(TimeseriesStore.objects.get(pk=store.pk).status)
+            return 1234
+
+        with mock.patch.object(writer, "repo_size", side_effect=measure):
+            self.run_update()
+
+        self.assertEqual(seen, [TimeseriesStore.Status.READY])
+        self.store.refresh_from_db()
+        self.assertEqual(self.store.size_bytes, 1234)
+        self.assertEqual(self.store.status, TimeseriesStore.Status.READY)

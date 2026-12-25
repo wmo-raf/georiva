@@ -72,7 +72,7 @@ def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
     store.refresh_from_db()
     if not store.holds_claim(started):
         return  # BuildBlocked or BuildNoData settled it, or a replacement holds it
-    if not store.mark_ready(size_bytes=writer.repo_size(store)):
+    if not store.mark_ready():
         return
     if writer.needs_update(store):
         # The next run (or period) of a backfill, or a run that closed, a period
@@ -80,6 +80,15 @@ def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
         # dispatch found the record claimed).
         store.mark_stale()
         dispatch_update(store, claimed_by="next-run")
+    # Last, the lock let go of: nothing beats it while a large store is listed.
+    _measure(store)
+
+
+def _measure(store) -> None:
+    """Record the bytes the store's repository takes now, whatever state it is in."""
+    from . import writer
+
+    TimeseriesStore.objects.filter(pk=store.pk).update(size_bytes=writer.repo_size(store))
 
 
 def dispatch_update(store, claimed_by: str = "dispatch") -> bool:
@@ -129,7 +138,7 @@ def collect_timeseries_store_garbage() -> None:
         except Exception:
             logger.exception("Timeseries store %s: could not collect old snapshots", store.repo_path)
             continue
-        TimeseriesStore.objects.filter(pk=store.pk).update(size_bytes=writer.repo_size(store))
+        _measure(store)
 
 
 @app.task(

@@ -611,7 +611,7 @@ def repo_size(store) -> int:
     from georiva.core.storage import storage
 
     try:
-        return sum(entry.get("size") or 0 for entry in storage.zarr.list_files(store.repo_path, recursive=True))
+        return storage.zarr.folder_size(store.repo_path)
     except Exception:
         logger.warning("Timeseries store %s: could not measure its size", store.repo_path, exc_info=True)
         return 0
