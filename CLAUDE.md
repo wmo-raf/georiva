@@ -214,6 +214,8 @@ georiva/src/georiva/          # Main Django application
 │   ├── pages_api.py          # The admin's pages API, inside the org's tree
 │   └── pages.py              # Closes Wagtail's own pk-taking page views (ADR 0016)
 ├── stac/                     # STAC API (views, serializers, URLs)
+│                             #   filters.py is the one reader of an items listing's and a search's parameters, by GET and
+│                             #   POST: one that cannot be read is a 400 naming it, never dropped; paging.py pages them
 ├── edr/                      # EDR API — metadata plane only (data queries not yet implemented)
 ├── analysis/                 # Analysis modules: timeseries/ + zonal_stats/ (no operator registry);
 │                             #   timeseries reads each asset in the window by Direct read, local or Remote (ADR 0058)

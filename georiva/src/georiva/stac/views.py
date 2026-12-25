@@ -32,8 +32,6 @@ that exists in two organisations starts answering with the wrong one's data.
 Implements STAC API v1.0.0
 """
 
-from datetime import datetime
-
 from django.db.models import Q
 from rest_framework import status
 from rest_framework.parsers import JSONParser
@@ -53,6 +51,7 @@ from georiva.organisations.access import (
 )
 from georiva.stac.ids import parse_stac_item_id
 
+from .filters import items_asked_for, items_searched_for, read_ids, read_parameters
 from .paging import paginate, read_limit
 from .renderers import GeoJSONRenderer, STACJSONRenderer
 from .serializers import (
@@ -179,7 +178,6 @@ class STACConformanceView(STACAPIView):
                     "https://api.stacspec.org/v1.0.0/collections",
                     "https://api.stacspec.org/v1.0.0/ogcapi-features",
                     "https://api.stacspec.org/v1.0.0/item-search",
-                    "https://api.stacspec.org/v1.0.0/item-search#filter",
                     "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/core",
                     "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/geojson",
                 ]
@@ -314,8 +312,10 @@ class STACItemsView(STACGeoAPIView):
     Query Parameters:
         - limit: Max items to return (default 100, max 1000)
         - datetime: Temporal filter (single datetime or range)
-        - bbox: Bounding box filter [west,south,east,north]
-        - token: Which page, as the `next` link gives it; unreadable is a 400
+        - bbox: Bounding box filter [west,south,east,north]; west past east crosses 180 degrees
+        - token: Which page, as the `next` link gives it
+
+    One that cannot be read is a 400 naming it, and so is `filter`, which is not supported.
     """
 
     def get(
@@ -328,16 +328,13 @@ class STACItemsView(STACGeoAPIView):
         variable = _resolve_variable(request, catalog_slug, collection_slug, variable_slug)
         collection = variable.collection
 
-        # Parse query parameters
-        limit = read_limit(request.query_params.get("limit"))
-        datetime_param = request.query_params.get("datetime")
-        bbox_param = request.query_params.get("bbox")
-        token = request.query_params.get("token")
+        parameters = read_parameters(request)
+        limit = read_limit(parameters.get("limit"))
 
         # Build query — items that have assets for this variable
 
         queryset = (
-            Item.objects.filter(collection=collection)
+            Item.objects.filter(items_asked_for(parameters), collection=collection)
             .select_related(
                 # Thumbnail hrefs are Titiler URLs, which open with the owning
                 # organisation — read off each item rather than the request.
@@ -354,14 +351,7 @@ class STACItemsView(STACGeoAPIView):
 
                 queryset = queryset.filter(time__gte=timezone.now())
 
-        # Apply filters
-        if datetime_param:
-            queryset = self._apply_datetime_filter(queryset, datetime_param)
-
-        if bbox_param:
-            queryset = self._apply_bbox_filter(queryset, bbox_param)
-
-        page = paginate(queryset, limit=limit, token=token)
+        page = paginate(queryset, limit=limit, token=parameters.get("token"))
 
         # Serialize — pass variable in context for asset filtering
         data = STACItemCollectionSerializer(
@@ -379,48 +369,6 @@ class STACItemsView(STACGeoAPIView):
         ).data
 
         return Response(data)
-
-    def _apply_datetime_filter(self, queryset, datetime_param: str):
-        if "/" in datetime_param:
-            parts = datetime_param.split("/")
-            start = parts[0] if parts[0] not in ("..", "") else None
-            end = parts[1] if len(parts) > 1 and parts[1] not in ("..", "") else None
-
-            if start:
-                start_dt = self._parse_datetime(start)
-                if start_dt:
-                    queryset = queryset.filter(time__gte=start_dt)
-            if end:
-                end_dt = self._parse_datetime(end)
-                if end_dt:
-                    queryset = queryset.filter(time__lte=end_dt)
-        else:
-            dt = self._parse_datetime(datetime_param)
-            if dt:
-                queryset = queryset.filter(time=dt)
-
-        return queryset
-
-    def _apply_bbox_filter(self, queryset, bbox_param: str):
-        try:
-            bbox = [float(x.strip()) for x in bbox_param.split(",")]
-            if len(bbox) == 4:
-                west, south, east, north = bbox
-                queryset = queryset.filter(
-                    bounds__0__lte=east,
-                    bounds__2__gte=west,
-                    bounds__1__lte=north,
-                    bounds__3__gte=south,
-                )
-        except (ValueError, TypeError):
-            pass
-        return queryset
-
-    def _parse_datetime(self, dt_string: str) -> datetime | None:
-        try:
-            return datetime.fromisoformat(dt_string.replace("Z", "+00:00"))
-        except (ValueError, AttributeError):
-            return None
 
 
 class STACItemDetailView(STACGeoAPIView):
@@ -496,33 +444,32 @@ class STACSearchView(STACGeoAPIView):
     Cross-collection search with filters:
         - collections: List of collection IDs ({catalog}/{variable} or {variable})
         - ids: List of item IDs
-        - bbox: Bounding box [west, south, east, north]
+        - bbox: Bounding box [west, south, east, north]; west past east crosses 180 degrees
         - datetime: Temporal filter
         - limit: Max results (default 100)
-        - intersects: GeoJSON geometry
-        - token: Which page, as the `next` link gives it; unreadable is a 400
+        - intersects: GeoJSON Point or Polygon, matched by its bounding box
+        - token: Which page, as the `next` link gives it
+
+    A GET separates the ids of a list by commas and writes `intersects` as JSON. A filter that cannot be read is a 400
+    naming it, and so is `filter`, which is not supported; ids that name nothing find nothing.
     """
 
     # The POST only reads, and a signed-in STAC Browser sends it without a CSRF token (#998).
     authentication_classes = [ApiKeyAuthentication, ReadOnlySessionAuthentication]
 
     def get(self, request: Request) -> Response:
-        params = {
-            "collections": request.query_params.getlist("collections"),
-            "ids": request.query_params.getlist("ids"),
-            "bbox": request.query_params.get("bbox"),
-            "datetime": request.query_params.get("datetime"),
-            "limit": request.query_params.get("limit"),
-            "token": request.query_params.get("token"),
-        }
-        return self._search(request, params)
+        return self._search(request)
 
     def post(self, request: Request) -> Response:
-        return self._search(request, request.data)
+        return self._search(request)
 
-    def _search(self, request: Request, params: dict) -> Response:
+    def _search(self, request: Request) -> Response:
+        parameters = read_parameters(request)
+        limit = read_limit(parameters.get("limit"))
+
         queryset = (
             _org_items(request)
+            .filter(items_searched_for(parameters))
             .select_related(
                 # ``organisation`` for the thumbnail hrefs: every Titiler URL opens
                 # with the owning org, read off the item itself.
@@ -532,29 +479,9 @@ class STACSearchView(STACGeoAPIView):
             .prefetch_related("assets", "assets__variable")
         )
 
-        # Resolve variable context from collections param
-        variable = None
-        collections_param = params.get("collections", [])
-        queryset, variable = self._apply_collections_filter(request, queryset, collections_param)
+        queryset, variable = self._apply_collections_filter(request, queryset, read_ids(parameters, "collections"))
 
-        # Filter by item IDs
-        queryset = self._apply_ids_filter(queryset, params.get("ids", []))
-
-        # Filter by datetime
-        datetime_param = params.get("datetime")
-        if datetime_param:
-            queryset = self._apply_datetime_filter(queryset, datetime_param)
-
-        # Filter by bbox
-        queryset = self._apply_bbox_filter(queryset, params.get("bbox"))
-
-        # Filter by intersects geometry
-        queryset = self._apply_intersects_filter(queryset, params.get("intersects"))
-
-        # Pagination
-        limit = read_limit(params.get("limit"))
-        token = params.get("token")
-        page = paginate(queryset, limit=limit, token=token)
+        page = paginate(queryset, limit=limit, token=parameters.get("token"))
 
         # Serialize
         data = STACItemCollectionSerializer(
@@ -635,108 +562,6 @@ class STACSearchView(STACGeoAPIView):
         # the whole of this one's, which reads as a successful search.
         return queryset.filter(q_filter) if q_filter else queryset.none(), resolved_variable
 
-    def _apply_ids_filter(self, queryset, ids: list):
-        if not ids:
-            return queryset
-
-        time_filters = []
-        for item_id in ids:
-            # A longer id is read by its last two times.
-            try:
-                ref_time, valid_time = parse_stac_item_id("_".join(item_id.split("_")[-2:]))
-            except ValueError:
-                continue
-            if ref_time is None:
-                time_filters.append(Q(time=valid_time, reference_time__isnull=True))
-            else:
-                time_filters.append(Q(time=valid_time, reference_time=ref_time))
-
-        if time_filters:
-            combined = time_filters[0]
-            for f in time_filters[1:]:
-                combined |= f
-            queryset = queryset.filter(combined)
-
-        return queryset
-
-    def _apply_datetime_filter(self, queryset, datetime_param: str):
-        if "/" in datetime_param:
-            parts = datetime_param.split("/")
-            start = parts[0] if parts[0] not in ("..", "") else None
-            end = parts[1] if len(parts) > 1 and parts[1] not in ("..", "") else None
-
-            if start:
-                start_dt = self._parse_datetime(start)
-                if start_dt:
-                    queryset = queryset.filter(time__gte=start_dt)
-            if end:
-                end_dt = self._parse_datetime(end)
-                if end_dt:
-                    queryset = queryset.filter(time__lte=end_dt)
-        else:
-            dt = self._parse_datetime(datetime_param)
-            if dt:
-                queryset = queryset.filter(time=dt)
-
-        return queryset
-
-    def _apply_bbox_filter(self, queryset, bbox):
-        if not bbox:
-            return queryset
-
-        try:
-            if isinstance(bbox, str):
-                bbox = [float(x.strip()) for x in bbox.split(",")]
-
-            if len(bbox) == 4:
-                west, south, east, north = bbox
-                queryset = queryset.filter(
-                    bounds__0__lte=east,
-                    bounds__2__gte=west,
-                    bounds__1__lte=north,
-                    bounds__3__gte=south,
-                )
-        except (ValueError, TypeError):
-            pass
-
-        return queryset
-
-    def _apply_intersects_filter(self, queryset, intersects: dict):
-        if not intersects:
-            return queryset
-
-        geom_type = intersects.get("type")
-
-        if geom_type == "Polygon":
-            coords = intersects.get("coordinates", [[]])[0]
-            if coords:
-                bbox = [
-                    min(c[0] for c in coords),
-                    min(c[1] for c in coords),
-                    max(c[0] for c in coords),
-                    max(c[1] for c in coords),
-                ]
-                return self._apply_bbox_filter(queryset, bbox)
-
-        elif geom_type == "Point":
-            coords = intersects.get("coordinates", [])
-            if len(coords) >= 2:
-                lon, lat = coords[0], coords[1]
-                queryset = queryset.filter(
-                    bounds__0__lte=lon,
-                    bounds__2__gte=lon,
-                    bounds__1__lte=lat,
-                    bounds__3__gte=lat,
-                )
-
-        return queryset
-
-    def _parse_datetime(self, dt_string: str) -> datetime | None:
-        try:
-            return datetime.fromisoformat(dt_string.replace("Z", "+00:00"))
-        except (ValueError, AttributeError):
-            return None
-
 
 # =============================================================================
 # Queryables
@@ -745,7 +570,9 @@ class STACSearchView(STACGeoAPIView):
 
 class STACQueryablesView(STACAPIView):
     """
-    STAC Queryables (for CQL2 filter extension)
+    What the items say of themselves, as a JSON Schema.
+
+    The search does not take `filter`, so nothing here can be filtered on by CQL2 (#1082).
 
     GET /stac/queryables
     GET /stac/collections/{catalog_slug}/queryables
@@ -765,7 +592,11 @@ class STACQueryablesView(STACAPIView):
             "$schema": "https://json-schema.org/draft/2019-09/schema",
             "$id": base_url,
             "type": "object",
-            "title": "GeoRiva Queryables",
+            "title": "GeoRiva item properties",
+            "description": (
+                "What the items say of themselves. The `filter` parameter is not supported: search by `collections`, "
+                "`ids`, `datetime`, `bbox` and `intersects`."
+            ),
             "properties": {
                 "id": {
                     "title": "Item ID",

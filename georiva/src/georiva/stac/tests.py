@@ -3,6 +3,7 @@ STAC serving must expose only `public` collections — `internal` derivation
 intermediates are read by the engine but never served.
 """
 
+import json
 from base64 import urlsafe_b64encode
 from datetime import UTC, datetime, timedelta
 from urllib.parse import parse_qs, urlsplit
@@ -839,3 +840,251 @@ class STACPagingTests(TestCase):
             with self.subTest(body=value):
                 response = self.client.post(self.search_url, {"token": value}, content_type="application/json")
                 self.assertEqual(response.status_code, 400)
+
+
+class STACFilterTests(TestCase):
+    """A filter narrows the answer or is refused by name; none is dropped, answering with everything (#1082).
+
+    Three Items a month apart, each in a collection of its own: Kenya's, and one on either side of 180 degrees.
+    """
+
+    BOUNDS = {"kenya": [33, -5, 42, 5], "fiji": [175, -20, 179, -10], "samoa": [-175, -15, -171, -10]}
+    IDS = {"kenya": "20260401T000000Z", "fiji": "20260501T000000Z", "samoa": "20260601T000000Z"}
+    ALL = ["fiji", "kenya", "samoa"]
+    KENYA_RING = [[34, -1], [40, -1], [40, 1], [34, 1], [34, -1]]
+    PACIFIC_RING = [[-150, -1], [-140, -1], [-140, 1], [-150, 1], [-150, -1]]
+
+    @classmethod
+    def setUpTestData(cls):
+        catalog = Catalog.objects.create(
+            organisation=make_organisation(), name="Rain", slug="rain", file_format="geotiff"
+        )
+        unit, _ = Unit.objects.get_or_create(name="Metre", defaults={"symbol": "m"})
+        for month, (slug, bounds) in enumerate(cls.BOUNDS.items(), start=4):
+            collection = Collection.objects.create(
+                catalog=catalog, name=slug, slug=slug, visibility=Collection.Visibility.PUBLIC
+            )
+            variable = Variable.objects.create(
+                collection=collection, slug="total", name="total", source_unit=unit, unit=unit, value_min=0, value_max=9
+            )
+            item = Item.objects.create(collection=collection, time=datetime(2026, month, 1, tzinfo=UTC), bounds=bounds)
+            Asset.objects.create(item=item, variable=variable, href=f"{slug}.tif", format=Asset.Format.COG)
+
+    def setUp(self):
+        dial_org(self.client)
+        self.search_url = reverse("stac:search")
+        self.items_url = reverse("stac:items", args=["rain", "kenya", "total"])
+
+    def _get(self, **params):
+        return self.client.get(self.search_url, params)
+
+    def _post(self, body):
+        return self.client.post(self.search_url, json.dumps(body), content_type="application/json")
+
+    def _found(self, response):
+        self.assertEqual(response.status_code, 200, response.content)
+        page = response.json()
+        self.assertEqual(page["numberMatched"], len(page["features"]))
+        return sorted(feature["collection"].split("/")[0] for feature in page["features"])
+
+    def _assert_refused(self, response, name):
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn(f"`{name}`", response.json()["detail"])
+
+    # -- ids and collections ---------------------------------------------------------------------------------------
+
+    def test_ids_by_get_are_separated_by_commas_or_repeated(self):
+        two = [self.IDS["kenya"], self.IDS["fiji"]]
+        self.assertEqual(self._found(self._get(ids=",".join(two))), ["fiji", "kenya"])
+        self.assertEqual(self._found(self._get(ids=two)), ["fiji", "kenya"])
+
+    def test_ids_naming_no_item_find_nothing(self):
+        for value in ("garbage", "20260402T000000Z", "20261301T000000Z", "garbage,rubbish"):
+            with self.subTest(value):
+                self.assertEqual(self._found(self._get(ids=value)), [])
+                self.assertEqual(self._found(self._post({"ids": value.split(",")})), [])
+
+    def test_an_empty_list_of_ids_in_an_address_names_nothing(self):
+        for name in ("ids", "collections"):
+            with self.subTest(name):
+                self.assertEqual(self._found(self._get(**{name: ""})), [])
+
+    def test_collections_by_get_are_separated_by_commas_or_repeated(self):
+        two = ["rain/kenya/total", "rain/fiji/total"]
+        self.assertEqual(self._found(self._get(collections=",".join(two))), ["fiji", "kenya"])
+        self.assertEqual(self._found(self._get(collections=two)), ["fiji", "kenya"])
+        self.assertEqual(self._found(self._get(collections="rain/kenya/total,rain/nope/total")), ["kenya"])
+
+    # -- datetime --------------------------------------------------------------------------------------------------
+
+    def test_a_datetime_is_an_instant_or_a_range(self):
+        for value, expected in (
+            ("2026-05-01T00:00:00Z", ["fiji"]),
+            ("2026-05-01T00:00:00.000Z", ["fiji"]),
+            ("2026-05-01t00:00:00z", ["fiji"]),
+            ("2026-05-01T03:00:00+03:00", ["fiji"]),
+            ("2026-05-01", ["fiji"]),
+            ("2026-04-15T00:00:00Z/2026-05-15T00:00:00Z", ["fiji"]),
+            ("2026-04-15T00:00:00Z/..", ["fiji", "samoa"]),
+            ("/2026-05-01T00:00:00Z", ["fiji", "kenya"]),
+        ):
+            with self.subTest(value):
+                self.assertEqual(self._found(self._get(datetime=value)), expected)
+                self.assertEqual(self._found(self._post({"datetime": value})), expected)
+
+    def test_a_datetime_that_cannot_be_read_is_refused(self):
+        unreadable = (
+            "2026",
+            "2026-05",
+            "2026-13",
+            "2026-02-30T00:00:00Z",
+            "2026-05-01T00:00:00 00:00",
+            "0001-01-01T00:00:00+23:00",
+            "yesterday",
+            "2026-05/2026-06",
+            "2026-05-01T00:00:00Z/soon",
+            "2026-05-01/2026-06-01/2026-07-01",
+        )
+        for value in unreadable:
+            with self.subTest(value):
+                self._assert_refused(self._get(datetime=value), "datetime")
+                self._assert_refused(self.client.get(self.items_url, {"datetime": value}), "datetime")
+                self._assert_refused(self._post({"datetime": value}), "datetime")
+        for value in (5, 0, False, ["2026-05-01T00:00:00Z"], {"a": 1}, "\ud800"):
+            with self.subTest(body=value):
+                self._assert_refused(self._post({"datetime": value}), "datetime")
+
+    # -- bbox ------------------------------------------------------------------------------------------------------
+
+    def test_a_bbox_of_six_numbers_is_read_without_its_heights(self):
+        for box, expected in (([30, -10, 0, 45, 10, 100], ["kenya"]), ([-150, -10, 0, -140, 10, 100], [])):
+            with self.subTest(box):
+                self.assertEqual(self._found(self._get(bbox=",".join(map(str, box)))), expected)
+                self.assertEqual(self._found(self._post({"bbox": box})), expected)
+
+    def test_a_bbox_whose_west_is_past_its_east_crosses_180(self):
+        for box, expected in (
+            ([170, -20, -170, 0], ["fiji", "samoa"]),
+            ([170, -20, 0, -170, 0, 100], ["fiji", "samoa"]),
+            ([178, -20, -178, 0], ["fiji"]),
+            ([170, 0, -170, 20], []),
+            ([170, -20, 180, 0], ["fiji"]),
+        ):
+            with self.subTest(box):
+                self.assertEqual(self._found(self._get(bbox=",".join(map(str, box)))), expected)
+                self.assertEqual(self._found(self._post({"bbox": box})), expected)
+        items = {"bbox": "170,-20,-170,0"}
+        for slug, matched in (("fiji", 1), ("samoa", 1), ("kenya", 0)):
+            with self.subTest(slug):
+                page = self.client.get(reverse("stac:items", args=["rain", slug, "total"]), items).json()
+                self.assertEqual(page["numberMatched"], matched)
+
+    def test_a_bbox_that_cannot_be_read_is_refused(self):
+        for value in ("1,2,3", "1,2,3,4,5", "a,b,c,d", "1,2,,4", "nan,0,1,1", "0,0,inf,1", "0,10,10,0", "[0,0,1,1]"):
+            with self.subTest(value):
+                self._assert_refused(self._get(bbox=value), "bbox")
+                self._assert_refused(self.client.get(self.items_url, {"bbox": value}), "bbox")
+                self._assert_refused(self._post({"bbox": value}), "bbox")
+        for value in (5, 0, [1, 2, 3], [[0, 0], [1, 1]], [0, 0, None, 1], [0, 0, 10**400, 1], {"west": 0}):
+            with self.subTest(body=value):
+                self._assert_refused(self._post({"bbox": value}), "bbox")
+
+    # -- intersects ------------------------------------------------------------------------------------------------
+
+    def test_intersects_is_read_by_get_and_by_post(self):
+        for geometry, expected in (
+            ({"type": "Point", "coordinates": [37, 1]}, ["kenya"]),
+            ({"type": "Point", "coordinates": [37, 1, 1600]}, ["kenya"]),
+            ({"type": "Point", "coordinates": [-145, 0]}, []),
+            ({"type": "Polygon", "coordinates": [self.KENYA_RING]}, ["kenya"]),
+            ({"type": "Polygon", "coordinates": [self.PACIFIC_RING]}, []),
+        ):
+            with self.subTest(geometry):
+                self.assertEqual(self._found(self._get(intersects=json.dumps(geometry))), expected)
+                self.assertEqual(self._found(self._post({"intersects": geometry})), expected)
+
+    def test_an_intersects_that_cannot_be_read_or_is_not_supported_is_refused(self):
+        for geometry in (
+            {"type": "MultiPolygon", "coordinates": [[self.PACIFIC_RING]]},
+            {"type": "LineString", "coordinates": self.KENYA_RING},
+            {"type": "Feature", "geometry": {"type": "Point", "coordinates": [37, 1]}},
+            {"type": ["Point"], "coordinates": [37, 1]},
+            {"type": "Polygon"},
+            {"type": "Polygon", "coordinates": []},
+            {"type": "Polygon", "coordinates": [[]]},
+            {"type": "Polygon", "coordinates": [[37, 1], [38, 2]]},
+            {"type": "Polygon", "coordinates": 5},
+            {"type": "Point", "coordinates": []},
+            {"type": "Point", "coordinates": [37]},
+            {"type": "Point", "coordinates": ["a", "b"]},
+            {"type": "Point", "coordinates": None},
+            {},
+            [],
+            5,
+        ):
+            with self.subTest(geometry):
+                self._assert_refused(self._get(intersects=json.dumps(geometry)), "intersects")
+                self._assert_refused(self._post({"intersects": geometry}), "intersects")
+        self._assert_refused(self._get(intersects="POINT(37 1)"), "intersects")
+        endless = '{"intersects": {"type": "Point", "coordinates": [1e999, 0]}}'
+        self._assert_refused(self.client.post(self.search_url, endless, content_type="application/json"), "intersects")
+
+    # -- the body --------------------------------------------------------------------------------------------------
+
+    def test_a_body_that_is_no_object_is_refused(self):
+        for body in ([], [{"limit": 1}], "text", 5, None):
+            with self.subTest(body):
+                self.assertEqual(self._post(body).status_code, 400)
+
+    def test_ids_and_collections_that_are_not_lists_of_text_are_refused(self):
+        for name in ("ids", "collections"):
+            for value in ([1], [None], [["a"]], "a", 5, 0, {"a": 1}, ["\ud800"], ["\x00"]):
+                with self.subTest(name, value=value):
+                    self._assert_refused(self._post({name: value}), name)
+            self._assert_refused(self._get(**{name: "\x00"}), name)
+
+    def test_a_limit_that_is_no_number_is_refused(self):
+        for value in ("many", "1.5"):
+            with self.subTest(value):
+                self._assert_refused(self._get(limit=value), "limit")
+                self._assert_refused(self.client.get(self.items_url, {"limit": value}), "limit")
+        for body in ('{"limit": 1e999}', '{"limit": "many"}', '{"limit": [1]}'):
+            with self.subTest(body):
+                response = self.client.post(self.search_url, body, content_type="application/json")
+                self._assert_refused(response, "limit")
+
+    # -- what is not supported -------------------------------------------------------------------------------------
+
+    def test_a_filter_is_refused(self):
+        self._assert_refused(self._get(**{"filter": "id = 'nope'", "filter-lang": "cql2-text"}), "filter")
+        self._assert_refused(self.client.get(self.items_url, {"filter": "id = 'nope'"}), "filter")
+        expression = {"op": "=", "args": [{"property": "id"}, "nope"]}
+        self._assert_refused(self._post({"filter": expression, "filter-lang": "cql2-json"}), "filter")
+
+    def test_no_document_claims_the_filter_extension(self):
+        for name in ("stac:conformance", "stac:landing"):
+            with self.subTest(name):
+                classes = self.client.get(reverse(name)).json()["conformsTo"]
+                self.assertIn("https://api.stacspec.org/v1.0.0/item-search", classes)
+                self.assertEqual([uri for uri in classes if "filter" in uri], [])
+
+    def test_what_clients_send_unasked_is_not_refused(self):
+        """Parameters left empty, and those of extensions other than Filter, narrow nothing."""
+        for params in (
+            {"datetime": "", "bbox": "", "intersects": "", "limit": "", "filter": ""},
+            {"filter-lang": "cql2-text", "sortby": "-properties.datetime", "fields": "id", "limit": "100"},
+            {"limit": "5000"},
+        ):
+            with self.subTest(params):
+                self.assertEqual(self._found(self._get(**params)), self.ALL)
+                self.assertEqual(self._found(self.client.get(self.items_url, params)), ["kenya"])
+        names = ("collections", "ids", "bbox", "datetime", "intersects", "limit", "token", "filter", "sortby", "fields")
+        for body in (
+            {},
+            dict.fromkeys(names),
+            {"collections": [], "ids": [], "bbox": [], "filter": {}},
+            {"filter-lang": "cql2-json", "sortby": [{"field": "id", "direction": "asc"}], "fields": {}, "query": {}},
+        ):
+            with self.subTest(body):
+                self.assertEqual(self._found(self._post(body)), self.ALL)
+        self.assertEqual(self._found(self.client.post(self.search_url, content_type="application/json")), self.ALL)
