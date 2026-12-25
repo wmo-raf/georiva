@@ -164,12 +164,29 @@ Django by a gate that has just approved it.
 
 ## Amendment: a variable switched off (#1080)
 
-The gate decides by collection, so it lets a switched-off Variable's address through while its Collection is served.
-What stops its tiles is that Titiler is told nothing of it. As the change commits, its palette keys and its
-remote-assets hash are dropped, no later save, harvest or warming writes them again while it is off, and the
-tile-config callback answers 404 for it. Every raster route needs that config, the point read and the vector texture
-included. Switching it back on writes the keys and the whole hash again.
+A Variable switched off is offered nowhere, while its Collection goes on being served. Two things stop its maps:
 
-A picture that nginx or a browser had already stored under its exact address may still be answered from there: a
-decision per Variable would need the Variable in the gate's cache key, and no page or service hands that address out
-any more. Martin's area tiles are likewise still decided by collection alone.
+- **Titiler is told nothing of it.** As the change commits, its palette keys and its remote-assets hash are dropped, no
+  later save, harvest or warming writes them again while it is off, and the tile-config callback answers 404 for it.
+  Every raster route needs that config, the point read and the vector texture included. Switching it back on writes
+  the keys and the whole hash again.
+- **The gate refuses it.** A texture nginx stored needs nothing from Titiler, and Martin reads the database whatever
+  Titiler knows. So `scope_of` names every Variable an address draws from — the path's, a vector texture's u and v,
+  the WMTS `LAYER`'s, Martin's `variable` — and the gate serves an address only when each is an active Variable of the
+  Collection. A name that matches none, unknown or spelt encoded, is refused alike, and so is an address that gives
+  one of those parameters twice, blank or not at all. The rule narrows the same Collection query, so it adds none.
+
+**The gate's cache key names the Variable for it**: one verdict per org/catalog/collection/variable and credential,
+where it was one per Collection. A caller therefore costs Django one subrequest a minute for each Variable they are
+viewing, not each Collection; a map shows a few at a time, and it is still never one per tile. WMTS KVP addresses, vector textures and
+Martin's query already had a key of their own each. The alternatives were worse: the nginx we ship has no purge, so
+Django cannot withdraw a stored picture; storing pictures for a shorter time would redraw every texture for the sake
+of the rare one switched off.
+
+What remains is a delay: up to 60 seconds, either way, for a caller whose verdict nginx remembers. In that minute only
+stored pictures and Martin's tiles are answered, for Titiler has forgotten the Variable at once. A picture a browser
+stored itself cannot be recalled: it may show there until the browser drops it, to someone who was served it before.
+
+A switched-off Collection, or Catalog, was always refused here. Its tile-config is refused too now: the callback asks
+`Collection.objects.public()`. Its palette keys and remote-assets hashes are kept, as an `internal` Collection's are: no
+proxied request reaches them, and a `private` Collection switched back on could not draw without them.
