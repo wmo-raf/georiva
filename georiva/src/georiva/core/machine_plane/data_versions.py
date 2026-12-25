@@ -35,7 +35,7 @@ from redis.exceptions import WatchError
 from georiva.core.storage.asset_location import drawable_q
 
 from .addresses import data_version_token, org_slug_of
-from .remote_assets import timestep_field
+from .remote_assets import publish_remote_assets, timestep_field
 
 logger = logging.getLogger(__name__)
 
@@ -65,7 +65,7 @@ def _redis():
     return get_redis_connection("default")
 
 
-def publish_variable(variable, *, if_missing: bool = False) -> str | None:
+def publish_data_versions(variable, *, if_missing: bool = False) -> str | None:
     """Write the versions of all of ``variable``'s timesteps from their rows. Returns the key,
     or ``None`` if they could not be written. ``if_missing`` leaves a hash already whole as it is:
     enough where only the Variable's address may have changed."""
@@ -94,6 +94,14 @@ def publish_variable(variable, *, if_missing: bool = False) -> str | None:
     return None
 
 
+def publish_drawn_assets(variable, *, versions_if_missing: bool = False) -> None:
+    """Tell Titiler everything it draws ``variable``'s assets by: where its Remote ones are
+    (``remote_assets``), then which data each timestep holds. Where no Asset row has changed,
+    ``versions_if_missing`` spares reading them all for their versions."""
+    publish_remote_assets(variable)
+    publish_data_versions(variable, if_missing=versions_if_missing)
+
+
 def _versions(variable) -> dict[str, str]:
     from georiva.core.models import Asset
 
@@ -115,7 +123,7 @@ def publish_all() -> None:
     variables = Variable.objects.filter(is_active=True).select_related("collection__catalog__organisation")
     live_keys = set()
     for variable in variables:
-        publish_variable(variable)
+        publish_data_versions(variable)
         live_keys.add(_key(variable.collection, variable))
     prune_stale_keys(live_keys, prefix=DATA_VERSIONS_KEY_PREFIX)
 

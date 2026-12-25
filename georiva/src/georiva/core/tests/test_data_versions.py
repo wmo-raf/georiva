@@ -14,7 +14,7 @@ from django_redis import get_redis_connection
 
 from georiva.core.machine_plane import data_versions, titiler_encoded_preview_url, titiler_vector_preview_url
 from georiva.core.machine_plane.palette_cache import build_variable_payload, variable_cache_key, warm_all
-from georiva.core.machine_plane.remote_assets import publish_variable as publish_remote_assets
+from georiva.core.machine_plane.remote_assets import publish_remote_assets
 from georiva.core.models import Asset, Item, Variable
 from georiva.core.storage import storage
 from georiva.ingestion.asset_writer import AssetWriter
@@ -215,7 +215,7 @@ class TheVersionIsPublishedTests(DataVersionCase):
             return fields
 
         with mock.patch.object(data_versions, "_versions", overtaken):
-            data_versions.publish_variable(self.variable)
+            data_versions.publish_data_versions(self.variable)
         self.assertNotEqual(self.published(), stale[0][FIELD])
         self.assertTrue(self.token().endswith(f"-{self.published()}"))
 

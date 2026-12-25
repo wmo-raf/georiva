@@ -38,7 +38,7 @@ worker opens the published stores ahead of their first tile (``app.warm``), and
 a store is kept open under its address and the feed's Pinned locations: a new
 store harvest, a re-check that changes a feed's Pinned locations, or an adopted
 address leaves a running worker with nothing open under the new key. So
-whenever :func:`publish_variable` writes a hash that names a store, or named one
+whenever :func:`publish_remote_assets` writes a hash that names a store, or named one
 before, its key is said on :data:`STORES_CHANNEL` — every store harvest, then,
 changed or not: each step's entry reaches the hash as its asset is saved, before
 the harvest publishes the Variable, so the hash cannot say what is new. A worker
@@ -242,7 +242,7 @@ def remote_source(variable, time: datetime, reference_time: datetime | None = No
     return None
 
 
-def publish_variable(variable) -> str | None:
+def publish_remote_assets(variable) -> str | None:
     """Rewrite ``variable``'s hash whole from its rows. Returns the key written,
     or ``None`` if Redis could not be written.
 

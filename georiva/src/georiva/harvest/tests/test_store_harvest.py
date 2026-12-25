@@ -907,7 +907,7 @@ class StoresAreAnnouncedToTitilerTests(HearsStoreAnnouncements, StoreFeedMixin, 
         self.heard()
         HarvestFeed.objects.filter(pk=self.feed.pk).update(pinned_chunk_locations=self.PINS)
 
-        remote_assets.publish_variable(self.temperature)
+        remote_assets.publish_remote_assets(self.temperature)
 
         self.assertEqual(self.heard(), [variable_key(self.temperature)])
 
@@ -918,7 +918,7 @@ class StoresAreAnnouncedToTitilerTests(HearsStoreAnnouncements, StoreFeedMixin, 
         # A re-sync rewrites hrefs without saving a row; the harvest then publishes the Variable.
         Asset.objects.filter(variable=self.temperature).update(href=f"{STORE}/moved")
 
-        remote_assets.publish_variable(self.temperature)
+        remote_assets.publish_remote_assets(self.temperature)
 
         self.assertEqual(self.heard(), [variable_key(self.temperature)])
 
@@ -929,7 +929,7 @@ class StoresAreAnnouncedToTitilerTests(HearsStoreAnnouncements, StoreFeedMixin, 
             mapping={timestep_field(self.run, self.run): entry, PUBLISHED_FIELD: "1"},
         )
 
-        remote_assets.publish_variable(self.temperature)
+        remote_assets.publish_remote_assets(self.temperature)
 
         self.assertEqual(self.heard(), [variable_key(self.temperature)])
 
@@ -945,7 +945,7 @@ class StoresAreAnnouncedToTitilerTests(HearsStoreAnnouncements, StoreFeedMixin, 
         self.assertEqual(self.heard(), [variable_key(self.temperature)])
 
     def test_a_variable_that_names_no_store_is_not_announced(self):
-        remote_assets.publish_variable(self.temperature)
+        remote_assets.publish_remote_assets(self.temperature)
 
         self.assertEqual(self.heard(), [])
 
@@ -969,7 +969,7 @@ class StoresAreAnnouncedToTitilerTests(HearsStoreAnnouncements, StoreFeedMixin, 
 
     def test_redis_that_cannot_be_written_does_not_fail_the_publish(self):
         with mock.patch("django_redis.get_redis_connection", side_effect=ConnectionError("down")):
-            self.assertIsNone(remote_assets.publish_variable(self.temperature))
+            self.assertIsNone(remote_assets.publish_remote_assets(self.temperature))
 
 
 class StoresChannelTests(SimpleTestCase):
