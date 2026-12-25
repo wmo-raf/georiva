@@ -207,3 +207,141 @@ def test_a_tile_draws_each_place_with_its_own_value(client, fake_redis, seed_cog
     _, lats = transform("EPSG:3857", "EPSG:4326", [edges[0]] * 256, ys)
     assert not np.ma.getmaskarray(image.array).any()
     assert np.abs(image.array[0].data - np.asarray(lats)[:, None]).max() < 0.52
+
+
+class TestARasterCrossingTheAntimeridian:
+    """It is laid over every longitude, and drawn as sharp as its cells all the same (#1080)."""
+
+    #: Fiji and the seas around it in EPSG:3832, whose metres run on past 180: cells of 15 km, 0.13 degrees.
+    CRS, BOUNDS, SIZE = "EPSG:3832", (2_000_000.0, -3_000_000.0, 5_000_000.0, 0.0), 200
+    SUVA = (178.44, -18.14)
+    APIA = (-171.77, -13.83)
+
+    @pytest.fixture
+    def data(self):
+        """Five cells a side around Suva hold 30, as many around Apia -30, and the rest 0."""
+        data = np.zeros((self.SIZE, self.SIZE), dtype="float32")
+        grid = from_bounds(*self.BOUNDS, self.SIZE, self.SIZE)
+        for place, value in ((self.SUVA, 30.0), (self.APIA, -30.0)):
+            (x,), (y,) = transform("EPSG:4326", self.CRS, [place[0]], [place[1]])
+            column, row = int((x - grid.c) / grid.a), int((y - grid.f) / grid.e)
+            data[row - 2 : row + 3, column - 2 : column + 3] = value
+        return data
+
+    @pytest.fixture(params=["encoded", "vector"])
+    def ask(self, request, client, ranged, seed_cog, data):
+        def asked(**params):
+            for variable in (VARIABLE, "u10", "v10"):
+                seed_cog(variable=variable, data=data, bounds=self.BOUNDS, crs=self.CRS)
+            if request.param == "encoded":
+                return client.get(f"{ROUTE}/encoded-preview.png", params={"time": TIME, **params})
+            return client.get(
+                f"/{ORG}/{CATALOG}/{COLLECTION}/vector-preview.png",
+                params={"u_variable": "u10", "v_variable": "v10", "time": TIME, **params},
+            )
+
+        return asked
+
+    def test_it_keeps_the_extent_the_catalog_records(self, ask):
+        west, south, east, north = map(float, ask().headers["X-Image-Bounds"].split(","))
+
+        assert (west, east) == (-180, 180)
+        np.testing.assert_allclose([south, north], [-26.16, 0], atol=0.02)
+
+    def test_a_pixel_is_no_larger_than_a_cell(self, ask):
+        response = ask()
+        values, _ = decoded(response)
+        west, south, east, north = map(float, response.headers["X-Image-Bounds"].split(","))
+
+        assert (east - west) / values.shape[1] <= 0.136
+        assert (north - south) / values.shape[0] <= 0.136
+
+    def test_places_on_both_sides_of_it_are_where_they_are(self, ask):
+        response = ask()
+        values, alpha = decoded(response)
+        west, south, east, north = map(float, response.headers["X-Image-Bounds"].split(","))
+        height, width = values.shape
+
+        for (lon, lat), there in ((self.SUVA, values > 15), (self.APIA, values < -15)):
+            rows, columns = np.nonzero(there & (alpha > 0))
+            # Five cells of 15 km.
+            assert 0.5 < (columns.max() + 1 - columns.min()) * (east - west) / width < 0.9
+            assert abs(west + (columns.mean() + 0.5) * (east - west) / width - lon) < 0.15
+            assert abs(north - (rows.mean() + 0.5) * (north - south) / height - lat) < 0.15
+
+    def test_it_is_no_longer_than_asked(self, ask):
+        values, _ = decoded(ask(max_size=500))
+
+        assert values.shape[1] == 500
+
+
+def test_a_grid_over_the_pole_is_drawn_as_sharp_as_its_cells(client, ranged, seed_cog):
+    """Every longitude is on it, and one that crosses 180 is its own."""
+    seed_cog(data=np.zeros((200, 200), "float32"), bounds=(-3e6, -3e6, 3e6, 3e6), crs="EPSG:3413")
+
+    values, _ = decoded(client.get(f"{ROUTE}/encoded-preview.png", params={"time": TIME}))
+
+    # Cells of 30 km, 0.27 degrees.
+    assert 360 / values.shape[1] <= 0.28
+
+
+class TestAGridOfDegreesThatAreNotFromGreenwich:
+    """Longitudes counted from Paris, in grads: a CRS that calls itself geographic, and a GeoTIFF can declare."""
+
+    CRS, BOUNDS = "EPSG:4811", (-12.0, 20.0, 12.0, 42.0)
+
+    @pytest.fixture
+    def texture(self, client, ranged, seed_cog):
+        grid = from_bounds(*self.BOUNDS, 240, 220)
+        x, y = np.meshgrid(grid.c + (np.arange(240) + 0.5) * grid.a, grid.f + (np.arange(220) + 0.5) * grid.e)
+        lons, _ = transform(self.CRS, "EPSG:4326", x.ravel(), y.ravel())
+        for variable in (VARIABLE, "u10", "v10"):
+            seed_cog(
+                variable=variable,
+                data=np.asarray(lons, "float32").reshape(220, 240),
+                bounds=self.BOUNDS,
+                crs=self.CRS,
+            )
+        return client
+
+    @pytest.mark.parametrize(
+        "address",
+        [f"{ROUTE}/encoded-preview.png", f"/{ORG}/{CATALOG}/{COLLECTION}/vector-preview.png"],
+    )
+    def test_its_texture_is_over_true_longitudes(self, texture, address):
+        response = texture.get(address, params={"time": TIME, "u_variable": "u10", "v_variable": "v10"})
+
+        values, alpha = decoded(response)
+        said = [float(edge) for edge in response.headers["X-Image-Bounds"].split(",")]
+        np.testing.assert_allclose(said, transform_bounds(self.CRS, "EPSG:4326", *self.BOUNDS), atol=1e-6)
+        lons = said[0] + (np.arange(values.shape[1]) + 0.5) * (said[2] - said[0]) / values.shape[1]
+        # A cell of 0.09 degrees, and the texture's 8 bits over 80.
+        assert np.abs(values - lons)[alpha > 0].max() < 0.45
+
+    def test_a_point_reads_the_same_place(self, texture):
+        response = texture.get(f"{ROUTE}/point/3.05,36.75", params={"time": TIME})
+
+        assert response.json()["values"][0] == pytest.approx(3.05, abs=0.1)
+
+
+@pytest.mark.parametrize(
+    ("crs", "plain"),
+    [
+        ("EPSG:4326", True),
+        ("OGC:CRS84", True),
+        ("EPSG:4210", True),  # Arc 1960: another datum, some 300 m off
+        ("+proj=longlat +R=6371229 +no_defs", True),  # a weather model's sphere
+        ("+proj=longlat +a=6371229 +b=6371229 +towgs84=0,0,0 +no_defs", True),
+        ("EPSG:4811", False),  # Voirol 1875 (Paris), in grads
+        ("EPSG:4813", False),  # Batavia (Jakarta)
+        ("+proj=ob_tran +o_proj=longlat +o_lon_p=0 +o_lat_p=40 +lon_0=20 +to_meter=0.0174532925199433", False),
+        ("+proj=ob_tran +o_proj=longlat +o_lon_p=0 +o_lat_p=90 +lon_0=0 +to_meter=0.0174532925199433", True),
+        ("EPSG:3857", False),
+    ],
+)
+def test_what_counts_as_longitude_and_latitude(crs, plain):
+    """The same list as Django's, in ``geoprocessing/tests/test_placement.py``."""
+    from app.longitudes import is_lon_lat
+    from rasterio.crs import CRS
+
+    assert is_lon_lat(CRS.from_user_input(crs)) is plain

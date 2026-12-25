@@ -151,6 +151,45 @@ class NetCDFGridTests(SimpleTestCase):
         with self.assertRaisesRegex(UnsupportedGridError, "not in degrees"):
             self._metadata(self._write(ds))
 
+    # A pole of 39.25 N, as COSMO turns its grid over Europe.
+    ROTATED = "+proj=ob_tran +o_proj=longlat +o_lon_p=0 +o_lat_p=39.25 +lon_0=18 +to_meter=0.0174532925199433"
+
+    def _declaring(self, attrs=None, grid_mapping=None) -> Path:
+        """A 0.5 degree grid of latitudes and longitudes by name, whose file says more of them."""
+        lats, lons = np.arange(-10, 10.01, 0.5), np.arange(20, 40.01, 0.5)
+        said = {"grid_mapping": "rotated_pole"} if grid_mapping else {}
+        ds = xr.Dataset(
+            {"t2m": (("time", "lat", "lon"), np.zeros((1, len(lats), len(lons)), dtype=np.float32), said)},
+            coords={"time": [np.datetime64(TIME)], "lat": lats, "lon": lons},
+            attrs=attrs or {},
+        )
+        if grid_mapping:
+            ds["rotated_pole"] = ((), 0, {"grid_mapping_name": "rotated_latitude_longitude", **grid_mapping})
+        return self._write(ds)
+
+    def test_a_grid_declared_in_rotated_coordinates_is_refused(self):
+        with self.assertRaisesRegex(UnsupportedGridError, "not longitudes and latitudes.*reproject"):
+            self._metadata(self._declaring({"crs": self.ROTATED}))
+
+    def test_a_grid_measured_from_paris_is_refused(self):
+        with self.assertRaisesRegex(UnsupportedGridError, "not longitudes and latitudes.*reproject"):
+            self._metadata(self._declaring({"crs": "EPSG:4811"}))
+
+    def test_a_variable_mapped_on_a_rotated_pole_is_refused(self):
+        turned = {"grid_north_pole_latitude": 39.25, "grid_north_pole_longitude": -162.0}
+
+        for attrs in ({}, {"crs": "EPSG:4326"}):
+            with self.subTest(attrs), self.assertRaisesRegex(UnsupportedGridError, "rotated pole.*reproject"):
+                self._metadata(self._declaring(attrs, grid_mapping=turned))
+
+    def test_a_variable_mapped_on_a_pole_left_where_it_is_is_placed(self):
+        # CORDEX Africa's grids say they are rotated, and are not.
+        kept = {"grid_north_pole_latitude": 90.0, "grid_north_pole_longitude": 180.0}
+
+        meta = self._metadata(self._declaring(grid_mapping=kept))
+
+        self.assertEqual(meta["bounds"], (19.75, -10.25, 40.25, 10.25))
+
     def test_projected_axes_are_preferred_over_2d_auxiliary_lat_lon(self):
         xx, yy = np.meshgrid(np.arange(30), np.arange(20))
         data = np.zeros((1, 20, 30), dtype=np.float32)

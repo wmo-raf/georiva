@@ -3,15 +3,18 @@ from app.logging_config import configure_logging
 configure_logging()
 
 import logging
+import math
 from contextlib import asynccontextmanager
 
 import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
 from rasterio.errors import RasterioIOError
+from rasterio.warp import transform
 from rio_tiler.constants import WGS84_CRS
 from rio_tiler.errors import TileOutsideBounds
 from rio_tiler.models import ImageData
+from rio_tiler.utils import get_vrt_transform
 from starlette.middleware.cors import CORSMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
@@ -27,6 +30,7 @@ from app.dependencies import (
     resolve_source,
     resolve_tile_config,
 )
+from app.longitudes import is_lon_lat
 from app.middleware import PreviewCacheMiddleware, RequestLoggingMiddleware
 from app.outside import outside_the_data
 from app.reader import ResilientReader, is_not_found
@@ -160,16 +164,44 @@ app.include_router(wmts_rest_router, prefix=TILE_ROUTE_PREFIX)
 def _whole_extent(src: ResilientReader, max_size: int) -> ImageData:
     """The raster's whole extent as a picture its reader lays over longitude and latitude.
 
-    A raster in a projected CRS is drawn on a grid of longitude and latitude
+    A raster in any other coordinates (``is_lon_lat``) is drawn on a grid of longitude and latitude
     over the extent its Item records (#1074): its own rows and columns follow
     neither, so a map placing them by that extent would misplace them.
     """
-    if src.crs.is_geographic:
+    if is_lon_lat(src.crs):
         return src.preview(max_size=max_size)
     west, south, east, north = src.get_geographic_bounds(WGS84_CRS)
     if west >= east:  # on both sides of the antimeridian
         west, east = -180.0, 180.0
-    return src.part((west, south, east, north), bounds_crs=WGS84_CRS, dst_crs=WGS84_CRS, max_size=max_size)
+    size = {"max_size": max_size}
+    if east - west >= 360 - 1e-6:
+        size = _size_round_the_globe(src, (west, south, east, north), max_size)
+    return src.part((west, south, east, north), bounds_crs=WGS84_CRS, dst_crs=WGS84_CRS, **size)
+
+
+def _size_round_the_globe(src: ResilientReader, bounds, max_size: int) -> dict:
+    """The size of a texture of every longitude whose pixels are no larger than the raster's cells (#1080).
+
+    GDAL sizes a warp by the raster's own rows and columns, and a regional one across the antimeridian, or
+    over a pole, has too few of them to go round the globe. The cell measured is the one at its middle.
+    """
+    _, width, height = get_vrt_transform(src.dataset, bounds, dst_crs=WGS84_CRS)
+    column, row, grid = src.width / 2, src.height / 2, src.dataset.transform
+    corners = grid @ (column, row), grid @ (column + 1, row), grid @ (column, row + 1)
+    lons, lats = transform(src.crs, WGS84_CRS, *zip(*corners, strict=True))
+    if all(map(math.isfinite, (*lons, *lats))):
+        cell = min(_arc(lons[0], lats[0], lons[n], lats[n]) for n in (1, 2))
+        width = max(width, math.ceil((bounds[2] - bounds[0]) / cell))
+        height = max(height, math.ceil((bounds[3] - bounds[1]) / cell))
+    fits = min(1.0, max_size / max(width, height))
+    return {"width": max(1, round(width * fits)), "height": max(1, round(height * fits))}
+
+
+def _arc(lon: float, lat: float, other_lon: float, other_lat: float) -> float:
+    """How far apart two places are, in degrees along the ground."""
+    lat, other_lat, turn = map(math.radians, (lat, other_lat, other_lon - lon))
+    half = math.sin((other_lat - lat) / 2) ** 2 + math.cos(lat) * math.cos(other_lat) * math.sin(turn / 2) ** 2
+    return math.degrees(2 * math.asin(math.sqrt(half)))
 
 
 @app.get(TILE_ROUTE_PREFIX + "/encoded-preview.png")

@@ -13,14 +13,45 @@ cannot lay out — a regional one across the 180 line — is read as it is store
 import contextlib
 import uuid
 from collections.abc import Iterator
+from functools import lru_cache
 from xml.etree import ElementTree
 
 import numpy as np
 import rasterio
+from rasterio._err import CPLE_BaseError
+from rasterio.crs import CRS
 from rasterio.shutil import copy, delete
+from rasterio.warp import transform
 
 #: How far, in cells, a column may sit from an even spacing. Django's ``SPACING_TOLERANCE_CELLS``.
 SPACING_TOLERANCE_CELLS = 0.1
+
+#: Places all over the globe, and how far, in degrees, a CRS may put them from where WGS84 does and still be the same
+#: longitudes and latitudes: another datum moves them some hundred metres, a weather model's sphere up to 0.2 degrees.
+_ANYWHERE_LONS, _ANYWHERE_LATS = (0.0, 120.0, -120.0, 20.0), (0.0, 50.0, -50.0, 60.0)
+_SAME_PLACE = 0.5
+
+
+def is_lon_lat(crs: CRS) -> bool:
+    """Whether coordinates in ``crs`` are longitudes from Greenwich and latitudes, in degrees (#1080).
+
+    "Geographic" says less: longitudes counted from Paris, in grads, and those of a rotated pole are geographic
+    too, and lie elsewhere. Django decides by the same rule (``georiva.geoprocessing.placement.is_lon_lat``).
+    """
+    return _is_lon_lat(crs.to_wkt())
+
+
+@lru_cache(maxsize=256)
+def _is_lon_lat(wkt: str) -> bool:
+    crs = CRS.from_wkt(wkt)
+    if not crs.is_geographic:
+        return False
+    try:
+        placed = transform(crs, CRS.from_epsg(4326), _ANYWHERE_LONS, _ANYWHERE_LATS)
+    except CPLE_BaseError:  # no way from one to the other is known: nothing says they differ
+        return True
+    moved = (*zip(placed[0], _ANYWHERE_LONS, strict=True), *zip(placed[1], _ANYWHERE_LATS, strict=True))
+    return all(min(abs(a - b), 360 - abs(a - b)) < _SAME_PLACE for a, b in moved)
 
 
 def recentred(longitudes: np.ndarray) -> tuple[np.ndarray, float] | None:
@@ -55,7 +86,7 @@ def from_180_west(dataset) -> Iterator:
     as Django takes it to be."""
     grid = dataset.transform
     unsaid = dataset.crs is None
-    if (not unsaid and not dataset.crs.is_geographic) or grid.a <= 0 or grid.b or grid.d:
+    if (not unsaid and not is_lon_lat(dataset.crs)) or grid.a <= 0 or grid.b or grid.d:
         yield None, False
         return
     layout = recentred(grid.c + (np.arange(dataset.width) + 0.5) * grid.a)
