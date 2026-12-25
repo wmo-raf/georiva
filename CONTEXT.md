@@ -316,7 +316,8 @@ _Avoid_: event (bare), audit log, activity, history row
 
 **Shortfall** (`RunIngestion.shortfall`):
 Why an open run is not whole: for each Variable that is short, the leads it is expected at and has no row for. A
-store harvest records it for every run it judges (ADR 0062); empty once the run is whole.
+store harvest records it for every run it judges (ADR 0062); empty once the run is whole, or once every step of it is
+past where past forecasts are not kept. A run closed by hand while short keeps it.
 _Avoid_: missing files, gap report
 
 **Stuck run**:

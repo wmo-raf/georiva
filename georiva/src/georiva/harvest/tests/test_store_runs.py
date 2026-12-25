@@ -14,7 +14,7 @@ import zarr
 from django.test import TestCase
 from django.urls import reverse
 
-from georiva.core.models import Collection, Item, Variable
+from georiva.core.models import Asset, Collection, Item, Variable
 from georiva.core.time_statistic import Declared
 from georiva.harvest.models import HarvestFeed, VariableMapping
 from georiva.harvest.upstream import read_held_steps
@@ -121,6 +121,45 @@ class StoreRunRecordTests(StoreRunsMixin, TestCase):
 
         self.assertIsNone(self.record())
         self.assertIsNotNone(self.record(newer))
+
+    def test_the_shortfall_of_a_run_closed_by_hand_is_kept_up_to_date(self):
+        self.hold("temperature_2m", 0)
+        self.harvest()
+        self.record().close(RunIngestion.Closer.MANUAL)
+        short = str(VariableMapping.objects.get().variable_id)
+        self.assertEqual(self.record().shortfall, {short: [10800, 21600]})
+
+        self.hold("temperature_2m", 3)
+        self.harvest()
+        self.assertEqual(self.record().shortfall, {short: [21600]})
+
+        self.hold("temperature_2m", 6)
+        self.harvest()
+        self.assertEqual((self.record().shortfall, self.record().closed_by), ({}, RunIngestion.Closer.MANUAL))
+
+    def test_nor_is_one_filled_by_another_than_the_store_said_to_be_short(self):
+        self.hold("temperature_2m", 0, 3)
+        self.harvest()
+        self.record().close(RunIngestion.Closer.MANUAL)
+        when = self.run + hours(6)
+        item = Item.objects.create(collection=self.feed.collection, time=when, reference_time=self.run)
+        variable = VariableMapping.objects.get().variable
+        Asset.objects.create(item=item, variable=variable, href="kenya/a.tif", format=Asset.Format.COG)
+
+        self.harvest()
+
+        self.assertEqual(self.record().shortfall, {})
+
+    def test_steps_it_never_had_stay_in_it_once_they_are_past(self):
+        self.hold("temperature_2m", 0)
+        self.harvest()
+        self.record().close(RunIngestion.Closer.MANUAL)
+        Collection.objects.filter(pk=self.feed.collection.pk).update(retain_past_forecasts=False)
+
+        with mock.patch("django.utils.timezone.now", return_value=self.run + hours(5)):
+            self.harvest()
+
+        self.assertEqual(list(self.record().shortfall.values()), [[10800, 21600]])
 
     def test_a_run_an_operator_closed_stays_closed(self):
         self.hold("temperature_2m", 0)

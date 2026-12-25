@@ -261,7 +261,8 @@ def _index_window(
     kept = retention.Kept(collection, now, among=whole, replaced=drops.replaced_before(feed, collection, by_age.since))
     settled = set() if whole_window else whole
     # Nor is a run whose every step is past, where past steps are not kept: nothing of it would be indexed.
-    ended = set() if whole_window else drops.ended_runs(feed, collection, by_age.since)
+    ended = drops.ended_runs(feed, collection, now)
+    unasked = settled if whole_window or by_age.since is None else settled | ended
     asked_since = _asked_since(feed, collection, reach, kept)
     progress.phase(LISTING)
     described, undescribed = _description(feed, upstream)
@@ -270,7 +271,7 @@ def _index_window(
             # The catalog was not reached: it was never asked what the store is (#685).
             raise RunStopped(f"source unavailable — {undescribed}")
         listed, expected, reaches, declared = _listed(
-            feed, upstream, described, reach.window, list(by_array), settled | ended, asked_since
+            feed, upstream, described, reach.window, list(by_array), unasked, asked_since
         )
     except UpstreamUnreachable as unreachable:
         raise RunStopped(f"source unavailable — {unreachable}") from unreachable
@@ -410,8 +411,8 @@ def _index_window(
 
     # Last, and only here: the window was listed whole and indexed (ADR 0042 §6).
     progress.phase(REMOVING)
-    drops.strike_held(feed, collection)
-    result.removed += jurisdiction.remove_gone(upstream_times, upstream_places, mapped, settled | ended, asked_since)
+    drops.strike_held(collection)
+    result.removed += jurisdiction.remove_gone(upstream_times, upstream_places, mapped, unasked, asked_since)
 
     found = runs.Judged(set(), set())
     if reach.is_store:
@@ -432,17 +433,20 @@ def _index_window(
             for run, (steps, by_array) in expected.items()
             if reach.covers_run(run)
         }
-        if kept.since is not None:
-            over = {run: _ends(run, reaches, listed) for run in expected}
-            over = {run: end for run, end in over.items() if kept.is_past(end)}
-            drops.note_ends(feed, collection, over)
-            ended |= over.keys()
+        over = {run: _ends(run, reaches, listed) for run in expected}
+        over = {run: end for run, end in over.items() if kept.is_past(end)}
+        drops.note_ends(feed, collection, over)
+        # One asked about with a step to come, or in a collection that keeps past steps now, is as any other run.
+        drops.clear_ends(feed, collection, (ended & expected.keys()) - over.keys())
+        ended = (ended - expected.keys()) | over.keys()
         found = runs.keep_runs(
             collection, mapped, reach.runs_q(), expected=expected, settled=settled, ended=ended, kept=kept
         )
         if reach.rolls:
             runs.forget_aged_out(collection, reach.window[0])
-            drops.forget_aged_out(feed, collection, reach.window[0])
+        drops.note_ends(
+            feed, collection, {run: end for run, end in runs.last_steps(found.over).items() if run not in ended}
+        )
 
     # After the runs are brought up to date: an older run goes once a newer one is complete (#817).
     if not result.cancel_asked():
@@ -507,7 +511,7 @@ def _drop_what_is_not_kept(collection, jurisdiction: _Jurisdiction, now, found: 
     removed = jurisdiction.remove_not_kept(kept)
     if kept.latest_run is not None:
         runs.forget_aged_out(collection, kept.latest_run)
-    runs.forget_over(collection, found.over)
+    runs.settle_over(collection, found)
     return removed
 
 
@@ -775,6 +779,10 @@ class _Reach:
 
     def covers_step(self, run, when) -> bool:
         return in_window(run or when, self.window)
+
+    def has_left(self, run) -> bool:
+        """Whether a Rolling window has left `run` behind."""
+        return self.rolls and run < self.window[0]
 
     def runs_q(self) -> Q:
         """The runs in the window, by `reference_time`."""
@@ -1047,7 +1055,12 @@ class _Jurisdiction:
             return not self.reach.covers_step(*at) if self.reach.is_store else at not in upstream_times
 
         leaving = [(at, mine.pk) for (*at, variable_pk), mine in self.assets.items() if gone(tuple(at), variable_pk)]
-        return self._remove([pk for (_run, _when), pk in sorted(leaving, key=lambda row: (row[0][1], row[1]))])
+        leaving.sort(key=lambda row: (row[0][1], row[1]))
+        # What the Rolling window has left behind was not wrong: it is noted, for the window may be widened.
+        aged_out = [pk for (run, _when), pk in leaving if run is not None and self.reach.has_left(run)]
+        removed = self._remove(aged_out, noted=True) if aged_out else 0
+        aged = set(aged_out)
+        return removed + self._remove([pk for _at, pk in leaving if pk not in aged])
 
     def remove_not_kept(self, kept) -> int:
         """Remove the assets of Items `kept` (`retention.Kept`) does not keep, and the
@@ -1056,11 +1069,11 @@ class _Jurisdiction:
         if is_kept is None:
             return 0
         leaving = self.judged_rows().exclude(is_kept).order_by("item__time", "pk").values_list("pk", flat=True)
-        return self._remove(list(leaving), dropped_by=kept)
+        return self._remove(list(leaving), noted=True, replaced_by=kept.latest_run)
 
-    def _remove(self, pks: list[int], *, dropped_by=None) -> int:
-        """Remove those of `pks` still in the Jurisdiction, then every Item left empty. What goes because
-        `dropped_by` (`retention.Kept`) does not keep it is noted as it goes (`drops`).
+    def _remove(self, pks: list[int], *, noted=False, replaced_by=None) -> int:
+        """Remove those of `pks` still in the Jurisdiction, then every Item left empty. Those dropped by a
+        rule, and not gone upstream, are `noted` as they go (`drops`): for the run `replaced_by`, if older.
 
         Give them by valid time. They go in batches, and a product asked between two of them tells a
         window that is being let go of by its first steps (`processing.products.forecast_windows`)."""
@@ -1078,9 +1091,9 @@ class _Jurisdiction:
                     .values_list("pk", flat=True)
                 )
                 leaving = Asset.objects.filter(pk__in=still_mine)
-                if dropped_by is not None:
+                if noted:
                     steps = leaving.values_list("item__reference_time", "item__time", "variable_id")
-                    drops.note_steps(self.feed, self.collection, list(steps), dropped_by)
+                    drops.note_steps(self.feed, self.collection, list(steps), replaced_by=replaced_by)
                 _, by_model = leaving.delete()
             removed += by_model.get(Asset._meta.label, 0)
 

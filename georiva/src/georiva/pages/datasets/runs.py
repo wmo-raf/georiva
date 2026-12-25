@@ -33,8 +33,11 @@ class RunChoice:
 
     reference_time: datetime
     is_default: bool
+    #: Open, and more of it may come.
     in_progress: bool
     selected: bool
+    #: Open, and nothing more of it is awaited: every step it was to hold is past.
+    incomplete: bool = False
 
     @property
     def value(self) -> str:
@@ -65,6 +68,7 @@ def listed_run(collection, asked: str, variable_slug: str = "") -> ListedRun:
     ``variable_slug`` is the Variable named in the address, already checked to
     belong to the collection, or empty when none was named.
     """
+    from georiva.harvest.drops import over_runs
     from georiva.ingestion.models import RunIngestion
 
     runs = Item.objects.filter(collection=collection, reference_time__isnull=False)
@@ -92,11 +96,13 @@ def listed_run(collection, asked: str, variable_slug: str = "") -> ListedRun:
         .exclude(status=RunIngestion.COMPLETE_STATUS)
         .values_list("reference_time", flat=True)
     )
+    over = over_runs(collection, arriving) if arriving else set()
     choices = [
         RunChoice(
             reference_time=run,
             is_default=run == default,
-            in_progress=run in arriving,
+            in_progress=run in arriving and run not in over,
+            incomplete=run in over,
             selected=run == chosen,
         )
         for run in offered

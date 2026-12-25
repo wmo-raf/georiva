@@ -151,7 +151,7 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   its arrays can become Variables
 │   ├── runs.py               # A store harvest's model runs: opened, closed as `store_held`, settled runs not asked
 │   │                         #   again, reopened by a re-check ("Run now"), forgotten once aged out or replaced (ADR 0044 §6, §7)
-│   ├── drops.py              # What a harvest dropped for its collection's forecast settings (`HarvestDrop`), noted as it
+│   ├── drops.py              # What a harvest dropped by its collection's settings or its window (`HarvestDrop`), noted as it
 │   │                         #   goes: how a product tells a dropped input from a lost one (ADR 0042 §14)
 │   ├── harvester.py          # The harvest loop, on the run-tracking spine; no FetchedFile rows. `_listed` is the one
 │   │                         #   place it asks which shape its Upstream is: a store's Held steps become items, each

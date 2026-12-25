@@ -224,7 +224,16 @@ never copied.**
       record says why a row went: a setting may have been changed since, and a run an admin deleted loses its record
       too. By the notes a product knows a dropped input from a lost one, whatever is ticked now, until the harvest has
       indexed it again; one that is then corrected or deleted withdraws the output as ever. An input that never comes
-      back, the upstream having let go of it, leaves the output as it is.
+      back, the upstream having let go of it, leaves the output as it is. What the Rolling window leaves behind is
+      noted too, since the window may be widened.
+    - **A note belongs to the collection and outlives its feed**, deleted or unlinked: nobody else can say then why the
+      row went. Every note on the collection counts, whoever made it, and whoever finds a step held again strikes it
+      out of all of them; a run with any row back is no longer replaced. A new feed is not kept from indexing by
+      another's notes. An admin's deletion of the last Items of a run removes its notes, so what was made of it goes.
+    - **A note goes when nothing rests on it** (`drops.tidy`, with core's own cleanup): when no derived product holds an
+      output of the run, and no harvest may ask about it, the run being out of its feed's window (or, of a window with
+      no start of its own, older than the longest a feed may have) or its feed being gone. Outputs age out of their
+      own collections, so the notes are bounded by them.
     - **Items of COGs have no runs.** Where such a collection is a forecast (it was one before the feed was given
       it), *Keep past forecasts* off drops items whose valid time has passed, and *Keep the latest run only* drops
       nothing. Where it is no forecast, neither setting acts. Nor do they on an inactive collection.

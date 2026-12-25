@@ -656,12 +656,14 @@ class VariableMapping(models.Model):
 
 
 class HarvestDrop(models.Model):
-    """What a feed's harvest dropped of one model run because of its collection's forecast settings, and has
-    not indexed again (#817). Written and read by :mod:`georiva.harvest.drops`, which says what it is for."""
+    """What a feed's harvest dropped of one model run because of its collection's forecast settings or its
+    Rolling window, and nothing holds again (#817). It outlives its feed, for what was made of the run does.
+    Written and read by :mod:`georiva.harvest.drops`, which says what it is for."""
 
     ORGANISATION_LOOKUP = "collection__catalog__organisation"
 
-    feed = models.ForeignKey(HarvestFeed, on_delete=models.CASCADE, related_name="+")
+    #: Null once the feed is deleted. One run may then have several: every reader reads them all.
+    feed = models.ForeignKey(HarvestFeed, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
     collection = models.ForeignKey("georivacore.Collection", on_delete=models.CASCADE, related_name="+")
     reference_time = models.DateTimeField()
     #: The lead times dropped, in seconds, by Variable pk: ``{"12": [0, 10800]}``.

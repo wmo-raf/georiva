@@ -231,19 +231,18 @@ def releases(
     because of its settings, by core or by its harvest, or, for a harvested forecast, by its feed's Rolling window
     (ADR 0044 §7). One that is missing was then deleted for its age, not because it was wrong.
 
-    Of a harvested forecast it is what the harvest noted as it dropped it, whatever the settings say now: of
-    ``variable``, where given, and of any step from ``time`` up to ``until``.
+    What a harvest dropped it noted, and that stands whatever the settings say now and whether or not a feed
+    still fills the collection: of ``variable``, where given, and of any step from ``time`` up to ``until``.
 
     ``is_held`` says the Item is still there. A newer run that was complete once and is not now deleted
     the missing ones of an older run, and deletes none that is left."""
-    if is_harvested(collection):
-        if reference_time is None or is_held:
-            return False
-        from georiva.harvest.drops import was_dropped
+    from georiva.harvest.drops import was_dropped
 
-        return _has_aged_out(reference_time, _window_starts(collection)) or was_dropped(
-            collection, reference_time, time, variable=variable, until=until
-        )
+    may_be_noted = reference_time is not None and not is_held
+    if may_be_noted and was_dropped(collection, reference_time, time, variable=variable, until=until):
+        return True
+    if is_harvested(collection):
+        return may_be_noted and _has_aged_out(reference_time, _window_starts(collection))
     kept = Kept(collection, now)
     return kept.drops(reference_time, time) or (not is_held and kept.dropped(reference_time, time))
 
@@ -251,13 +250,14 @@ def releases(
 def released_runs(collection, runs, now: datetime) -> set[datetime]:
     """Those of ``runs`` (reference times), none of which ``collection`` has any more, that :func:`releases`
     says were deleted. In a fixed number of queries, however many they are."""
-    if is_harvested(collection):
-        from georiva.harvest.drops import dropped_runs
+    from georiva.harvest.drops import dropped_runs
 
+    noted = dropped_runs(collection, runs)
+    if is_harvested(collection):
         starts = _window_starts(collection)
-        return {run for run in runs if _has_aged_out(run, starts)} | dropped_runs(collection, runs)
+        return noted | {run for run in runs if _has_aged_out(run, starts)}
     kept = Kept(collection, now)
-    return {run for run in runs if kept.dropped(run, run)}
+    return noted | {run for run in runs if kept.dropped(run, run)}
 
 
 def _window_starts(collection) -> list[datetime]:

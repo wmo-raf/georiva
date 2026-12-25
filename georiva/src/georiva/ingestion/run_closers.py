@@ -400,7 +400,7 @@ def close_if_upload_batches_complete(run) -> bool:
             status=FileIngestion.Status.COMPLETED,
         ).values_list("file_path", flat=True)
     )
-    if not stored.issubset(ingested):
+    if not stored.issubset(ingested) or _never_to_be_whole(run):
         return False
 
     return run.close(RunIngestion.Closer.UPLOAD_SESSION)
@@ -469,6 +469,15 @@ def has_files_in_flight(collection) -> bool:
     ).exists()
 
 
+def _never_to_be_whole(run) -> bool:
+    """Whether a harvest has seen every step of ``run`` pass without its ever having been complete. Files
+    that came with it do not make it so: its harvest closes it if they fill what it lacked, or a person does.
+    One that was complete once, and a file opened again, closes as any run."""
+    from georiva.harvest.drops import over_runs
+
+    return run.revision == 0 and run.reference_time in over_runs(run.collection, [run.reference_time])
+
+
 def close_quiet_runs(minutes: int | None = None) -> int:
     """Close open runs that have gone quiet. Returns how many closed.
 
@@ -491,6 +500,8 @@ def close_quiet_runs(minutes: int | None = None) -> int:
     closed = 0
     for run in candidates:
         if has_files_in_flight(run.collection) or has_files_to_come(run.collection, run.reference_time):
+            continue
+        if _never_to_be_whole(run):
             continue
         # One chain per run: this task spans organisations, a chain does not.
         with new_chain(organisation_id=run.collection.catalog.organisation_id):

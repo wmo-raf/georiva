@@ -19,6 +19,7 @@ from shapely.geometry import shape
 
 from georiva.core.models import Asset, Item
 from georiva.core.storage import storage
+from georiva.core.tasks import prune_forecast_items
 from georiva.events.context import ensure_context
 from georiva.harvest.models import HarvestFeed
 from georiva.ingestion.models import RunIngestion
@@ -681,6 +682,29 @@ class StoreHarvestedForecastTests(PublishedForecastRainfall):
         self.harvest_and_sweep()
         self.assertEqual((self.held(), self.made()), (0, 2))
         self.assertEqual(products.plan(self.store_product).retract, [])
+
+    def test_widening_the_window_withdraws_nothing_of_a_run_it_had_left(self):
+        self.harvested_with()
+        HarvestFeed.objects.filter(pk=self.feed.pk).update(rolling_window_days=1)
+        self.feed.refresh_from_db()
+        self.harvest_and_sweep()
+        self.assertEqual((self.held(), self.made()), (0, 2))
+        HarvestFeed.objects.filter(pk=self.feed.pk).update(rolling_window_days=366)
+
+        self.sweep()
+
+        self.assertEqual((self.made(), products.plan(self.store_product).retract), (2, []))
+
+    def test_a_feed_gone_withdraws_nothing_its_harvest_dropped(self):
+        self.harvested_with(latest_only=True)
+        self.settle()
+        HarvestFeed.objects.filter(pk=self.feed.pk).update(catalog=None)
+        HarvestFeed.objects.get(pk=self.feed.pk).delete()
+
+        prune_forecast_items()
+        self.sweep()
+
+        self.assertEqual((self.made(), products.plan(self.store_product).retract), (2, []))
 
     def test_an_input_back_and_then_truly_gone_withdraws_them(self):
         self.harvested_with(latest_only=True)

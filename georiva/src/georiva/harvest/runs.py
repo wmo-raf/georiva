@@ -50,7 +50,9 @@ class Judged:
     Variables, whoever closed them, and those of which nothing is left to hold."""
 
     whole: set[datetime]
-    over: set[datetime]
+    over: dict[datetime, Expected | None]
+    #: The Variables it judged by.
+    variable_pks: set[int] = field(default_factory=set)
 
 
 def settled_runs(collection, variable_pks: set[int], window_q, kept) -> set[datetime]:
@@ -87,13 +89,14 @@ def keep_runs(
 
     `expected` is what the store expects of each run it was asked about and
     holds a step of; `settled` the whole runs it was not asked about, and `ended`
-    those whose every step is past in a collection that keeps none. A
-    run in neither — one with a record whose every step is gone upstream — is
-    judged as holding nothing. A run closed on other evidence — by an
-    operator — is theirs, and is left as it is. So is one the collection's
-    settings drop for a newer run (`kept`, as the harvest began): it was not
-    asked about, and one with no row left has nothing to be judged by. Nor has
-    one with no step to come and no row that is kept: it is not closed for
+    those whose every step is past: asked about in a collection that keeps none
+    of them, or not asked about, or no longer in the store. A run in none of
+    these — one with a record whose every step is gone upstream — is judged as
+    holding nothing. A run closed on other evidence — by an
+    operator — is theirs, and stays closed; only its Shortfall is kept up to
+    date. Left as it is, too, is one the collection's settings drop for a newer
+    run (`kept`, as the harvest began): it was not asked about, and one with no
+    row left has nothing to be judged by. Nor has one with no step to come and no row that is kept: it is not closed for
     having nothing left to miss, nor reopened. Call it
     only once the window was listed whole and its rows written and removed.
     """
@@ -102,16 +105,21 @@ def keep_runs(
 
     records = RunIngestion.objects.filter(window_q, collection=collection)
     recorded = _recorded(records)
-    closed_elsewhere = set(
-        records.filter(status=RunIngestion.Status.CLOSED)
-        .exclude(closed_by=RunIngestion.Closer.STORE_HELD)
-        .values_list("reference_time", flat=True)
-    )
-    whole, over = set(settled), set()
+    closed_elsewhere = {
+        record.reference_time: record
+        for record in records.filter(status=RunIngestion.Status.CLOSED).exclude(
+            closed_by=RunIngestion.Closer.STORE_HELD
+        )
+    }
+    whole, over = set(settled), {}
     judged = {run for run in set(expected) | set(recorded) if not kept.drops(run, None)} - settled
-    if not judged:
-        return Judged(whole, over)
-    held = _held_by_variable(collection, judged, variable_pks)
+    # Filled by another than the store since it was closed short: whole now, and still said to be short.
+    filled = {run for run in settled & closed_elsewhere.keys() if closed_elsewhere[run].shortfall}
+    if not judged and not filled:
+        return Judged(whole, over, variable_pks)
+    held = _held_by_variable(collection, judged | filled, variable_pks)
+    for run in filled:
+        _keep_shortfall(closed_elsewhere[run], held, variable_pks, recorded.get(run), kept)
     steps = dict(
         Item.objects.filter(collection=collection, reference_time__in=list(judged))
         .values("reference_time")
@@ -124,13 +132,15 @@ def keep_runs(
             continue
         asked = expected.get(run)
         judged_on = asked or recorded.get(run)
-        if run not in with_a_row_kept and (run in ended or (not asked and _is_past(run, judged_on, kept))):
-            over.add(run)
+        nothing_kept = kept.since is None or run not in with_a_row_kept
+        if nothing_kept and (run in ended or (not asked and _is_past(run, judged_on, kept))):
+            over[run] = judged_on
             continue
         is_whole = run in with_a_row_kept and _whole(held, run, variable_pks, judged_on, kept)
         if is_whole:
             whole.add(run)
         if run in closed_elsewhere:
+            _keep_shortfall(closed_elsewhere[run], held, variable_pks, judged_on, kept)
             continue
         RunIngestion.record_held_steps(
             collection,
@@ -141,7 +151,7 @@ def keep_runs(
             complete=is_whole,
             shortfall=_shortfall(held, run, variable_pks, judged_on, kept),
         )
-    return Judged(whole, over)
+    return Judged(whole, over, variable_pks)
 
 
 def forget_aged_out(collection, start: datetime) -> None:
@@ -156,18 +166,76 @@ def forget_aged_out(collection, start: datetime) -> None:
     ).delete()
 
 
-def forget_over(collection, over: set[datetime]) -> None:
-    """Remove the record of every run in `over` that never closed and has no row left: it will hold nothing,
-    so it is neither arriving nor stuck. One that did close keeps its record, as one core prunes does."""
+def settle_over(collection, found: Judged) -> None:
+    """Bring the open records of the runs `found` to be over up to date, once what is not kept has gone.
+
+    One with no row left loses its record: it will hold nothing, so it is neither arriving nor stuck. One
+    left with rows that were not the harvest's to remove is short of nothing that could still come: it stays
+    open with no Shortfall of the harvest's own Variables, unless they do hold it whole. One that did close
+    keeps its record as it is, as one core prunes does."""
     from georiva.core.models import Item
     from georiva.ingestion.models import RunIngestion
 
     never_closed = RunIngestion.objects.filter(
-        collection=collection, reference_time__in=list(over), status=RunIngestion.Status.OPEN
+        collection=collection, reference_time__in=list(found.over), status=RunIngestion.Status.OPEN
     )
     never_closed.exclude(
         Exists(Item.objects.filter(collection=collection, reference_time=OuterRef("reference_time")))
     ).delete()
+    records = list(never_closed)
+    if not records:
+        return
+    held = _held_by_variable(collection, {record.reference_time for record in records}, found.variable_pks)
+    for record in records:
+        run, expected = record.reference_time, found.over[record.reference_time]
+        others = _short_for_others(record, found.variable_pks)
+        RunIngestion.record_held_steps(
+            collection,
+            run,
+            held=Item.objects.filter(collection=collection, reference_time=run).count(),
+            expected=expected.steps if expected else None,
+            expected_by_variable=expected.by_variable if expected else None,
+            complete=not others and _whole(held, run, found.variable_pks, expected, None),
+            shortfall=others,
+        )
+
+
+def last_steps(over: dict[datetime, Expected | None]) -> dict[datetime, datetime]:
+    """The valid time of the last step each run in `over` was expected at, where it is known."""
+    return {
+        run: run + max(max(leads) for leads in expected.by_variable.values() if leads)
+        for run, expected in over.items()
+        if expected and any(expected.by_variable.values())
+    }
+
+
+def _short_for_others(record, variable_pks) -> dict[int, frozenset[timedelta]]:
+    """The Shortfall on `record` of the Variables another feed of its collection maps, which is that feed's to say."""
+    from .models import VariableMapping
+
+    short = {pk: frozenset(leads) for pk, leads in record.shortfall_by_variable().items() if pk not in variable_pks}
+    if not short:
+        return {}
+    mapped = VariableMapping.objects.filter(variable__collection_id=record.collection_id, variable_id__in=short)
+    return {pk: short[pk] for pk in mapped.values_list("variable_id", flat=True)}
+
+
+def _keep_shortfall(record, held, variable_pks, expected: Expected | None, kept) -> None:
+    """Keep the Shortfall of a run closed on other evidence as the store now has it, and nothing else of the
+    record: whoever must not take it for a whole run reads it there. A step it never had stays in it once past."""
+    from georiva.ingestion.models import RunIngestion
+
+    if not expected or not expected.steps:
+        return
+    run = record.reference_time
+    short = _shortfall(held, run, variable_pks, expected, kept)
+    for pk, leads in record.shortfall_by_variable().items():
+        never_had = {lead for lead in leads if kept.is_past(run + lead)} - held.get((run, pk), frozenset())
+        if pk in variable_pks and never_had:
+            short[pk] = frozenset({*short.get(pk, ()), *never_had})
+    encoded = RunIngestion.encode_expected_by_variable({**short, **_short_for_others(record, variable_pks)})
+    if encoded != record.shortfall:
+        RunIngestion.objects.filter(pk=record.pk, status=RunIngestion.Status.CLOSED).update(shortfall=encoded)
 
 
 def _is_past(run, expected: Expected | None, kept) -> bool:
@@ -177,8 +245,8 @@ def _is_past(run, expected: Expected | None, kept) -> bool:
 
 
 def _wanted(run, leads: frozenset[timedelta], kept) -> frozenset[timedelta]:
-    """Those of the `leads` of `run` that its collection does not drop for their age."""
-    return frozenset(lead for lead in leads if not kept.is_past(run + lead))
+    """Those of the `leads` of `run` that its collection does not drop for their age; all, with no `kept`."""
+    return frozenset(lead for lead in leads if kept is None or not kept.is_past(run + lead))
 
 
 def _whole(held, run, variable_pks, expected: Expected | None, kept) -> bool:

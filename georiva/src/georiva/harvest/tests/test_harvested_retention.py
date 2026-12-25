@@ -20,10 +20,11 @@ from django.utils import timezone
 from georiva.core import retention
 from georiva.core.models import Asset, Catalog, Collection, Item
 from georiva.core.tasks import prune_forecast_items
-from georiva.harvest import harvester
-from georiva.harvest.models import HarvestFeed, UpstreamShape, VariableMapping
+from georiva.harvest import drops, harvester
+from georiva.harvest.models import HarvestDrop, HarvestFeed, UpstreamShape, VariableMapping
 from georiva.harvest.tasks import run_harvest
 from georiva.ingestion.models import RunIngestion, RunIngestionClosed
+from georiva.ingestion.run_closers import close_quiet_runs
 from georiva.organisations.testing import dial_org
 from georiva.sources.models import DataFeedCollectionLink, FetchRun
 
@@ -498,6 +499,19 @@ class SeveralFeedsTests(_Settings, TestCase):
         self.assertEqual(self.leads(), [])
         self.assertEqual(self.leads(variable=self.wind), [0, 3, 6])
 
+    def test_a_run_past_for_one_feed_only_is_still_awaited_by_the_other(self):
+        self.keep(past=False)
+        self.newer = timezone.now().replace(minute=0, second=0, microsecond=0) - hours(1)
+        self.hold("wind_u_10m", 3, run=self.newer)
+        self.harvest_other()
+        ended = {"reference_time": self.newer, "ends": timezone.now() - hours(1)}
+        HarvestDrop.objects.create(feed=self.feed, collection=self.feed.collection, **ended)
+
+        self.harvest()
+
+        self.assertEqual(self.record(self.newer).shortfall, {str(self.wind.pk): [6 * 3600]})
+        self.assertEqual(drops.over_runs(self.feed.collection, [self.newer]), set())
+
     def test_nor_does_one_the_other_feed_closes_as_this_one_ends(self):
         self.hold("wind_u_10m", 0, run=self.newer)
         real = harvester.runs.keep_runs
@@ -511,6 +525,270 @@ class SeveralFeedsTests(_Settings, TestCase):
             self.harvest_other()
 
         self.assertEqual(self.leads(variable=self.wind), [0, 3, 6])
+
+
+class NotesTests(_Settings, TestCase):
+    """What a harvest dropped stays known for as long as something may have been made of it."""
+
+    def setUp(self):
+        super().setUp()
+        self.newer = self.run + hours(6)
+
+        self.collection = self.feed.collection
+
+    def released(self, run=None, lead=0):
+        run = run or self.run
+        asked = {"time": run + hours(lead), "reference_time": run, "now": timezone.now()}
+        each = retention.releases(self.collection, variable=self.temperature, **asked)
+        whole = retention.released_runs(self.collection, [run], timezone.now())
+        return each, bool(whole)
+
+    def drop_the_older(self):
+        self.keep(latest_only=True)
+        self.hold_run("temperature_2m")
+        self.hold_run("temperature_2m", run=self.newer)
+        self.harvest()
+        self.assertEqual(self.runs_held(), [self.newer])
+        self.keep()
+
+    def make_an_output(self, run=None):
+        run = run or self.run
+        made = Collection.objects.create(
+            catalog=self.feed.catalog, slug=f"made-{run:%H}", name="Made", derived_by="product:1"
+        )
+        return Item.objects.create(collection=made, time=run + hours(24), reference_time=run)
+
+    def test_they_outlive_the_feed(self):
+        self.drop_the_older()
+        HarvestFeed.objects.filter(pk=self.feed.pk).update(catalog=None)
+
+        HarvestFeed.objects.get(pk=self.feed.pk).delete()
+
+        self.assertFalse(retention.is_harvested(self.collection))
+        self.assertEqual(self.released(), (True, True))
+        self.assertEqual(self.released(self.newer), (False, False))
+
+    def test_and_its_link_to_the_collection(self):
+        self.drop_the_older()
+        DataFeedCollectionLink.objects.filter(data_feed=self.feed).delete()
+
+        self.assertEqual(self.released(), (True, True))
+
+    def test_a_new_feed_is_not_held_back_by_them_and_strikes_out_what_it_holds(self):
+        self.drop_the_older()
+        HarvestDrop.objects.update(feed=None, ends=self.run)
+        HarvestDrop.objects.create(collection=self.feed.collection, reference_time=self.run, steps={"0": [0]})
+        self.keep(past=True, latest_only=True)
+        RunIngestion.objects.filter(reference_time=self.newer).update(status=RunIngestion.Status.OPEN)
+        self.upstream.release("temperature_2m", self.newer, run=self.newer)
+
+        self.harvest(recheck=True)
+
+        self.assertEqual(self.leads(), [0, 3, 6])
+        self.assertEqual(self.released()[0], False)
+
+    def test_those_no_harvest_ages_out_go_once_nothing_made_of_the_run_is_left(self):
+        self.drop_the_older()
+        HarvestDrop.objects.update(feed=None)
+        output = self.make_an_output()
+
+        prune_forecast_items()
+        self.assertEqual(self.released(), (True, True))
+
+        output.delete()
+        prune_forecast_items()
+        self.assertFalse(HarvestDrop.objects.exists())
+
+    def test_and_those_of_a_feed_unlinked(self):
+        self.drop_the_older()
+        DataFeedCollectionLink.objects.filter(data_feed=self.feed).delete()
+
+        prune_forecast_items()
+
+        self.assertFalse(HarvestDrop.objects.exists())
+
+    def test_a_feeds_own_stay_while_its_window_holds_the_run(self):
+        self.drop_the_older()
+
+        prune_forecast_items()
+
+        self.assertEqual(self.released(), (True, True))
+
+    def test_the_collection_takes_them_with_it(self):
+        self.drop_the_older()
+
+        self.feed.collection.delete()
+
+        self.assertFalse(HarvestDrop.objects.exists())
+
+    def later(self, days):
+        return mock.patch("django.utils.timezone.now", return_value=self.run + timedelta(days=days, hours=1))
+
+    def widen(self, days):
+        HarvestFeed.objects.filter(pk=self.feed.pk).update(rolling_window_days=days)
+        self.feed = HarvestFeed.objects.get(pk=self.feed.pk)
+
+    def test_a_run_noted_stays_released_once_the_window_has_left_it_and_is_widened(self):
+        self.drop_the_older()
+        self.left_and_widened()
+
+    def test_so_does_one_that_only_aged_out(self):
+        self.hold_run("temperature_2m")
+        self.harvest()
+        self.left_and_widened()
+
+    def left_and_widened(self):
+        self.make_an_output()
+        with self.later(4):
+            self.harvest()
+            prune_forecast_items()
+            self.assertEqual(self.leads(), [])
+            self.widen(30)
+
+            self.assertEqual(self.released(), (True, True))
+            self.assertEqual(self.released(self.run + hours(3)), (False, False))
+
+            self.harvest()  # The store has it still: it is back, and no more dropped.
+            self.assertEqual(self.leads(), [0, 3, 6])
+            self.assertEqual(self.released(), (False, False))
+
+    def test_a_note_the_window_has_left_goes_once_nothing_made_of_it_is_left(self):
+        self.hold_run("temperature_2m")
+        self.harvest()
+        with self.later(4):
+            self.harvest()
+            self.assertTrue(HarvestDrop.objects.exists())
+
+            prune_forecast_items()
+
+        self.assertFalse(HarvestDrop.objects.exists())
+
+    def test_a_run_back_but_for_a_step_is_no_more_replaced(self):
+        from georiva.core.item_deletion import delete
+
+        self.drop_the_older()
+        self.upstream.release("temperature_2m", self.run + hours(3), run=self.run)
+        self.harvest()
+        self.assertEqual(self.leads(), [0, 6])
+
+        delete(self.feed.collection, Item.objects.filter(reference_time=self.run))
+
+        self.assertEqual(self.released(lead=0), (False, False))
+        self.assertEqual(self.released(lead=3), (False, False))
+
+    def test_nor_one_brought_back_by_another_than_a_harvest(self):
+        from georiva.core.item_deletion import delete
+
+        self.drop_the_older()
+        HarvestDrop.objects.update(feed=None)
+        item = Item.objects.create(collection=self.feed.collection, time=self.run, reference_time=self.run)
+        Asset.objects.create(item=item, variable=self.temperature, href="kenya/a.tif", format=Asset.Format.COG)
+
+        delete(self.feed.collection, Item.objects.filter(reference_time=self.run))
+
+        self.assertEqual(self.released(), (False, False))
+
+
+class NothingLeftToComeTests(_Settings, TestCase):
+    """A run never whole whose every step is past, with a row its harvest may not remove."""
+
+    def setUp(self):
+        super().setUp()
+        self.keep(past=False)
+        self.upstream.steps_per_run = 4
+        self.run = timezone.now().replace(minute=0, second=0, microsecond=0) - hours(20)
+        self.newer = self.run + timedelta(days=1)
+        self.hold("temperature_2m", 3, 6)
+        self.hold("temperature_2m", 3, run=self.newer)
+        self.harvest_at(-1)
+        Asset.objects.filter(item__reference_time=self.run).update(href="kenya/upload.tif", format=Asset.Format.COG)
+        self.harvest_at(10)
+
+    def harvest_at(self, lead, **kwargs):
+        with mock.patch("django.utils.timezone.now", return_value=self.run + hours(lead)):
+            return self.harvest(**kwargs)
+
+    def assert_over(self):
+        record = self.record()
+        self.assertTrue(Item.objects.filter(reference_time=self.run).exists())
+        self.assertTrue(record.is_open)
+        self.assertEqual(record.shortfall, {})
+        self.assertFalse(record.is_stuck)
+        self.assertFalse(RunIngestion.objects.filter(RunIngestion.stuck_q(), pk=record.pk).exists())
+        self.assertFalse(RunIngestionClosed.objects.filter(run=record).exists())
+        self.assertIsNone(RunIngestion.latest_closed(self.feed.collection))
+
+    def test_it_is_neither_stuck_nor_complete(self):
+        self.assert_over()
+        for lead, recheck in ((11, False), (12, True), (13, False)):
+            self.harvest_at(lead, recheck=recheck)
+            self.assert_over()
+
+    def test_nor_once_past_forecasts_are_kept_again_and_the_store_has_let_go_of_it(self):
+        for lead in (3, 6):
+            self.upstream.release("temperature_2m", self.run + hours(lead), run=self.run)
+        self.keep(past=True)
+        self.assert_over()
+
+        for lead, recheck in ((11, False), (12, True), (13, False)):
+            self.harvest_at(lead, recheck=recheck)
+            self.assert_over()
+
+    def test_nor_when_the_store_let_go_of_it_before_it_was_past(self):
+        HarvestDrop.objects.all().delete()
+        for lead in (3, 6):
+            self.upstream.release("temperature_2m", self.run + hours(lead), run=self.run)
+
+        self.harvest_at(11)
+
+        self.assert_over()
+        self.assertEqual(self.said_on_the_page(), [(False, True)])
+
+    def test_the_store_still_holding_it_is_judged_as_any_run_once_past_forecasts_are_kept(self):
+        self.keep(past=True)
+
+        self.harvest_at(11)
+
+        self.assertTrue(self.record().is_open)
+        self.assertEqual(self.record().shortfall, {str(self.temperature.pk): [0, 9 * 3600]})
+
+    def test_it_closes_once_it_is_held_whole(self):
+        for lead in (0, 9):
+            when = self.run + hours(lead)
+            item = Item.objects.create(collection=self.feed.collection, time=when, reference_time=self.run)
+            Asset.objects.create(item=item, variable=self.temperature, href=f"kenya/{lead}.tif", format="cog")
+
+        self.harvest_at(11)
+
+        self.assertTrue(self.record().is_complete)
+        self.assertEqual(self.record().closed_by, RunIngestion.Closer.STORE_HELD)
+
+    def test_quiet_after_a_file_does_not_close_it(self):
+        RunIngestion.objects.filter(reference_time=self.run).update(last_file_at=self.run)
+
+        close_quiet_runs(minutes=1)
+
+        self.assert_over()
+
+    def said_on_the_page(self):
+        from georiva.pages.datasets.runs import listed_run
+
+        choices = listed_run(self.feed.collection, "").choices
+        return [(c.in_progress, c.incomplete) for c in choices if c.reference_time == self.run]
+
+    def test_the_dataset_page_does_not_say_it_is_in_progress(self):
+        self.assertEqual(self.said_on_the_page(), [(False, True)])
+        self.keep(past=True)
+        self.assertEqual(self.said_on_the_page(), [(False, True)])
+
+    def test_its_own_page_says_nothing_more_of_it_is_awaited(self):
+        dial_org(self.client, self.feed.catalog.organisation.slug)
+        self.client.force_login(get_user_model().objects.create_superuser("over", "o@x.org", "x"))
+
+        page = self.client.get(reverse("run_ingestion_detail", args=[self.record().pk]))
+
+        self.assertContains(page, "nothing more of it is awaited")
+        self.assertNotContains(page, "Why this run is open")
 
 
 class ItemsFeedTests(HarvestFeedMixin, TestCase):

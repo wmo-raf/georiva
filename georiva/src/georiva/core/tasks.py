@@ -18,9 +18,14 @@ logger = logging.getLogger(__name__)
     queue="georiva-default",
 )
 def prune_forecast_items():
-    """Delete the forecast Items retention does not keep (``core/retention.py``)."""
+    """Delete the forecast Items retention does not keep (``core/retention.py``), and what harvests noted of
+    those they dropped themselves once nothing rests on it (``harvest/drops.py``)."""
+    from georiva.harvest import drops
+
     now = dj_timezone.now()
     total_deleted = sum(retention.prune(collection, now) for collection in retention.prunable_collections())
+
+    drops.tidy(now)
 
     logger.info("prune_forecast_items: removed %d items", total_deleted)
     return f"Pruned {total_deleted} forecast items"
