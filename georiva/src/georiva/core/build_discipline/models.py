@@ -144,6 +144,10 @@ class BuildDisciplinedModel(TimeStampedModel):
         editable=False,
         help_text="Builds failed in a row since the last success or reset; sets the retry delay.",
     )
+    #: While BUILDING it holds something else: when inputs last arrived since the
+    #: build was claimed, set by ``mark_stale`` (``_arrived_during_build``). A
+    #: retry time means nothing then, and a column of its own would need a
+    #: migration in every plugin that subclasses this (#1081).
     retry_after = models.DateTimeField(
         null=True,
         blank=True,
@@ -196,6 +200,7 @@ class BuildDisciplinedModel(TimeStampedModel):
                 locked_at=None,
                 locked_by="",
                 error="",
+                retry_after=None,  # an arrival during the build it ends: once unblocked, it is built anyway
             )
             still = rows.filter(status=cls.Status.BLOCKED).exclude(pk__in=entering).update(blocked_because=reason)
             for record in cls.objects.filter(pk__in=entering):
@@ -328,7 +333,9 @@ class BuildDisciplinedModel(TimeStampedModel):
         return bool(
             cls._taking_back(
                 rows,
-                lambda: rows.update(status=cls.Status.BUILDING, locked_at=timezone.now(), locked_by=claim, error=""),
+                lambda: rows.update(
+                    status=cls.Status.BUILDING, locked_at=timezone.now(), locked_by=claim, error="", retry_after=None
+                ),
             )
         )
 
@@ -341,13 +348,21 @@ class BuildDisciplinedModel(TimeStampedModel):
         caller is the copy that won the claim, and restarting the clock here
         stops a long queue wait eating into the window ``reset_stale_locks``
         allows the build itself.
+
+        Inputs that arrived before this instance was loaded are read by the
+        build it starts, so they are forgotten here; later ones are kept
+        (``_arrived_during_build``).
         """
         now = timezone.now()
+        unread = self._arrived_during_build()
+        if self.retry_after is not None:
+            unread &= ~Q(retry_after=self.retry_after)
         type(self).objects.filter(pk=self.pk).update(
             status=self.Status.BUILDING,
             locked_at=now,
             locked_by=worker_id,
             error="",
+            retry_after=Case(When(unread, then=F("retry_after")), default=Value(None)),
         )
         # The heartbeat ``build_attempt`` starts beats under the claim held in
         # memory, so it has to be the one just taken.
@@ -453,40 +468,102 @@ class BuildDisciplinedModel(TimeStampedModel):
         of an abandoned started claim is completed as "worker lost".
         """
         rows = cls.objects.filter(status=cls.Status.BUILDING, locked_at__isnull=False).exclude(cls._live_lock())
-        return cls._taking_back(rows, lambda: rows.update(status=cls.Status.PENDING, locked_at=None, locked_by=""))
+        return cls._taking_back(
+            rows, lambda: rows.update(status=cls.Status.PENDING, locked_at=None, locked_by="", retry_after=None)
+        )
 
     # =========================================================================
     # Transitions
     # =========================================================================
 
-    def mark_ready(self, **fields) -> None:
-        """A build finished. ``fields`` are the subclass's own coverage caches.
+    @classmethod
+    def _arrived_during_build(cls) -> Q:
+        """A BUILDING row whose inputs changed since its build was claimed.
 
-        Pass ``input_fingerprint`` here — that is what lets the next build skip.
+        The build may have read the old ones already, so however it ends the
+        record is built again (#1081): every transition out of BUILDING asks
+        this in its own UPDATE, so no arrival falls between the two.
         """
-        type(self).objects.filter(pk=self.pk).update(
-            status=self.Status.READY,
-            built_at=timezone.now(),
-            locked_at=None,
-            locked_by="",
-            error="",
-            blocked_because="",
-            **self.NO_BACKOFF,
-            **fields,
+        return Q(status=cls.Status.BUILDING, retry_after__isnull=False)
+
+    @classmethod
+    def _unless_arrived(cls, status) -> Case:
+        """``status``, or STALE for a row whose inputs changed while it was built."""
+        return Case(
+            When(cls._arrived_during_build(), then=Value(cls.Status.STALE.value)),
+            default=Value(status.value),
+            output_field=models.CharField(),
         )
 
-    def mark_blocked(self, reason: str, attempt=None) -> None:
+    # Each of the four ways a build settles its record — ready, blocked, failed,
+    # no data — returns whether it did. An instance holding a started claim (one
+    # its worker took with ``refresh_build_lock``) settles only a row still held
+    # under it: a build taken for dead, and since replaced, changes nothing, and
+    # its caller stops there (#1081). An instance holding none settles the row
+    # whoever holds it, as an operator's or a test's does.
+
+    def _own_rows(self):
+        """The row, as long as it is this instance's to settle."""
+        rows = type(self).objects.filter(pk=self.pk)
+        if self.is_started_claim(self.locked_by):
+            rows = rows.filter(status=self.Status.BUILDING, locked_by=self.locked_by)
+        return rows
+
+    def _let_go(self, applied) -> bool:
+        """Whether the settling UPDATE ``applied``, its claim then let go of in memory too.
+
+        So a build that fails after it marked its record ready can still say so.
+        """
+        if applied:
+            self.locked_at, self.locked_by = None, ""
+        else:
+            logger.warning(
+                "%s %s: not settled — claim %s is no longer the one it is held under",
+                type(self).__name__,
+                self.pk,
+                self.locked_by or "(none)",
+            )
+        return bool(applied)
+
+    def mark_ready(self, **fields) -> bool:
+        """A build finished. ``fields`` are the subclass's own coverage caches.
+
+        The record is READY, or STALE when inputs arrived while it was built:
+        the next sweep builds it again.
+
+        Pass ``input_fingerprint`` here — that is what lets the next build skip.
+        Returns whether the record was this build's to settle.
+        """
+        return self._let_go(
+            self._own_rows().update(
+                status=self._unless_arrived(self.Status.READY),
+                built_at=timezone.now(),
+                locked_at=None,
+                locked_by="",
+                error="",
+                blocked_because="",
+                **self.NO_BACKOFF,
+                **fields,
+            )
+        )
+
+    def mark_blocked(self, reason: str, attempt=None) -> bool:
         """The build refused because of the configuration (``BuildBlocked``).
 
         Not retried until ``blocked_reason()`` — asked by the sweep — clears,
         or an operator re-queues it. ``attempt`` is the build attempt that
-        ended blocked, sent with ``build_blocked``.
+        ended blocked, sent with ``build_blocked``. Returns whether the record
+        was this build's to settle.
         """
-        self._block(type(self).objects.filter(pk=self.pk), reason, attempt=attempt)
+        return self._let_go(self._block(self._own_rows(), reason, attempt=attempt))
 
     @classmethod
     def _failed(cls, error: str) -> dict:
-        """The columns of a failure, backoff included, for one UPDATE."""
+        """The columns of a failure, backoff included, for one UPDATE.
+
+        No backoff when inputs arrived during the build, as when they arrive
+        after it failed (``mark_stale``).
+        """
         now = timezone.now()
         last = len(cls.BACKOFF) - 1
         return dict(
@@ -494,8 +571,13 @@ class BuildDisciplinedModel(TimeStampedModel):
             locked_at=None,
             locked_by="",
             error=error[:MAX_TEXT_LENGTH],
-            attempts=F("attempts") + 1,
+            attempts=Case(
+                When(cls._arrived_during_build(), then=Value(0)),
+                default=F("attempts") + 1,
+                output_field=models.IntegerField(),
+            ),
             retry_after=Case(
+                When(cls._arrived_during_build(), then=Value(None)),
                 *(When(attempts=n, then=Value(now + delay)) for n, delay in enumerate(cls.BACKOFF[:last])),
                 default=Value(now + cls.BACKOFF[last]),
                 output_field=models.DateTimeField(),
@@ -512,52 +594,78 @@ class BuildDisciplinedModel(TimeStampedModel):
             cls.objects.filter(pk=pk, status=cls.Status.BUILDING, locked_by__in=claims).update(**cls._failed(error))
         )
 
-    def mark_failed(self, error: str) -> None:
-        """A build failed; the sweep retries it once its backoff has passed."""
-        type(self).objects.filter(pk=self.pk).update(**self._failed(error))
+    def mark_failed(self, error: str) -> bool:
+        """A build failed; the sweep retries it once its backoff has passed.
+
+        Returns whether the record was this build's to settle.
+        """
+        return self._let_go(self._own_rows().update(**self._failed(error)))
 
     def reset_backoff(self) -> None:
         """Make a FAILED record retryable now, and unblock one whose reason cleared.
 
         Call it when the record's configuration is saved: whoever saved it
         expects the next sweep to try, not one an hour away. ``queue_rebuild``
-        and ``mark_stale`` reset the backoff themselves.
+        and ``mark_stale`` reset the backoff themselves. Inputs that arrived
+        during a build still running are not forgotten.
         """
         rows = type(self).objects.filter(pk=self.pk)
-        rows.update(**self.NO_BACKOFF)
+        rows.exclude(self._arrived_during_build()).update(**self.NO_BACKOFF)
         if self.blocked_reason() is None:
             self._unblock(rows)
 
-    def mark_no_data(self) -> None:
+    def mark_no_data(self) -> bool:
         """Park the record when there is nothing to build from at all.
 
         Unlike FAILED, NO_DATA is not retried by the sweep — retrying cannot
         succeed until data actually arrives, at which point whatever watches
-        arrivals transitions it back to STALE.
+        arrivals transitions it back to STALE. Data that arrived while the
+        build was finding none leaves it STALE here. Returns whether the record
+        was this build's to settle.
         """
-        type(self).objects.filter(pk=self.pk).update(
-            status=self.Status.NO_DATA,
-            locked_at=None,
-            locked_by="",
-            error="",
-            blocked_because="",
-            **self.NO_BACKOFF,
+        return self._let_go(
+            self._own_rows().update(
+                status=self._unless_arrived(self.Status.NO_DATA),
+                locked_at=None,
+                locked_by="",
+                error="",
+                blocked_because="",
+                **self.NO_BACKOFF,
+            )
         )
 
     def mark_stale(self) -> None:
         """The inputs changed.
 
-        Only READY or NO_DATA → STALE. A record already PENDING, BUILDING or
-        FAILED keeps its status — it will be rebuilt by the next sweep anyway, and
-        overwriting BUILDING would drop a live claim — but a FAILED record's
-        backoff is reset, so that sweep is the next one (ADR 0054).
+        READY or NO_DATA → STALE. A record already PENDING or STALE is rebuilt
+        by the next sweep anyway, and so is a FAILED one, whose backoff is reset
+        so that sweep is the next one (ADR 0054). A BUILDING record keeps its
+        status, since overwriting it would drop a live claim, but the arrival is
+        noted on it, so the build settles it STALE rather than READY or NO_DATA
+        (``_arrived_during_build``).
+
+        One UPDATE, so a build settling the record meanwhile is either told of
+        the arrival or found already settled.
         """
+        status = self.Status
         type(self).objects.filter(
-            pk=self.pk,
-            status__in=[self.Status.READY, self.Status.NO_DATA],
-        ).update(status=self.Status.STALE)
-        # New inputs are a reason to try a failed record now, not after its backoff.
-        type(self).objects.filter(pk=self.pk, status=self.Status.FAILED).update(**self.NO_BACKOFF)
+            pk=self.pk, status__in=[status.READY, status.NO_DATA, status.BUILDING, status.FAILED]
+        ).update(
+            status=Case(
+                When(status__in=[status.READY, status.NO_DATA], then=Value(status.STALE.value)),
+                default=F("status"),
+            ),
+            attempts=Case(
+                When(status=status.FAILED, then=Value(0)),
+                default=F("attempts"),
+                output_field=models.IntegerField(),
+            ),
+            retry_after=Case(
+                When(status=status.BUILDING, then=Value(timezone.now())),
+                default=Value(None),
+                output_field=models.DateTimeField(),
+            ),
+        )
 
     def queue_rebuild(self) -> bool:
         """Flip to PENDING so the next sweep rebuilds — the operator's manual

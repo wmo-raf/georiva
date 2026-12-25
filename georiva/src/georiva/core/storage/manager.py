@@ -523,6 +523,19 @@ class Bucket:
 
         return keys
 
+    def folder_size(self, path: str) -> int:
+        """The bytes every object under the folder ``path`` takes together.
+
+        On S3 the listing gives them, a thousand objects a request, where
+        ``list_files`` asks about each object.
+        """
+        if not self.is_s3:
+            return sum(entry.get("size") or 0 for entry in self.list_files(path, recursive=True))
+        pages = self.storage.connection.meta.client.get_paginator("list_objects_v2").paginate(
+            Bucket=self.storage.bucket_name, Prefix=f"{path.rstrip('/')}/"
+        )
+        return sum(entry["Size"] for page in pages for entry in page.get("Contents", []))
+
     def list_directories(self, path: str = "", on_error=None) -> list[str]:
         """The folders directly under a path. One that cannot be listed has none; ``on_error``, when given, is
         called with its path and the exception."""

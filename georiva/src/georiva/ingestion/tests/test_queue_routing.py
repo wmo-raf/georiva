@@ -155,6 +155,28 @@ class IngestionQueueAdmissionTests(TestCase):
         self.assertFalse(on_processing & DEFERRABLE_FOLLOWUPS)
 
 
+class NoQueueDeclaredTests(TestCase):
+    """The workers consume the ``georiva-*`` queues only, so a task on Celery's own
+    ``celery`` queue is never run, and nothing says so (#1081)."""
+
+    def queue_of(self, name: str) -> str:
+        app.loader.import_default_modules()
+        return app.amqp.router.route({}, name)["queue"].name
+
+    def test_the_daily_cleanup_of_task_results_goes_to_a_queue_a_worker_consumes(self):
+        self.assertEqual(self.queue_of("celery.backend_cleanup"), "georiva-default")
+
+    def test_a_plugins_task_declared_without_a_queue_goes_to_the_default_worker(self):
+        self.assertEqual(self.queue_of("some_plugin.tasks.fetch_stations"), "georiva-default")
+
+    def test_every_task_of_core_declares_its_queue(self):
+        undeclared = sorted(
+            name for name, task in core_tasks().items() if not getattr(task, "queue", None) and ".tests." not in name
+        )
+
+        self.assertEqual(undeclared, [], "name the queue each runs on: it is a choice, not a default (ADR 0025)")
+
+
 class TaskFerryQueueTests(TestCase):
     """The other way onto the ingestion queue.
 

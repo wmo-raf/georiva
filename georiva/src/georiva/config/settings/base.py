@@ -650,6 +650,10 @@ CELERY_BROKER_URL = REDIS_URL
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"
 
+# Where a task declaring no queue goes, Celery's own daily ``backend_cleanup`` of task results
+# among them. Celery's default queue, ``celery``, is one no worker consumes (#1081).
+CELERY_TASK_DEFAULT_QUEUE = "georiva-default"
+
 CELERY_SINGLETON_BACKEND_CLASS = "georiva.celery_singleton_backend.RedisBackendForSingleton"
 
 CELERY_RESULT_BACKEND = "django-db"

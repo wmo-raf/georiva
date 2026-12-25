@@ -60,7 +60,8 @@ def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
     store = TimeseriesStore.objects.select_related("collection__catalog__organisation").filter(pk=store_id).first()
     if store is None or stand_down(store, claim):
         return
-    store.refresh_build_lock(f"{TimeseriesStore.STARTED_CLAIM_PREFIX}{self.request.id or 'unknown'}")
+    started = f"{TimeseriesStore.STARTED_CLAIM_PREFIX}{self.request.id or 'unknown'}"
+    store.refresh_build_lock(started)
     try:
         with build_attempt(TimeseriesStoreBuildLog, store) as facts:
             writer.bring_up_to_date(store, facts, at_most=1)
@@ -73,15 +74,25 @@ def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
     if not TimeseriesStore.objects.filter(pk=store.pk).exists():
         return  # deleted while this build wrote it
     store.refresh_from_db()
-    if store.status != TimeseriesStore.Status.BUILDING:
-        return  # BuildBlocked or BuildNoData settled it
-    store.mark_ready(size_bytes=writer.repo_size(store))
+    if not store.holds_claim(started):
+        return  # BuildBlocked or BuildNoData settled it, or a replacement holds it
+    if not store.mark_ready():
+        return
     if writer.needs_update(store):
         # The next run (or period) of a backfill, or a run that closed, a period
         # that ended or a Variable kept or left out while this build ran (its
         # dispatch found the record claimed).
         store.mark_stale()
         dispatch_update(store, claimed_by="next-run")
+    # Last, the lock let go of: nothing beats it while a large store is listed.
+    _measure(store)
+
+
+def _measure(store) -> None:
+    """Record the bytes the store's repository takes now, whatever state it is in."""
+    from . import writer
+
+    TimeseriesStore.objects.filter(pk=store.pk).update(size_bytes=writer.repo_size(store))
 
 
 def delete_leavings(store) -> None:
@@ -129,9 +140,11 @@ def collect_timeseries_store_garbage() -> None:
 
     Cleanup, so on ``georiva-default`` (ADR 0025). Icechunk asks that this never
     run beside a commit, so a store whose build holds a live claim is skipped;
-    the next run reaches it.
+    the next run reaches it. The build attempts past their retention go too (ADR 0055).
     """
     from . import writer
+
+    TimeseriesStoreBuildLog.prune_expired()
 
     older_than = timezone.now() - timedelta(days=settings.GEORIVA_TIMESERIES_STORE_SNAPSHOT_RETENTION_DAYS)
     stores = TimeseriesStore.objects.exclude(committed_snapshot_id="").select_related("collection")
@@ -143,7 +156,7 @@ def collect_timeseries_store_garbage() -> None:
         except Exception:
             logger.exception("Timeseries store %s: could not collect old snapshots", store.repo_path)
             continue
-        TimeseriesStore.objects.filter(pk=store.pk).update(size_bytes=writer.repo_size(store))
+        _measure(store)
 
 
 @app.task(

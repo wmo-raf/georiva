@@ -243,6 +243,7 @@ rather than Celery retry:
 | `record_overdue_push_feeds`, `reject_abandoned_deliveries` | `georiva-default` | Push-feed housekeeping |
 | `cleanup_archives` | `georiva-default` | Age out archived files |
 | `prune_ingestion_logs` | `georiva-default` | Trim ingestion history |
+| `celery.backend_cleanup` | `georiva-default` | Celery's own: once a day, delete task results older than a day |
 
 This also explains why the loader's time window is derived from **ingested items**
 (`Collection.get_latest_item_date()`) rather than from fetched files: a file that
