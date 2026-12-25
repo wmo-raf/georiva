@@ -609,7 +609,7 @@ class HarvestedRowsInTheSTACAPITests(HarvestFeedMixin, TestCase):
         response = self.client.get(reverse("stac:collection-list", args=["chirps"]))
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn("chirps-daily/rain", {c["id"] for c in response.json()["collections"]})
+        self.assertIn("chirps/chirps-daily/rain", {c["id"] for c in response.json()["collections"]})
 
     def test_harvested_rows_belong_to_the_feeds_organisation_and_no_other(self):
         organisation = self.feed.catalog.organisation

@@ -174,8 +174,9 @@ def vector_parts(variable) -> list[Variable]:
     if mapping is not None:
         return [mapping[name] for name in vector.arrays if name in mapping]
     by_source = {}
-    for sibling in variable.collection.variables.exclude(pk=variable.pk):
-        if sibling.vector_components is None:
+    # Read as a whole, so that a caller asking for many files can prefetch them.
+    for sibling in variable.collection.variables.all():
+        if sibling.pk != variable.pk and sibling.vector_components is None:
             primary = sibling._named_sources().get("primary")
             if primary:
                 by_source.setdefault(primary, sibling)

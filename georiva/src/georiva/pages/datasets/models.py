@@ -1,18 +1,18 @@
-from datetime import date
+from datetime import MAXYEAR, MINYEAR, date
 
 from django.core.paginator import Paginator
+from django.core.validators import MinValueValidator
 from django.db import models
 from django.db.models import Exists, OuterRef
 from django.shortcuts import render
-from django.utils import timezone
-from django.utils.dateparse import parse_date, parse_datetime
+from django.utils.dateparse import parse_date
 from wagtail.admin.paginator import WagtailPaginator
 from wagtail.admin.panels import FieldPanel, MultiFieldPanel
 from wagtail.contrib.routable_page.models import RoutablePageMixin, path
 from wagtail.models import Page
 
 from georiva.analysis.zonal_stats.service import offered_levels
-from georiva.core import raster_crs, retention
+from georiva.core import raster_crs
 from georiva.core.grids import grid_labels
 from georiva.core.machine_plane import (
     MARTIN_PREFIX,
@@ -34,12 +34,13 @@ from georiva.organisations.access import (
 from georiva.organisations.lookups import PAGE_TREE
 from georiva.pages.datasets.connect import connect_context
 from georiva.pages.datasets.open_data import download_rows, iso_utc, slice_values, store_cards
-from georiva.pages.datasets.runs import listed_run
+from georiva.pages.datasets.runs import listed_run, parse_run
 from georiva.pages.home.portal_apps import variable_app_links
 from georiva.processing.output_facts import area_counts_by_item
 from georiva.stac.ids import stac_item_path
 
 ITEMS_PER_PAGE = 24
+DEFAULT_COLLECTIONS_PER_PAGE = 20
 
 
 def date_label(date_str: str) -> str:
@@ -65,7 +66,7 @@ def date_label(date_str: str) -> str:
             hour = int(hour_part.split(":")[0])
             return f"{day:%d %b %Y} {hour:02d}:00 UTC"
         return f"{day:%d %b %Y}"
-    except ValueError:
+    except (ValueError, OverflowError):
         return date_str
 
 
@@ -200,7 +201,11 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
     intro_text = models.TextField(
         blank=True, verbose_name="Introduction", help_text="Optional intro shown above the dataset listing."
     )
-    collections_per_page = models.PositiveIntegerField(default=20, help_text="Number of collections to show per page.")
+    collections_per_page = models.PositiveIntegerField(
+        default=DEFAULT_COLLECTIONS_PER_PAGE,
+        validators=[MinValueValidator(1)],
+        help_text="Number of collections to show per page.",
+    )
 
     # One per portal, i.e. one per organisation's HomePage — not one per instance.
     max_count_per_parent = 1
@@ -231,7 +236,8 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         catalogs = self._base_catalogs_qs(request)
         catalogs, filters = self._apply_catalog_filters(request, catalogs)
 
-        paginator = Paginator(catalogs, self.collections_per_page)
+        # A page saved before 0 was refused may still hold it.
+        paginator = Paginator(catalogs, self.collections_per_page or DEFAULT_COLLECTIONS_PER_PAGE)
         page_obj = paginator.get_page(request.GET.get("page"))
 
         return render(
@@ -294,7 +300,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
             run_time = run.reference_time
             chosen_run = run_time if run_str and not run.unavailable else None
         else:
-            run_time = parse_datetime(run_str) if run_str else None
+            run_time = parse_run(run_str) if run_str else None
 
         # --- Variable coverage ---
         # Check which variables have at least one asset the page can show — one
@@ -488,12 +494,9 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
 
         # The item's STAC document, for each variable on the map so the link can
         # follow it; with nothing on the map, for the first variable it holds (#855).
-        # No link while STAC hides it: a past item that retention has yet to delete.
-        stac_hides_item = item.time < timezone.now() and retention.prunes_past(collection)
-        stac_variables = [] if stac_hides_item else [a.variable for a in map_assets]
-        stac_item_paths = {variable.slug: stac_item_path(item, variable) for variable in stac_variables}
+        stac_item_paths = {a.variable.slug: stac_item_path(item, a.variable) for a in map_assets}
         stac_item_href = stac_item_paths.get(active_var_slug)
-        if stac_item_href is None and not stac_hides_item:
+        if stac_item_href is None:
             held = (
                 item.assets.filter(variable__is_active=True)
                 .select_related("variable__collection__catalog")
@@ -645,14 +648,21 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         picker_type 'date'   → date_str is YYYY-MM-DD → filter by exact date
         picker_type 'month'  → date_str is YYYY-MM    → filter by year + month
         picker_type 'number' → date_str is YYYY       → filter by year
+
+        A date_str that is none of these, or that no calendar has, filters nothing.
         """
         try:
             parts = date_str.split("T")[0].split("-")  # strip time component first
+            # Checked here, as the queryset is only evaluated after this returns.
+            if not MINYEAR <= int(parts[0]) <= MAXYEAR:
+                return qs
             if len(parts) == 1:
                 # Year only — e.g. "2025"
                 return qs.filter(time__year=int(parts[0]))
             if len(parts) == 2:
                 # Year + month — e.g. "2025-03"
+                if not 1 <= int(parts[1]) <= 12:
+                    return qs
                 return qs.filter(time__year=int(parts[0]), time__month=int(parts[1]))
             # Full date or datetime — e.g. "2025-03-15" or "2025-03-15T06:00:00Z"
             parsed = parse_date(parts[0] + "-" + parts[1] + "-" + parts[2])
@@ -660,6 +670,8 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 if "T" in date_str:
                     # Has hour component
                     hour = int(date_str.split("T")[1].split(":")[0])
+                    if not 0 <= hour <= 23:
+                        return qs
                     return qs.filter(time__date=parsed, time__hour=hour)
                 return qs.filter(time__date=parsed)
         except (ValueError, AttributeError, IndexError):

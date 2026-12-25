@@ -1,7 +1,8 @@
-"""How STAC names an Item, and where its document is served.
+"""How STAC names a Collection and an Item, and where an Item's document is served.
 
-A STAC Collection is one Variable, so an Item's document lives under one of
-its Variables; the Item itself is named by its times — ``<valid>``, or
+A STAC Collection is one Variable, named by its catalog, its collection and
+itself (ADR 0072). An Item's document lives under one of its Variables; the
+Item itself is named by its times — ``<valid>``, or
 ``<run>_<valid>`` for an item of a model run.
 """
 
@@ -10,6 +11,12 @@ from datetime import datetime
 from django.urls import reverse
 
 STAC_TIME_FORMAT = "%Y%m%dT%H%M%SZ"
+
+
+def stac_collection_id(variable) -> str:
+    """The STAC Collection id of ``variable``, ``{catalog}/{collection}/{variable}``: the path it is served at too."""
+    collection = variable.collection
+    return f"{collection.catalog.slug}/{collection.slug}/{variable.slug}"
 
 
 def stac_item_id(item) -> str:

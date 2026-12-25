@@ -56,7 +56,6 @@ caller may not see is a 404, never an empty list.
 
 from datetime import datetime
 
-from django.utils.dateparse import parse_datetime
 from drf_spectacular.utils import OpenApiParameter, extend_schema
 from rest_framework import serializers
 from rest_framework.renderers import JSONRenderer
@@ -65,6 +64,7 @@ from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from georiva.core.models import Collection, Item, Variable
+from georiva.core.utils import parse_time
 from georiva.ingestion.models import RunIngestion
 from georiva.organisations.access import get_org_object_or_404
 
@@ -210,7 +210,7 @@ class RunListView(APIView):
 
         wanted_reference_time = request.query_params.get("reference_time")
         if wanted_reference_time:
-            parsed = parse_datetime(wanted_reference_time)
+            parsed = parse_time(wanted_reference_time)
             if parsed is None:
                 return Response(
                     {"detail": f"Unparseable reference_time: {wanted_reference_time}. Expected ISO 8601."},

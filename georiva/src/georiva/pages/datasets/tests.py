@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from adminboundarymanager.models import AdminBoundary
 from django.contrib.auth import get_user_model
 from django.contrib.gis.geos import MultiPolygon, Polygon
+from django.core.exceptions import ValidationError
 from django.db import connection
 from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -1026,6 +1027,23 @@ class CollectionItemListingTests(TestCase):
         self.assertEqual(first.paginator.num_pages, -(-30 // ITEMS_PER_PAGE))
         self.assertEqual([item.pk for item in first] + [item.pk for item in second], self.listed)
 
+    def test_a_run_that_is_no_date_is_no_run_asked_for(self):
+        for asked in ("2026-13-45T00:00", "not-a-time"):
+            with self.subTest(asked):
+                self.assertEqual(self._get(run=asked)["items"].paginator.count, 30)
+
+    def test_a_date_no_calendar_has_does_not_narrow_the_listing(self):
+        beyond = "9" * 30
+        impossible = ("99999", "0", "10000-01", "0-01", "2026-13", "2026-02-30", beyond, f"{beyond}-01")
+        for asked in (*impossible, "2026-03-01T24:00", f"2026-03-01T{beyond}"):
+            with self.subTest(asked):
+                self.assertEqual(self._get(date=asked)["items"].paginator.count, 30)
+
+    def test_the_first_and_last_years_are_dates_that_hold_nothing(self):
+        for asked in ("1", "9999"):
+            with self.subTest(asked):
+                self.assertEqual(self._get(date=asked)["items"].paginator.count, 0)
+
     def test_the_listing_and_its_count_do_not_deduplicate_whole_items(self):
         # DISTINCT over every Item column is what forced the sort of every
         # matching row; a forecast's DISTINCT over its run times is not this.
@@ -1101,6 +1119,36 @@ class ForecastRunsFixture(TestCase):
 
 
 @override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
+class CollectionsPerPageTests(TestCase):
+    """How many catalogs the index lists to a page is an editor's to set; none is not a number of them."""
+
+    @classmethod
+    def setUpTestData(cls):
+        from georiva.pages.datasets.models import DatasetsIndexPage
+
+        cls.organisation = provision_organisation(name="Kenya Met", slug="kenya")
+        cls.index = DatasetsIndexPage.objects.descendant_of(cls.organisation.site.root_page).get()
+        cls.catalog = make_org_tree(cls.organisation)["catalog"]
+
+    def test_zero_is_refused(self):
+        self.index.collections_per_page = 0
+        with self.assertRaises(ValidationError) as refused:
+            self.index.full_clean()
+        self.assertEqual(list(refused.exception.message_dict), ["collections_per_page"])
+
+        self.index.collections_per_page = 1
+        self.index.full_clean()
+
+    def test_an_index_already_holding_zero_lists_its_catalogs(self):
+        type(self.index).objects.filter(pk=self.index.pk).update(collections_per_page=0)
+
+        response = self.client.get(self.index.url, HTTP_HOST="kenya.georiva.test")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(list(response.context["catalogs"]), [self.catalog])
+
+
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
 class ForecastDefaultRunTests(ForecastRunsFixture):
     """A forecast collection's page shows one run at a time, the latest complete
     one unless another is asked for. There is no "All runs": the same valid time
@@ -1137,6 +1185,13 @@ class ForecastDefaultRunTests(ForecastRunsFixture):
             response = self._get(run=asked)
             self.assertEqual(sorted(i.pk for i in response.context["items"]), sorted(self.items[self.R2]), asked)
             self.assertContains(response, "That run is no longer available, showing the latest.")
+
+    def test_a_run_that_is_no_date_falls_back_to_the_latest_with_a_notice(self):
+        for asked in ("2026-13-45T00:00", "2026-02-30T00:00:00Z"):
+            with self.subTest(asked):
+                response = self._get(run=asked)
+                self.assertEqual(sorted(i.pk for i in response.context["items"]), sorted(self.items[self.R2]))
+                self.assertContains(response, "That run is no longer available, showing the latest.")
 
     def test_the_default_run_carries_no_notice(self):
         self.assertNotContains(self._get(), "no longer available")
@@ -1630,8 +1685,6 @@ class ItemMetadataTableTests(ForecastRunsFixture):
     def test_the_rows_in_order(self):
         pk = self.items[self.R2][2]
         Item.objects.filter(pk=pk).update(bounds=[20.0, -12.0, 52.0, 23.0], width=360, height=180)
-        # Kept past, so STAC serves it and the STAC Item row shows (#855).
-        Collection.objects.filter(pk=self.collection.pk).update(retain_past_forecasts=True)
         rows = dict(self._table(pk))
         self.assertEqual(
             [k for k, _ in self._table(pk)],
@@ -1664,12 +1717,6 @@ class ItemStacLinkTests(ForecastRunsFixture):
     """The item page's STAC Item link opens the item's STAC document for the
     Variable on the map: STAC's Collection is the Variable, and the Item is
     named by its times (#855)."""
-
-    def setUp(self):
-        super().setUp()
-        # The fixture's items are past, which STAC hides on a collection retention
-        # prunes; these tests keep them, and the one about pruning drops them.
-        Collection.objects.filter(pk=self.collection.pk).update(retain_past_forecasts=True)
 
     def _page(self, pk, **params):
         url = f"{self.index.url}{self.catalog.slug}/{self.collection.slug}/items/{pk}/"
@@ -1721,11 +1768,13 @@ class ItemStacLinkTests(ForecastRunsFixture):
 
         self.assertEqual(self._stac_href(self._page(item.pk)), self._path("rain", "20260305T000000Z"))
 
-    def test_a_past_item_of_a_pruned_collection_has_no_stac_link(self):
-        # STAC already hides it; the page shows it only until retention deletes it.
+    def test_a_past_item_links_its_document_until_retention_deletes_it(self):
+        """STAC's lists hide it, and its own document is served while it exists (#1082)."""
         Collection.objects.filter(pk=self.collection.pk).update(retain_past_forecasts=False)
 
-        self.assertNotIn('id="grStacItemLink"', self._page(self.items[self.R1][0]))
+        href = self._stac_href(self._page(self.items[self.R1][0]))
+
+        self.assertEqual(self.client.get(href).status_code, 200)
 
     def test_an_item_with_no_assets_has_no_stac_link(self):
         item = Item.objects.create(collection=self.collection, time=datetime(2026, 3, 5, tzinfo=UTC))

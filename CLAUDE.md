@@ -201,7 +201,8 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   preview.py (the preview page, MapLibre), forms.py, steps.py
 │   └── product_templates.py  # Core's generic templates (climatologies); domain ones live in their plugin
 ├── geoprocessing/            # Pure compute library — no Django, no storage, no request layer
-│                             #   algebra.py, calendar.py, placement.py (a raster's extent in longitude and
+│                             #   algebra.py, calendar.py, geojson.py (`read_geometry`: a client's GeoJSON geometry, read or
+│                             #   refused with a ValueError), placement.py (a raster's extent in longitude and
 │                             #   latitude; its own edges are never cut; `is_lon_lat`, never rasterio's `is_geographic`, says
 │                             #   whether a CRS is in them — Titiler's copy: `app/longitudes.py`, change both together),
 │                             #   regrid.py, temporal.py, wind.py, zonal.py
@@ -214,6 +215,8 @@ georiva/src/georiva/          # Main Django application
 │   ├── pages_api.py          # The admin's pages API, inside the org's tree
 │   └── pages.py              # Closes Wagtail's own pk-taking page views (ADR 0016)
 ├── stac/                     # STAC API (views, serializers, URLs)
+│                             #   filters.py is the one reader of an items listing's and a search's parameters, by GET and
+│                             #   POST: one that cannot be read is a 400 naming it, never dropped; paging.py pages them
 ├── edr/                      # EDR API — metadata plane only (data queries not yet implemented)
 ├── analysis/                 # Analysis modules: timeseries/ + zonal_stats/ (no operator registry);
 │                             #   timeseries reads each asset in the window by Direct read, local or Remote (ADR 0058)

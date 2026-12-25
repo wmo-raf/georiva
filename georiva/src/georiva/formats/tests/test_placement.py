@@ -212,7 +212,7 @@ class ReadersOfAProjectedGridTests(PublishedFixture):
         self.assertEqual(grid.crs, UTM)
 
     def test_stac_describes_the_raster_in_its_crs_and_its_box_in_degrees(self):
-        properties = STACItemSerializer(self.item, context={"variable": None}).get_properties(self.item)
+        properties = STACItemSerializer(self.item, context={"variable": self.asset.variable}).get_properties(self.item)
 
         self.assertEqual(properties["proj:epsg"], 32737)
         self.assertEqual(properties["proj:transform"], [20_000, 0, 200_000, 0, -20_000, 10_000_000])

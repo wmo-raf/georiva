@@ -38,14 +38,13 @@ def compute_boundary_zonal_stats(self, asset_id: int, overwrite: bool = False, a
     rows are up to date is left alone unless ``overwrite``, so a duplicate run
     costs two counts.
 
-    Retries up to 3 times on transient failures (network, MinIO or upstream timeout).
+    Retries up to 3 times on transient failures (network, MinIO or upstream timeout). A local COG that is
+    missing, or that storage serves and still cannot be read, is not retried.
     """
     from django.db import IntegrityError, InterfaceError, OperationalError
     from rasterio.errors import RasterioError
 
     from georiva.core.models import Asset, Item
-
-    from .service import compute_asset_stats
 
     try:
         asset = Asset.objects.select_related(
@@ -72,10 +71,11 @@ def compute_boundary_zonal_stats(self, asset_id: int, overwrite: bool = False, a
     try:
         # Opening is reading now (by range, ADR 0043 §7), so an unopenable COG
         # surfaces here as a RasterioError and takes the not-computable path
-        # below — unless it is Remote and the error is I/O, which is retried
-        # like any I/O failure on the way. The Item's FK is checked at commit
+        # below — unless the error is I/O and the COG is Remote, or local in
+        # storage that is away (_compute_when_served): those are retried like
+        # any I/O failure on the way. The Item's FK is checked at commit
         # (Django's are DEFERRABLE INITIALLY DEFERRED), inside this call.
-        counts = compute_asset_stats(asset, overwrite=overwrite)
+        counts = _compute_when_served(asset, overwrite=overwrite)
     except IntegrityError:
         if Item.objects.filter(pk=asset.item_id).exists():
             raise
@@ -98,7 +98,7 @@ def compute_boundary_zonal_stats(self, asset_id: int, overwrite: bool = False, a
                 exc,
             )
             raise self.retry(exc=exc) from exc
-        # An unreadable COG fails the same way every time — retrying only burns
+        # A missing or unreadable COG fails the same way every time — retrying only burns
         # the budget.  The sweep re-issues it, and it surfaces in the log.
         logger.exception("compute_boundary_zonal_stats: asset %d is not computable", asset_id)
         raise
@@ -123,6 +123,41 @@ def compute_boundary_zonal_stats(self, asset_id: int, overwrite: bool = False, a
             level,
             asset_id,
         )
+
+
+def _compute_when_served(asset, *, overwrite: bool, again: bool = False) -> dict[int, int] | None:
+    """
+    ``service.compute_asset_stats``, raising an ``OSError`` that is no ``RasterioError`` when a local COG
+    could not be read because storage does not serve it (#1082).
+
+    GDAL says the same of a file it could not fetch as of one it cannot decode, so storage itself is asked
+    for every byte of it. Once it has served them the COG is read ``again``, as the outage may have just ended:
+    a second failure is the file's if storage still serves it. One that is not in storage fails as it did.
+    """
+    from rasterio.errors import RasterioError
+
+    from .service import compute_asset_stats
+
+    try:
+        return compute_asset_stats(asset, overwrite=overwrite)
+    except RasterioError as exc:
+        if asset.location.is_remote or not isinstance(exc, OSError) or not _is_served(asset) or again:
+            raise
+    return _compute_when_served(asset, overwrite=overwrite, again=True)
+
+
+def _is_served(asset) -> bool:
+    """Whether storage has ``asset``'s object and serves every byte of it. Raises an ``OSError`` when it
+    does not answer."""
+    try:
+        if not asset.location.is_stored():
+            return False
+        asset.location.fetch()
+    except FileNotFoundError:  # deleted since it was asked about
+        return False
+    except Exception as away:  # botocore's own errors are not OSErrors
+        raise OSError(f"storage does not serve {asset.href}: {away}") from away
+    return True
 
 
 def loaded_levels(collection) -> list[int]:
