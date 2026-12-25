@@ -255,14 +255,17 @@ def notice_ended_periods(now: datetime | None = None) -> int:
         timeseries_route=Collection.TimeseriesRoute.FULL_ZARR, is_forecast=False
     ).select_related("catalog__organisation")
     for collection in collections:
-        if not assets(collection).exists():
-            continue
-        store = TimeseriesStore.of(collection)
-        if store.status not in (store.Status.READY, store.Status.NO_DATA):
-            continue
-        if blocked_reason(collection) is None and needs_update(store, now):
-            store.mark_stale()
-            marked += 1
+        try:
+            if not assets(collection).exists():
+                continue
+            store = TimeseriesStore.of(collection)
+            if store.status not in (store.Status.READY, store.Status.NO_DATA):
+                continue
+            if blocked_reason(collection) is None and needs_update(store, now):
+                store.mark_stale()
+                marked += 1
+        except Exception:  # one store that cannot be asked does not keep the others from being swept
+            logger.exception("Timeseries store of %s: could not tell whether it needs an update", collection)
     return marked
 
 
