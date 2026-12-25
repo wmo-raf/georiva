@@ -37,7 +37,7 @@ from django.utils.translation import gettext as _
 from rasterio.errors import CRSError
 
 from georiva.core.time_statistic import from_cell_methods
-from georiva.geoprocessing.placement import crs_name, is_geographic
+from georiva.geoprocessing.placement import crs_name, is_lon_lat, is_projected
 from georiva.utils.path import PathLike
 
 from .base import (
@@ -263,6 +263,7 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
             # west to east — on the whole grid, before any window is cut from it.
             lat_name, lon_name = self._find_lat_lon_coords(var)
             crs = self._detect_crs(ds)
+            self._require_unturned(ds, var)
             var = self._regular_grid(var, lat_name, lon_name, crs)
 
             # Rows, then columns: the dimensions the coordinates found above run
@@ -566,11 +567,42 @@ class NetCDFFormatPlugin(BaseFormatPlugin):
                 f"'{lat_name}' and '{lon_name}' both run along '{var.coords[lat_name].dims[0]}': the file "
                 f"holds a list of points, not a grid. {REPROJECT_ADVICE}"
             )
-        if not is_geographic(crs):
+        if not is_lon_lat(crs):
+            if not is_projected(crs):
+                raise UnsupportedGridError(
+                    f"The file declares the CRS {crs[:60]}, whose coordinates are not longitudes and latitudes in "
+                    f"degrees from Greenwich, so its cells cannot be placed. {REPROJECT_ADVICE}"
+                )
             self._require_metres(var, (lat_name, lon_name), crs)
             return west_to_east(var, lon_name)
         require_degrees(lats, lons, lat_name, lon_name, "a 'crs' attribute or a 'spatial_ref' variable")
         return recentre_longitudes(var, lon_name)
+
+    @staticmethod
+    def _require_unturned(ds: xr.Dataset, var: xr.DataArray) -> None:
+        """Refuse a variable whose ``grid_mapping`` (CF) counts its latitudes from a rotated pole."""
+        name = var.attrs.get("grid_mapping", var.encoding.get("grid_mapping"))
+        said = ds[name].attrs if name in ds.variables else {}
+        if said.get("grid_mapping_name") != "rotated_latitude_longitude":
+            return
+        lat, lon, turn = (
+            float(said.get(key, default))
+            for key, default in (
+                ("grid_north_pole_latitude", 90),
+                ("grid_north_pole_longitude", 180),
+                ("north_pole_grid_longitude", 0),
+            )
+        )
+        rotated = (
+            f"+proj=ob_tran +o_proj=longlat +o_lon_p={turn} +o_lat_p={lat} +lon_0={lon + 180} "
+            "+to_meter=0.0174532925199433"
+        )
+        # Some files name a pole left where it is.
+        if not is_lon_lat(rotated):
+            raise UnsupportedGridError(
+                f"The grid is counted from a rotated pole, at {lat:g}, {lon:g} (“{name}”), so its axes are not "
+                f"longitudes and latitudes and its cells cannot be placed. {REPROJECT_ADVICE}"
+            )
 
     @staticmethod
     def _require_metres(var, names: tuple[str, str], crs: str) -> None:

@@ -13,15 +13,21 @@ import math
 from collections.abc import Sequence
 from functools import lru_cache
 
+from rasterio._err import CPLE_BaseError
 from rasterio.crs import CRS
 from rasterio.errors import CRSError
-from rasterio.warp import transform_bounds
+from rasterio.warp import transform, transform_bounds
 
 WGS84 = "EPSG:4326"
 
 #: How far past 180, in degrees, a grid's edge is the outer half of its last cell (that of a 10° grid) and
 #: is cut off the extent. One reaching farther holds places on both sides of the antimeridian.
 _OUTER_HALF_CELL = 5.0
+
+#: Places all over the globe, and how far, in degrees, a CRS may put them from where WGS84 does and still be the same
+#: longitudes and latitudes: another datum moves them some hundred metres, a weather model's sphere up to 0.2 degrees.
+_ANYWHERE_LONS, _ANYWHERE_LATS = (0.0, 120.0, -120.0, 20.0), (0.0, 50.0, -50.0, 60.0)
+_SAME_PLACE = 0.5
 
 
 @lru_cache(maxsize=256)
@@ -43,9 +49,33 @@ def is_wgs84(crs) -> bool:
     return crs.to_epsg() == 4326 or crs == _parsed("OGC:CRS84")
 
 
-def is_geographic(crs) -> bool:
-    """Whether coordinates in ``crs`` are longitude and latitude, on whatever datum."""
-    return not crs or _parsed(str(crs)).is_geographic
+def is_lon_lat(crs) -> bool:
+    """Whether coordinates in ``crs`` are longitudes from Greenwich and latitudes, in degrees, on whatever datum.
+
+    "Geographic" says less (#1080): longitudes counted from Paris, in grads, and those of a rotated pole are
+    geographic too, and lie elsewhere. Everything that takes a grid's ``x`` and ``y`` for longitude and latitude
+    asks here; the tile server decides by the same rule, in its own copy (``titiler-app/app/longitudes.py``).
+    """
+    return not crs or _is_lon_lat(str(crs))
+
+
+@lru_cache(maxsize=256)
+def _is_lon_lat(name: str) -> bool:
+    crs = _parsed(name)
+    if not crs.is_geographic:
+        return False
+    try:
+        placed = transform(crs, _parsed(WGS84), _ANYWHERE_LONS, _ANYWHERE_LATS)
+    except CPLE_BaseError:  # no way from one to the other is known: nothing says they differ
+        return True
+    moved = (*zip(placed[0], _ANYWHERE_LONS, strict=True), *zip(placed[1], _ANYWHERE_LATS, strict=True))
+    return all(min(abs(a - b), 360 - abs(a - b)) < _SAME_PLACE for a, b in moved)
+
+
+def is_projected(crs) -> bool:
+    """Whether coordinates in ``crs`` are lengths on a map. One that is neither this nor :func:`is_lon_lat` is in
+    angles counted from somewhere else."""
+    return bool(crs) and _parsed(str(crs)).is_projected
 
 
 def crs_name(crs) -> str:
@@ -57,7 +87,7 @@ def turned(bounds: Sequence[float], crs=WGS84) -> tuple[float, float, float, flo
     """``bounds`` of a grid in degrees lying wholly in another turn of the globe (190..200) moved to -180..180,
     both edges alike. Any other grid's are returned as they are."""
     west, south, east, north = map(float, bounds)
-    if is_geographic(crs) and east - west < 360 - 1e-6:
+    if is_lon_lat(crs) and east - west < 360 - 1e-6:
         turn = -360 if west + east > 360 else 360 if west + east < -360 else 0
         west, east = west + turn, east + turn
     return west, south, east, north
@@ -71,7 +101,7 @@ def wgs84_extent(bounds: Sequence[float], crs=WGS84) -> list[float]:
     Raises ``ValueError`` when the grid has no place on Earth in ``crs``.
     """
     extent = turned(bounds, crs)
-    if is_geographic(crs):
+    if is_lon_lat(crs):
         extent = _within(extent)
     if not is_wgs84(crs):
         west, south, east, north = transform_bounds(_parsed(str(crs)), _parsed(WGS84), *extent)

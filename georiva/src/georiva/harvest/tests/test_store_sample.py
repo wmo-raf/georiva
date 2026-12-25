@@ -17,6 +17,7 @@ import numpy as np
 import urllib3
 import zarr
 from django.test import SimpleTestCase
+from rasterio.crs import CRS
 
 from georiva.harvest import upstream
 from georiva.harvest.asset_hosts import ChunkPlace, chunk_place
@@ -162,6 +163,20 @@ class CubeDescriptionTests(SimpleTestCase):
         self.assertEqual(
             cube.arrays["temperature_2m"].description, "Temperature of the air two metres above the ground."
         )
+
+    def test_a_definition_that_only_starts_from_wgs84_is_not_taken_for_it(self):
+        rotated = CRS.from_string(
+            "+proj=ob_tran +o_proj=longlat +o_lon_p=0 +o_lat_p=39.25 +lon_0=18 +datum=WGS84 "
+            "+to_meter=0.0174532925199433"
+        ).to_wkt()
+        rotated = rotated.replace('BASEGEOGCRS["unknown"', 'BASEGEOGCRS["WGS 84"')
+        self.assertIn("WGS 84", rotated[:100])
+
+        for definition, said in ((rotated, "defined"), (CRS.from_epsg(4326).to_wkt(), 'GEOGCS["WGS 84"')):
+            axis = {"type": "spatial", "axis": "x", "reference_system": definition}
+            cube = parse_cube({"cube:dimensions": {"x": axis}, "cube:variables": {}})
+
+            self.assertTrue(cube.dimensions["x"].reference_system.startswith(said))
 
 
 class StoreFixture:
