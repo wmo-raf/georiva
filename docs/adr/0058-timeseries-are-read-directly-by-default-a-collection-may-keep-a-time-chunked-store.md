@@ -156,6 +156,10 @@ is dropped. (D) stays what it is: boundary statistics.
 
 16. **Storage.** A Timeseries store lives in the zarr bucket, org-first like every other key. Deleting its
     Collection (or the catalog or organisation holding it) deletes its repository once the delete commits.
+    *Since #1081:* each store has a repository path of its own (`timeseries-<id>.icechunk`), never one an earlier
+    store had. A build still writing a store as it is deleted leaves objects behind, and Icechunk makes a repository
+    only where there are none. Such a build queues the delete again once it has stopped writing. A repository that
+    cannot be listed is not taken for an empty one: the delete is retried.
 
 ## Consequences
 
