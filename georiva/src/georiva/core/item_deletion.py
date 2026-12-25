@@ -52,7 +52,7 @@ class DeletionPlan:
     remote_asset_count: int = 0
     variable_count: int = 0
     origins: Counter = field(default_factory=Counter)
-    #: Derived products that run again, by label: the items' own units, and units fed by them.
+    #: Derived products that run again, by name: the items' own units, and units fed by them.
     recomputed: Counter = field(default_factory=Counter)
     runs_dropped: list[datetime] = field(default_factory=list)
     runs_reopened: list[datetime] = field(default_factory=list)
@@ -104,8 +104,9 @@ def plan(collection, items) -> DeletionPlan:
     for pk, _time, _ref, source_file, harvested_by_id in rows:
         result.origins[_origin(pk, source_file, harvested_by_id, produced_item_ids)] += 1
 
-    result.recomputed.update(label for _, label in produced)
-    result.recomputed.update(label for _, label in _runs_fed_by(ids, exclude=set(ids)))
+    labels = Counter(label for _, label in [*produced, *_runs_fed_by(ids, exclude=set(ids))])
+    for label, count in labels.items():
+        result.recomputed[_product_name(label)] += count
 
     reference_times = {ref for _, _, ref, *_ in rows if ref is not None}
     if reference_times:
@@ -172,6 +173,14 @@ def _origin(pk, source_file, harvested_by_id, produced_item_ids) -> str:
 
 def _run_label(run) -> str:
     return run.origin or run.engine_type
+
+
+def _product_name(label: str) -> str:
+    """The name of the product a run's label (``product:<pk>``) is of; the label itself where there is none."""
+    from georiva.processing.models import DerivedProduct
+
+    product = DerivedProduct.for_origin(label)
+    return product.name if product is not None else label
 
 
 def _producing_runs(item_ids) -> list[tuple[int, str]]:

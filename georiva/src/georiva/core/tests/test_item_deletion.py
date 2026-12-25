@@ -28,7 +28,7 @@ from georiva.core.models import Asset, Item
 from georiva.events.testing import event_context
 from georiva.ingestion.models import FileIngestion, RunIngestion
 from georiva.organisations.testing import dial_org, join_org, make_org_tree, make_organisation
-from georiva.processing.models import DerivationRun
+from georiva.processing.models import DerivationRun, DerivedProduct
 
 User = get_user_model()
 
@@ -378,6 +378,27 @@ class ItemsPageTests(_Fixture):
         self.assertContains(response, f"?id={item.pk}")
         self.assertContains(response, "Delete the 2026-03-01 00:00 UTC run")
         self.assertContains(response, "Delete selected")
+
+    def test_the_delete_page_names_the_products_that_run_again(self):
+        self.client.force_login(User.objects.create_superuser("root", "r@x.com", "pw"))
+        product = DerivedProduct.objects.create(
+            organisation=self.collection.catalog.organisation, name="Daily rain", slug="daily-rain", graph={}
+        )
+        for lead, label in ((0, product.engine_type), (6, "climatology"), (12, "product:999999")):
+            DerivationRun.objects.create(
+                engine_type=label,
+                digest="1",
+                unit_key={"slot": lead},
+                unit_hash=f"u{lead}",
+                status=DerivationRun.Status.COMPLETED,
+                produced_item=self.item(lead),
+            )
+
+        response = self.client.get(
+            reverse("collection_items_delete", args=[self.collection.pk]), {"run": "2026-03-01T00:00:00+00:00"}
+        )
+
+        self.assertEqual(response.context["recomputed"], [("Daily rain", 1), ("climatology", 1), ("product:999999", 1)])
 
     def test_the_delete_page_of_a_run_names_the_collection(self):
         self.client.force_login(User.objects.create_superuser("root", "r@x.com", "pw"))

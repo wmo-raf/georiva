@@ -169,9 +169,9 @@
                 {% if recomputed %}
                     <p class="w-text-14">{% trans "Derived products that run again:" %}</p>
                     <ul class="gr-delete-runs">
-                        {% for label, count in recomputed %}
+                        {% for name, count in recomputed %}
                             <li class="w-text-14">
-                                <code class="w-font-mono">{{ label }}</code>
+                                <strong>{{ name }}</strong>
                                 {% blocktrans count counter=count %}{{ counter }} item{% plural %}{{ counter }} items{% endblocktrans %}
                             </li>
                         {% endfor %}
