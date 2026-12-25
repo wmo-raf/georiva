@@ -67,7 +67,13 @@ config that is written only after a first successful publish, so they reported
 6. **An operator's action resets the backoff.** Saving the record's
    configuration, an operator's re-queue, or a new input (a run closing) resets
    `attempts` and makes the record buildable now. Only the sweep's own retries
-   back off.
+   back off. A new input that arrives **while a build runs** is noted on the
+   record without touching its claim (#1081): the build may have read the old
+   inputs already, so it settles the record `STALE` rather than `READY` or
+   `NO_DATA`, or `FAILED` with no backoff, and the next sweep builds it again.
+   The note is kept in `retry_after`, which means nothing else while `BUILDING`;
+   a column of its own would need a migration in every plugin with a model on
+   the base.
 
 7. **A started build sends a heartbeat.** `build_attempt` refreshes the lock
    while the build runs. A **started** claim (`celery-<task id>`) whose lock has
