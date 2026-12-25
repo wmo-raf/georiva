@@ -14,6 +14,7 @@ from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 
 from georiva.core import feed_permissions
+from georiva.core.unit_utils import same_unit
 from georiva.ingestion.derived_variables import (
     degree_unit,
     derived_slug,
@@ -23,7 +24,6 @@ from georiva.ingestion.derived_variables import (
     validate_derived,
 )
 from georiva.ingestion.models import PushFeed
-from georiva.ingestion.unit_range import same_unit
 from georiva.organisations.access import get_org_object_or_404
 
 logger = logging.getLogger(__name__)
