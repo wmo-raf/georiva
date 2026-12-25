@@ -33,7 +33,8 @@ document.addEventListener('DOMContentLoaded', function () {
      *
      * - `load(li, branch)`: called before a branch opens, for a page that
      *   fetches a row's children; may be async, and answering `false` leaves
-     *   the branch closed.
+     *   the branch closed. A branch opened again while it is loading waits for
+     *   that same load, so two clicks never fill it twice.
      * - `onActivate(li, how)`: a click on a row (`'click'`), or Enter
      *   (`'enter'`) or Space (`'space'`) on the focused one. Without it, Enter
      *   follows the row's name when the name is a link, and anything else
@@ -41,6 +42,7 @@ document.addEventListener('DOMContentLoaded', function () {
      */
     function attach(tree, options) {
         const settings = options || {};
+        const loading = new WeakMap();
         const empty = tree.id ? document.querySelector('[data-gr-tree-empty="' + tree.id + '"]') : null;
 
         function rowOf(li) {
@@ -68,12 +70,22 @@ document.addEventListener('DOMContentLoaded', function () {
             li.setAttribute('aria-expanded', String(open));
         }
 
+        // One load of a branch at a time: whoever asks meanwhile gets the same answer.
+        function load(li, branch) {
+            if (!loading.has(li)) {
+                loading.set(li, Promise.resolve(settings.load(li, branch)).finally(function () {
+                    loading.delete(li);
+                }));
+            }
+            return loading.get(li);
+        }
+
         async function setExpanded(li, open) {
             const branch = branchOf(li);
             if (!branch) {
                 return;
             }
-            if (open && settings.load && (await settings.load(li, branch)) === false) {
+            if (open && settings.load && (await load(li, branch)) === false) {
                 return;
             }
             show(li, open);

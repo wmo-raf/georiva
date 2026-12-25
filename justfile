@@ -175,7 +175,7 @@ stac-browser-test:
 
 # Run the tests of core's own admin scripts (core/tests/js), in a Node container (CI runs this too)
 admin-js-test:
-    docker run --rm -v "{{ justfile_directory() }}/georiva/src/georiva/core":/t:ro -w /t/tests/js node:22 node --test
+    docker run --rm -v "{{ justfile_directory() }}/georiva/src/georiva":/t:ro -w /t/core/tests/js node:22 node --test
 
 # Run deploy.sh against throwaway releases and containers (CI runs this too)
 deploy-test:
