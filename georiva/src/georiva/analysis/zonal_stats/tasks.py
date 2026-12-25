@@ -323,21 +323,22 @@ def sweep_stale_boundary_stats() -> None:
     Periodic cleanup for forecast boundary stats.
 
     Deletes the stats of the Items the Collection's forecast retention does not
-    keep (``core.retention.retained_items_q``), the rule the Items are pruned by.
+    keep (``core.retention.retained_items_q``), the rule the Items are pruned by, in the
+    Collections it prunes. A harvested Collection's Items go with their harvest (ADR 0042
+    §14), and their stats with them.
 
     Runs every 5 minutes via django-celery-beat.
     """
     from django.utils import timezone
 
-    from georiva.core.models import Collection
-    from georiva.core.retention import retained_items_q
+    from georiva.core.retention import prunable_collections, retained_items_q
 
     from .models import BoundaryZonalStats
 
     now = timezone.now()
     pruned = 0
 
-    for collection in Collection.objects.filter(is_forecast=True, is_active=True):
+    for collection in prunable_collections():
         kept = retained_items_q(collection, now, prefix="item__")
         if kept is None:
             continue
@@ -395,7 +396,8 @@ def sweep_missing_boundary_stats() -> None:
     per-asset cache claim still keeps a backed-up queue from receiving the same
     asset on every pass.
 
-    Retention comes from ``retained_items_q``, the rule the pruner deletes by.
+    Retention comes from ``retained_items_q``, the rule the pruner deletes by, where it
+    prunes at all (``is_pruned``): every item a harvested collection holds is owed its rows.
 
     A pass does nothing while more than ``GEORIVA_ZONAL_STATS_SWEEP_MAX_BACKLOG``
     messages wait on ``georiva-bookkeeping``: what looks missing is most likely
@@ -460,7 +462,7 @@ def _recoverable(collection, levels, now, *, since=None):
     """The COGs of ``collection`` that are owed statistics (:func:`_owed`), are kept by its
     forecast retention, and miss a row at one of ``levels``; of items from ``since`` on, if given."""
     from georiva.core.models import Asset
-    from georiva.core.retention import retained_items_q
+    from georiva.core.retention import is_pruned, retained_items_q
 
     # COGs only, which leaves Store assets out: theirs are computed only when
     # someone views them (ADR 0065 §12).
@@ -469,7 +471,7 @@ def _recoverable(collection, levels, now, *, since=None):
         assets = assets.filter(item__time__gte=since)
     assets = _missing_a_level(_owed(collection, assets), levels, since=since)
 
-    kept = retained_items_q(collection, now, prefix="item__")
+    kept = retained_items_q(collection, now, prefix="item__") if is_pruned(collection) else None
     return assets if kept is None else assets.filter(kept)
 
 
