@@ -88,3 +88,5 @@ their URLs cannot be trusted across a palette edit.
   a new URL rather than a stale entry. `public` is deliberate: nginx will not
   store `private`, Titiler cannot tell a private collection (and must not
   learn to), and `auth_request` still runs on every request, hit or miss.
+  *Since #1080 the token is `{style token}-{data version}` and Titiler checks it: `immutable` only when it names the
+  style, range and data drawn, `no-store` otherwise (ADR 0021, last amendment).*

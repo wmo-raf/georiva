@@ -962,6 +962,13 @@ Martin concatenate and join. Guarded by the **Tile gateway** below, which is wha
 anything here. See ADR 0013.
 _Avoid_: tile plane, internal API, server-to-server tenancy
 
+**Data version**:
+Which data a drawable Asset holds: a short hash of its row's `modified` and `checksum`, new each time the data is
+written again, though the file keeps its key. It is the second half of a preview's or texture's `v=`, and Django
+publishes it for each timestep in Redis (`core/machine_plane/data_versions.py`), where Titiler sees that a COG it has
+read was rewritten and reads it again (ADR 0021, #1080).
+_Avoid_: etag, cache buster, revision
+
 **Tile gateway**:
 The nginx `auth_request` that decides whether a machine-plane request may be proxied at all. Before serving a
 Titiler or Martin URL, nginx subrequests Django's internal `/internal/tile-auth/` endpoint with the original

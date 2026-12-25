@@ -43,6 +43,8 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   each; `open_web_app_item(plugin)` links to where a plugin's app is served
 │   ├── machine_plane/        # Where the tenant travels in the address (ADR 0013/0015)
 │   │                         #   addresses.py, auth_view.py, config_view.py, palette_cache.py,
+│   │                         #   data_versions.py (which data each timestep holds: whoever writes an Asset's row with a
+│   │                         #   queryset `update` publishes it, #1080),
 │   │                         #   remote_assets.py (where Titiler finds a Remote asset, ADR 0043, or a Store
 │   │                         #   asset's store, array and pins, ADR 0044 §9)
 │   ├── lead_times.py         # A lead time written out exactly: `lead_label` ("+1h30min"; an Item's own is `item.lead_label`)
