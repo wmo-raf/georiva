@@ -124,9 +124,11 @@ def collect_timeseries_store_garbage() -> None:
 
     Cleanup, so on ``georiva-default`` (ADR 0025). Icechunk asks that this never
     run beside a commit, so a store whose build holds a live claim is skipped;
-    the next run reaches it.
+    the next run reaches it. The build attempts past their retention go too (ADR 0055).
     """
     from . import writer
+
+    TimeseriesStoreBuildLog.prune_expired()
 
     older_than = timezone.now() - timedelta(days=settings.GEORIVA_TIMESERIES_STORE_SNAPSHOT_RETENTION_DAYS)
     stores = TimeseriesStore.objects.exclude(committed_snapshot_id="").select_related("collection")

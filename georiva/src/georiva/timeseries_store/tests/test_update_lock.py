@@ -11,8 +11,8 @@ from georiva.analysis.timeseries.tests import at
 from georiva.events.context import new_context
 from georiva.events.tasks import context_to_headers
 from georiva.timeseries_store import writer
-from georiva.timeseries_store.models import TimeseriesStore
-from georiva.timeseries_store.tasks import update_timeseries_store
+from georiva.timeseries_store.models import TimeseriesStore, TimeseriesStoreBuildLog
+from georiva.timeseries_store.tasks import collect_timeseries_store_garbage, update_timeseries_store
 
 from .support import FullZarrCollectionMixin
 
@@ -83,3 +83,18 @@ class UpdateLockTests(FullZarrCollectionMixin, TestCase):
         self.store.refresh_from_db()
         self.assertEqual(self.store.size_bytes, 1234)
         self.assertEqual(self.store.status, TimeseriesStore.Status.READY)
+
+    def test_the_cleanup_deletes_build_attempts_past_their_retention(self):
+        recent = TimeseriesStoreBuildLog.objects.get()
+        old = TimeseriesStoreBuildLog.record(
+            self.store,
+            TimeseriesStoreBuildLog.Kind.BUILD,
+            TimeseriesStoreBuildLog.Outcome.SUCCESS,
+            timezone.now() - TimeseriesStoreBuildLog.RETENTION - timedelta(days=1),
+        )
+
+        collect_timeseries_store_garbage.apply(throw=True)
+
+        kept = set(TimeseriesStoreBuildLog.objects.values_list("pk", flat=True))
+        self.assertIn(recent.pk, kept)
+        self.assertNotIn(old.pk, kept)
