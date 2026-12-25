@@ -171,6 +171,8 @@ def needs_update(store) -> bool:
     """Whether the store has a closed run (or, for a Collection without runs, an
     ended period), a kept Variable or a left-out one still to write or drop, or a
     rewrite in another chunk to begin or carry on (#915)."""
+    if periods.keeps_periods(store.collection) and not store.committed_snapshot_id:
+        return periods.needs_update(store)  # its Variables are written with its first period: until then, none is late
     if set(store.held_variables) != written_variables(store) or needs_rewrite(store):
         return True
     if periods.keeps_periods(store.collection):
