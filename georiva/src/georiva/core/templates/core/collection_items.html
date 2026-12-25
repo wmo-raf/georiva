@@ -624,7 +624,7 @@
                             {{ item.time_label }}
                             {% if item.reference_time %}
                                 <span class="help-text ci-horizon-note">
-                                    (+{{ item.horizon_hours|floatformat:0 }}h)
+                                    ({{ item.lead_label }})
                                 </span>
                             {% endif %}
                         </td>

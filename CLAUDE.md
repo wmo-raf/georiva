@@ -45,6 +45,8 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   addresses.py, auth_view.py, config_view.py, palette_cache.py,
 │   │                         #   remote_assets.py (where Titiler finds a Remote asset, ADR 0043, or a Store
 │   │                         #   asset's store, array and pins, ADR 0044 §9)
+│   ├── lead_times.py         # A lead time written out exactly: `lead_label` ("+1h30min"; an Item's own is `item.lead_label`)
+│   │                         #   and `iso_duration` ("PT1H30M") — never round one to hours
 │   ├── raster_crs.py         # The CRS a collection's rasters are in, asked of its Items; `Collection.crs` is the extent's
 │   ├── extent_recalculation.py # After Items are deleted, asks once per commit for the extent of what is left
 │   ├── grids.py              # The grid is each Asset's (`Asset.grid`, `Asset.extent`); `settle` makes the Item say

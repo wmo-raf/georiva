@@ -10,9 +10,10 @@ offers the feed's Run now: a fix takes effect when the store is asked again.
 """
 
 from dataclasses import dataclass
-from datetime import timedelta
 
 from django.urls import reverse
+
+from georiva.core.lead_times import lead_label
 
 #: How many missing steps a row names before it counts the rest.
 NAMED_STEPS = 12
@@ -45,11 +46,6 @@ class Shortfall:
     #: The harvest feed the run's collection is harvested by, for its Run now; or None.
     feed: object = None
     run_now_url: str = ""
-
-
-def lead_label(lead: timedelta) -> str:
-    hours = lead.total_seconds() / 3600
-    return f"+{hours:g}h"
 
 
 def declared_label(declared) -> str:

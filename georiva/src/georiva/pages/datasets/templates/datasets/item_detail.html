@@ -54,7 +54,7 @@
                                 </span>
                                 <span class="gr-item-meta-chip">
                                     <i class="bi bi-clock"></i>
-                                    +{{ item.horizon_hours|floatformat:0 }}h
+                                    {{ item.lead_label }}
                                 </span>
                             {% endif %}
                             {% if collection.time_resolution %}
@@ -207,7 +207,7 @@
                             </div>
                             <div class="gr-map-time-row">
                                 <dt>{% trans "Lead" %}</dt>
-                                <dd>+{{ item.horizon_hours|default:0|floatformat:0 }}h</dd>
+                                <dd>{{ item.lead_label }}</dd>
                             </div>
                         {% endif %}
                     </dl>
