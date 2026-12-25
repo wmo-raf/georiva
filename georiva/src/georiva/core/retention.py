@@ -7,8 +7,14 @@ still arriving, or closed without a file its fetches declared, is kept, and so i
 before it until the new one is complete (ADR 0026). A forecast a per-run product makes has
 no run records: its product's units say which of its runs are whole.
 
-``prune`` deletes those Items; ``retained_items_q`` says which are kept, for whoever holds
-rows that follow them (area statistics); ``retires`` tells whether a file's Items fall
+Two questions, kept apart. **What do the settings keep?** ``Kept`` answers, and through it
+``is_pruned``, ``prunes_past``, ``retained_items_q`` and ``releases``: of any forecast,
+harvested ones included. **Does core delete the rest?** ``prunable_collections``,
+``is_prunable``, ``prune`` and ``retires``: of every forecast but a harvested one, whose
+harvest carries the settings out itself, on its own rows (ADR 0042 §14, #817).
+
+``prune`` deletes what is not kept; ``retained_items_q`` says which Items are, for whoever
+holds rows that follow them (area statistics); ``retires`` tells whether a file's Items fall
 under the same rule, so the Sweep does not take a pruned file for data lost and ingest it
 again, for the next prune to delete. One module holds the rule so they cannot drift.
 """
@@ -16,49 +22,110 @@ again, for the next prune to delete. One module holds the rule so they cannot dr
 from __future__ import annotations
 
 from datetime import datetime
+from functools import cached_property
 
 from django.db.models import Exists, OuterRef, Q
 
 from georiva.core.models import Collection, Item
 
-# The rule, in two halves: what a collection says of itself, and whether a Harvest feed owns
-# it. A harvested collection is pruned only by its harvest — its Rolling window and Mirror
-# are its retention, one owner per collection's rows (ADR 0042 §14).
 _ACTIVE_FORECAST = {"is_forecast": True, "is_active": True}
 _HARVESTED = {"feed_links__data_feed__harvestfeed__isnull": False}
 
 
 def prunable_collections():
-    """The collections retention prunes: active forecasts that do not keep their past
+    """The collections core prunes: active forecasts that do not keep their past
     forecasts, or keep their latest run only, and that no Harvest feed owns."""
     prunes = Q(retain_past_forecasts=False) | Q(retain_latest_run_only=True)
     return Collection.objects.filter(prunes, **_ACTIVE_FORECAST).exclude(**_HARVESTED)
 
 
-def is_pruned(collection) -> bool:
-    """Whether retention prunes ``collection``: the rule of ``prunable_collections``,
-    on one collection in hand.
+def is_prunable(collection) -> bool:
+    """Whether core prunes ``collection``: the rule of ``prunable_collections``, on one in hand.
     The collection's own attributes are read first, so most collections cost no query."""
+    return is_pruned(collection) and not is_harvested(collection)
+
+
+def is_harvested(collection) -> bool:
+    """Whether a Harvest feed fills ``collection``, and so carries its settings out."""
+    return Collection.objects.filter(pk=collection.pk, **_HARVESTED).exists()
+
+
+def is_pruned(collection) -> bool:
+    """Whether the settings of ``collection`` drop anything, whoever is to delete it."""
     if collection.retain_past_forecasts and not collection.retain_latest_run_only:
         return False
-    return _is_retentions(collection)
+    return all(getattr(collection, name) == value for name, value in _ACTIVE_FORECAST.items())
 
 
 def prunes_past(collection) -> bool:
-    """Whether retention deletes the Items of ``collection`` whose valid time has passed. A
-    reader that hides what retention will remove for its age asks this, not ``is_pruned``: a
+    """Whether the Items of ``collection`` whose valid time has passed are deleted. A
+    reader that hides what is to be removed for its age asks this, not ``is_pruned``: a
     collection may keep its latest run only, and that run's past steps with it."""
-    return not collection.retain_past_forecasts and _is_retentions(collection)
+    return not collection.retain_past_forecasts and is_pruned(collection)
 
 
-def _is_retentions(collection) -> bool:
-    """Whether ``collection`` is one retention may prune at all."""
-    if any(getattr(collection, name) != value for name, value in _ACTIVE_FORECAST.items()):
-        return False
-    return not Collection.objects.filter(pk=collection.pk, **_HARVESTED).exists()
+class Kept:
+    """What the settings of ``collection`` keep at ``now``. Each answer is read once, when first
+    asked for, so one that has to hold as rows change is asked of another ``Kept``.
+
+    ``among``, reference times, are the only runs that may count as the latest: a harvest gives
+    those it holds whole itself, since another feed may have closed one it does not.
+    """
+
+    def __init__(self, collection, now: datetime, *, among=None):
+        self.collection = collection
+        self.now = now
+        self._among = among
+
+    @property
+    def since(self) -> datetime | None:
+        """The valid time before which nothing is kept; ``None`` where age drops nothing."""
+        return self.now if prunes_past(self.collection) else None
+
+    @cached_property
+    def latest_run(self) -> datetime | None:
+        """The run whose older ones are not kept; ``None`` where no run is dropped for another."""
+        if not is_pruned(self.collection) or not self.collection.retain_latest_run_only:
+            return None
+        return _latest_run(self.collection, self.now, among=self._among)
+
+    @cached_property
+    def replaced_before(self) -> datetime | None:
+        """The newest run that is the latest, or was complete once and is open again or has a
+        longer plan since. Nothing is deleted on that, but what older runs lost stays lost."""
+        if not is_pruned(self.collection) or not self.collection.retain_latest_run_only:
+            return None
+        found = [self.latest_run, _latest_run_once(self.collection, self.now)]
+        return max((run for run in found if run is not None), default=None)
+
+    def is_past(self, time: datetime | None) -> bool:
+        return self.since is not None and time is not None and time < self.since
+
+    def drops(self, reference_time: datetime | None, time: datetime | None) -> bool:
+        """Whether an Item at ``time``, of the run at ``reference_time``, is to be deleted."""
+        return self.is_past(time) or _is_older(reference_time, self.latest_run)
+
+    def dropped(self, reference_time: datetime | None, time: datetime | None) -> bool:
+        """Whether one that is not there was dropped, and is not to be brought back."""
+        return self.drops(reference_time, time) or _is_older(reference_time, self.replaced_before)
+
+    def q(self, prefix: str = "") -> Q | None:
+        """The ``Q`` over an Item's time fields matching what is kept; ``None`` when all is."""
+        kept = Q()
+        if self.since is not None:
+            kept &= Q(**{f"{prefix}time__gte": self.since})
+        if self.latest_run is not None:
+            kept &= Q(**{f"{prefix}reference_time__gte": self.latest_run}) | Q(
+                **{f"{prefix}reference_time__isnull": True}
+            )
+        return kept or None
 
 
-def _latest_run(collection, now: datetime) -> datetime | None:
+def _is_older(reference_time: datetime | None, run: datetime | None) -> bool:
+    return reference_time is not None and run is not None and reference_time < run
+
+
+def _latest_run(collection, now: datetime, *, among=None) -> datetime | None:
     """The reference time of the run *Keep the latest run only* holds: older ones are not kept.
 
     The newest complete run with an Item retention does not delete for its age; ``None``, so
@@ -68,12 +135,14 @@ def _latest_run(collection, now: datetime) -> datetime | None:
     Of a forecast a per-run product makes, it is the newest run whose units have ended with every
     output it was to give. In a collection with neither run records nor such a product (the outputs
     kept of a deleted one, files from before runs were recorded) no run is known to be complete.
-    None is arriving there either: every file a run brings records it.
+    None is arriving there either: every file a run brings records it. ``among`` narrows which count.
     """
     from georiva.ingestion.models import RunIngestion
     from georiva.ingestion.run_closers import runs_closed_without_declared_files
 
     held = _held(collection, now)
+    if among is not None:
+        held = held.filter(reference_time__in=list(among))
     if _is_made_per_run(collection):
         return max(_whole_runs(collection, held, now), default=None)
     runs = RunIngestion.objects.filter(collection=collection)
@@ -110,42 +179,30 @@ def _held(collection, now: datetime):
     return held if collection.retain_past_forecasts else held.filter(time__gte=now)
 
 
-def _was_replaced(collection, reference_time: datetime, now: datetime) -> bool:
-    """Whether a newer run retired the one at ``reference_time`` though it is not the latest
-    complete one now: it was complete once, and is open again or its plan has grown since.
-    Nothing is deleted on that, but what was deleted when it was complete stays retired."""
+def _latest_run_once(collection, now: datetime) -> datetime | None:
+    """The newest run that was complete at some time, though it may be open again or its plan have grown since."""
     from georiva.ingestion.models import RunIngestion
     from georiva.ingestion.run_closers import was_whole_at_a_close
 
     if _is_made_per_run(collection):
-        once = _whole_runs(collection, _held(collection, now), now, once=True)
-        return any(run > reference_time for run in once)
-    newer = RunIngestion.objects.filter(
+        return max(_whole_runs(collection, _held(collection, now), now, once=True), default=None)
+    closed_once = RunIngestion.objects.filter(
         Exists(_held(collection, now).filter(reference_time=OuterRef("reference_time"))),
         Q(status=RunIngestion.COMPLETE_STATUS) | Q(revision__gt=0),
         collection=collection,
-        reference_time__gt=reference_time,
     ).select_related("collection__catalog__organisation")
-    return any(was_whole_at_a_close(run) for run in newer.order_by("-reference_time"))
+    return next(
+        (run.reference_time for run in closed_once.order_by("-reference_time") if was_whole_at_a_close(run)), None
+    )
 
 
 def retained_items_q(collection, now: datetime, prefix: str = "") -> Q | None:
     """The ``Q`` over an Item's time fields matching what the settings of ``collection`` keep;
     ``None`` when they keep everything. ``prefix`` is the path to the Item (``"item__"``).
 
-    It reads the settings only: whether retention, rather than a harvest, is to carry them
-    out is ``is_pruned``'s to say.
+    Whether core, rather than a harvest, is to carry them out is ``is_prunable``'s to say.
     """
-    if not collection.is_forecast:
-        return None
-    kept = Q()
-    if not collection.retain_past_forecasts:
-        kept &= Q(**{f"{prefix}time__gte": now})
-    if collection.retain_latest_run_only:
-        latest = _latest_run(collection, now)
-        if latest is not None:
-            kept &= Q(**{f"{prefix}reference_time__gte": latest}) | Q(**{f"{prefix}reference_time__isnull": True})
-    return kept or None
+    return Kept(collection, now).q(prefix)
 
 
 def prune(collection, now: datetime) -> int:
@@ -160,13 +217,14 @@ def prune(collection, now: datetime) -> int:
 def releases(
     collection, *, time: datetime, reference_time: datetime | None, now: datetime, is_held: bool = False
 ) -> bool:
-    """Whether an Item of ``collection`` at ``time``, of the run at ``reference_time``, is one retention deletes
-    by ``now``: ``prune``'s rule or, for a harvested forecast, its feed's Rolling window (ADR 0044 §7). One that
-    is missing was then deleted for its age, not because it was wrong.
+    """Whether an Item of ``collection`` at ``time``, of the run at ``reference_time``, is one deleted by ``now``
+    because of its settings, by core or by its harvest, or, for a harvested forecast, by its feed's Rolling window
+    (ADR 0044 §7). One that is missing was then deleted for its age, not because it was wrong.
 
     ``is_held`` says the Item is still there. A newer run that was complete once and is not now deleted
     the missing ones of an older run, and deletes none that is left."""
-    if _retires(collection, time, reference_time, now, or_did=not is_held):
+    kept = Kept(collection, now)
+    if kept.drops(reference_time, time) or (not is_held and kept.dropped(reference_time, time)):
         return True
     if reference_time is None:
         return False
@@ -177,24 +235,11 @@ def releases(
 
 
 def retires(collection, *, valid_time_end: datetime | None, reference_time: datetime | None, now: datetime) -> bool:
-    """Whether retention removes every Item a file produced in ``collection``.
+    """Whether core removes every Item a file produced in ``collection``.
 
     ``valid_time_end`` is the file's last valid time. Without it nothing can be said of its
     age. Where nothing can be said the answer is no — the Sweep then re-ingests as it would
-    for data lost.
+    for data lost. So it is of a harvested collection: its harvest removes its own rows, and
+    those a file wrote there are not.
     """
-    return _retires(collection, valid_time_end, reference_time, now, or_did=True)
-
-
-def _retires(collection, valid_time_end, reference_time, now, *, or_did: bool) -> bool:
-    """:func:`retires`; ``or_did`` counts a run a newer one replaced before it was opened again."""
-    if not is_pruned(collection):
-        return False
-    if not collection.retain_past_forecasts and valid_time_end is not None and valid_time_end < now:
-        return True
-    if collection.retain_latest_run_only and reference_time is not None:
-        latest = _latest_run(collection, now)
-        if latest is not None and reference_time < latest:
-            return True
-        return or_did and _was_replaced(collection, reference_time, now)
-    return False
+    return is_prunable(collection) and Kept(collection, now).dropped(reference_time, valid_time_end)

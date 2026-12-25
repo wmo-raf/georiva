@@ -1,0 +1,549 @@
+"""
+A harvested collection's forecast settings, which its harvest carries out (#817, ADR 0042 §14).
+
+*Keep past forecasts* off and *Keep the latest run only* on each keep less than the feed's
+window; core's own cleanup still removes nothing here. The only fake is the Upstream.
+"""
+
+from datetime import timedelta
+from importlib import import_module
+from unittest import mock
+
+from django.apps import apps
+from django.contrib.auth import get_user_model
+from django.test import TestCase
+from django.urls import reverse
+from django.utils import timezone
+
+from georiva.core import retention
+from georiva.core.models import Asset, Catalog, Collection, Item
+from georiva.core.tasks import prune_forecast_items
+from georiva.harvest import harvester
+from georiva.harvest.models import HarvestFeed, UpstreamShape, VariableMapping
+from georiva.harvest.tasks import run_harvest
+from georiva.ingestion.models import RunIngestion
+from georiva.organisations.testing import dial_org
+from georiva.sources.models import DataFeedCollectionLink, FetchRun
+
+from .support import ASSET_HOST, HarvestFeedMixin
+from .test_store_harvest import CATALOG, STORE, STORE_HOST, hours
+from .test_store_runs import STEPS, StoreRunsMixin
+
+
+def keep(collection, *, past=True, latest_only=False, **more):
+    Collection.objects.filter(pk=collection.pk).update(
+        retain_past_forecasts=past, retain_latest_run_only=latest_only, **more
+    )
+
+
+class _Settings(StoreRunsMixin):
+    def keep(self, **settings):
+        keep(self.feed.collection, **settings)
+
+    def leads(self, run=None, variable=None):
+        return [lead for of, lead in self.steps(variable) if of == (run or self.run)]
+
+    def runs_held(self):
+        return sorted({run for run, _lead in self.steps()})
+
+
+class LatestRunOnlyTests(_Settings, TestCase):
+    def setUp(self):
+        super().setUp()
+        self.keep(latest_only=True)
+        self.newer = self.run + hours(6)
+        self.hold_run("temperature_2m")
+        self.harvest()
+
+    def test_the_older_run_goes_in_the_harvest_that_completes_the_newer(self):
+        self.hold("temperature_2m", 0, 3, run=self.newer)
+        self.harvest()
+        self.assertEqual(self.runs_held(), [self.run, self.newer])
+
+        self.hold("temperature_2m", 6, run=self.newer)
+        result = self.harvest()
+
+        self.assertEqual(self.runs_held(), [self.newer])
+        self.assertEqual(result.removed, STEPS)
+        self.assertFalse(Item.objects.filter(reference_time=self.run).exists())
+
+    def test_the_dropped_run_loses_its_record(self):
+        self.hold_run("temperature_2m", run=self.newer)
+
+        self.harvest()
+
+        self.assertIsNone(self.record())
+        self.assertTrue(self.record(self.newer).is_complete)
+
+    def test_the_dropped_run_is_neither_asked_about_nor_indexed_again(self):
+        self.hold_run("temperature_2m", run=self.newer)
+        self.harvest()
+
+        for recheck in (False, True):
+            with self.subTest(recheck=recheck):
+                self.upstream.runs_asked.clear()
+                result = self.harvest(recheck=recheck)
+
+                self.assertEqual(self.upstream.runs_asked, [{self.newer} if recheck else set()])
+                self.assertEqual((result.indexed, result.removed), (0, 0))
+                self.assertEqual(self.runs_held(), [self.newer])
+
+    def test_a_run_open_again_drops_nothing_and_what_it_replaced_stays_away(self):
+        self.hold_run("temperature_2m", run=self.newer)
+        self.harvest()
+        self.upstream.release("temperature_2m", self.newer + hours(3), run=self.newer)
+
+        self.harvest(recheck=True)
+        self.harvest()
+
+        self.assertTrue(self.record(self.newer).is_open)
+        self.assertEqual(self.runs_held(), [self.newer])
+        self.assertIsNone(self.record())
+
+    def test_an_older_run_still_here_when_the_newer_opens_again_is_kept(self):
+        self.keep(latest_only=False)
+        self.hold_run("temperature_2m", run=self.newer)
+        self.harvest()
+        self.upstream.release("temperature_2m", self.newer + hours(3), run=self.newer)
+        self.keep(latest_only=True)
+
+        self.harvest(recheck=True)
+
+        # Complete as the harvest began, open as it ended: the end is what counts.
+        self.assertTrue(self.record(self.newer).is_open)
+        self.assertEqual(self.leads(), [0, 3, 6])
+        self.assertTrue(self.record().is_complete)
+
+        self.harvest()
+        self.assertEqual(self.leads(), [0, 3, 6])
+        self.assertEqual((self.record().is_complete, self.record().revision), (True, 0))
+
+    def test_what_is_gone_upstream_of_such_a_run_still_goes(self):
+        self.test_an_older_run_still_here_when_the_newer_opens_again_is_kept()
+        self.upstream.release("temperature_2m", self.run + hours(3), run=self.run)
+
+        self.harvest(recheck=True)
+
+        self.assertEqual(self.leads(), [0, 6])
+
+    def test_a_late_older_run_is_not_indexed(self):
+        self.hold_run("temperature_2m", run=self.newer)
+        self.harvest()
+        self.hold_run("temperature_2m", run=self.run + hours(3))
+
+        self.harvest()
+
+        self.assertEqual(self.runs_held(), [self.newer])
+
+    def test_unticking_it_brings_the_older_run_back(self):
+        self.hold_run("temperature_2m", run=self.newer)
+        self.harvest()
+        self.keep(latest_only=False)
+
+        self.harvest()
+
+        self.assertEqual(self.runs_held(), [self.run, self.newer])
+        self.assertTrue(self.record().is_complete)
+
+    def test_unticked_while_a_harvest_runs_nothing_goes(self):
+        self.hold_run("temperature_2m", run=self.newer)
+        real = harvester.runs.keep_runs
+
+        def unticking(*args, **kwargs):
+            self.keep(latest_only=False)
+            return real(*args, **kwargs)
+
+        with mock.patch.object(harvester.runs, "keep_runs", unticking):
+            self.harvest()
+
+        self.assertEqual(self.runs_held(), [self.run, self.newer])
+
+    def test_a_cancelled_harvest_drops_nothing(self):
+        dial_org(self.client, self.organisation.slug)
+        self.client.force_login(get_user_model().objects.create_superuser("root", "r@x.com", "pw"))
+        self.hold_run("temperature_2m", run=self.newer)
+        real = harvester.runs.keep_runs
+
+        def pressing(*args, **kwargs):
+            run = FetchRun.objects.get(status="running")
+            self.client.post(reverse("data_feed_fetch_run_cancel", args=[self.feed.pk, run.pk]))
+            return real(*args, **kwargs)
+
+        with mock.patch.object(harvester.runs, "keep_runs", pressing):
+            self.harvest()
+
+        self.assertEqual(self.runs_held(), [self.run, self.newer])
+
+    def test_a_harvest_that_could_not_list_drops_nothing(self):
+        self.keep(latest_only=False)
+        self.hold_run("temperature_2m", run=self.newer)
+        self.harvest()
+        self.keep(latest_only=True)
+        self.upstream.store_unreachable = "connection reset"
+
+        self.harvest()
+
+        self.assertEqual(self.runs_held(), [self.run, self.newer])
+
+    def test_core_removes_nothing(self):
+        self.keep(latest_only=False)
+        self.hold_run("temperature_2m", run=self.newer)
+        self.harvest()
+        self.keep(past=False, latest_only=True)
+
+        prune_forecast_items()
+
+        self.assertEqual(self.runs_held(), [self.run, self.newer])
+
+    def test_an_inactive_collection_keeps_everything(self):
+        self.keep(latest_only=True, is_active=False)
+        self.hold_run("temperature_2m", run=self.newer)
+
+        self.harvest()
+
+        self.assertEqual(self.runs_held(), [self.run, self.newer])
+
+    def test_the_rolling_window_still_removes_the_latest_run(self):
+        with mock.patch("django.utils.timezone.now", return_value=self.run + timedelta(days=3, hours=1)):
+            self.harvest()
+
+        self.assertEqual(self.runs_held(), [])
+
+
+class PastForecastsTests(_Settings, TestCase):
+    """A run that began four hours ago: its steps at 0 and 3 hours are past, the one at 6 is to come."""
+
+    def setUp(self):
+        super().setUp()
+        self.run = timezone.now().replace(minute=0, second=0, microsecond=0) - hours(4)
+        self.keep(past=False)
+
+    def harvest_later(self, n, **kwargs):
+        with mock.patch("django.utils.timezone.now", return_value=self.run + hours(n)):
+            return self.harvest(**kwargs)
+
+    def test_past_steps_go_and_the_run_stays_complete(self):
+        self.keep(past=True)
+        self.hold_run("temperature_2m")
+        self.harvest()
+        self.keep(past=False)
+
+        for recheck in (False, True):
+            with self.subTest(recheck=recheck):
+                self.harvest(recheck=recheck)
+
+                record = self.record()
+                self.assertEqual(self.leads(), [6])
+                self.assertEqual((record.is_complete, record.revision, record.shortfall), (True, 0, {}))
+
+    def test_a_run_whose_past_steps_went_is_still_settled(self):
+        self.hold_run("temperature_2m")
+        self.harvest()
+        self.upstream.runs_asked.clear()
+
+        self.harvest()
+
+        self.assertEqual(self.upstream.runs_asked, [set()])
+
+    def test_a_run_indexed_late_is_complete_without_its_past_steps(self):
+        self.hold_run("temperature_2m")
+
+        self.harvest()
+
+        self.assertEqual(self.leads(), [6])
+        self.assertTrue(self.record().is_complete)
+
+    def test_the_same_run_without_a_step_to_come_is_short_of_that_one_only(self):
+        # It holds a later step than the one missing, so that it has a row at all.
+        self.upstream.steps_per_run = 4
+        self.hold("temperature_2m", 0, 3, 9)
+
+        self.harvest()
+
+        record = self.record()
+        self.assertTrue(record.is_open)
+        self.assertEqual(record.shortfall_by_variable(), {self.temperature.pk: [hours(6)]})
+
+    def test_a_run_wholly_past_keeps_its_closed_record_and_is_not_asked_about(self):
+        self.hold_run("temperature_2m")
+        self.harvest()
+
+        self.harvest_later(8)
+        self.upstream.runs_asked.clear()
+        self.harvest_later(9)
+
+        self.assertEqual(self.leads(), [])
+        self.assertEqual((self.record().is_complete, self.record().revision), (True, 0))
+        self.assertEqual(self.upstream.runs_asked, [set()])
+
+    def test_ticking_it_brings_back_what_the_window_holds(self):
+        self.hold_run("temperature_2m")
+        self.harvest()
+        self.keep(past=True)
+
+        self.harvest()
+
+        self.assertEqual(self.leads(), [0, 3, 6])
+        self.assertEqual((self.record().is_complete, self.record().revision), (True, 0))
+
+    def test_a_cancelled_harvest_drops_none(self):
+        self.keep(past=True)
+        self.hold_run("temperature_2m")
+        self.harvest()
+        self.keep(past=False)
+        with mock.patch("georiva.sources.models.FetchRun.cancel_asked", return_value=True):
+            self.harvest()
+
+        self.assertEqual(self.leads(), [0, 3, 6])
+
+    def test_with_both_settings_a_newer_run_replaces_what_is_left_of_the_older(self):
+        self.keep(past=False, latest_only=True)
+        self.hold_run("temperature_2m")
+        self.harvest()
+        newer = self.run + hours(3)
+        self.hold_run("temperature_2m", run=newer)
+
+        self.harvest()
+
+        self.assertEqual((self.runs_held(), self.leads(newer)), ([newer], [3, 6]))
+        self.assertIsNone(self.record())
+
+
+class SeveralFeedsTests(_Settings, TestCase):
+    """Two feeds fill one collection, each its own Variable. The rule is the collection's; each harvest
+    removes its own rows, and only for a run it holds whole itself."""
+
+    def setUp(self):
+        super().setUp()
+        catalog = Catalog.objects.create(
+            organisation=self.organisation, name="Wind", slug="wind", file_format=Catalog.FileFormat.ZARR
+        )
+        self.other = HarvestFeed.objects.create(
+            name="Wind upstream",
+            catalog=catalog,
+            upstream_url=CATALOG,
+            upstream_collection_id="noaa-gfs-forecast-virtual",
+            upstream_shape=UpstreamShape.STORE,
+            store_href=STORE,
+            asset_hosts=[STORE_HOST],
+            **self.feed_fields,
+        )
+        self.wind = self.map_variable("wind_u_10m", "wind-u-10m")
+        VariableMapping.objects.get(variable=self.wind).delete()
+        VariableMapping.objects.create(feed=self.other, asset_key="wind_u_10m", variable=self.wind)
+        DataFeedCollectionLink.objects.create(data_feed=self.other, collection=self.feed.collection)
+        self.keep(latest_only=True)
+        self.newer = self.run + hours(6)
+        self.hold_run("temperature_2m")
+        self.hold_run("wind_u_10m")
+        self.harvest()
+        self.harvest_other()
+
+    def harvest_other(self):
+        return harvester.harvest(self.other, upstream=self.upstream)
+
+    def test_each_removes_its_own_rows(self):
+        self.hold_run("temperature_2m", run=self.newer)
+        self.hold_run("wind_u_10m", run=self.newer)
+
+        self.harvest()
+
+        self.assertEqual(self.leads(), [])
+        self.assertEqual(self.leads(variable=self.wind), [0, 3, 6])
+
+        self.harvest_other()
+        self.assertEqual(self.leads(variable=self.wind), [])
+
+        # The Items are the first feed's, which removes them, and the record with them, once empty.
+        self.harvest()
+        self.assertFalse(Item.objects.filter(reference_time=self.run).exists())
+        self.assertIsNone(self.record())
+
+    def test_a_run_whole_for_one_feed_drops_nothing_of_the_others(self):
+        self.hold_run("temperature_2m", run=self.newer)
+        self.hold("wind_u_10m", 0, run=self.newer)
+        self.harvest()
+
+        self.harvest_other()
+
+        self.assertEqual(self.leads(variable=self.wind), [0, 3, 6])
+
+    def test_nor_does_one_the_other_feed_closes_as_this_one_ends(self):
+        self.hold("wind_u_10m", 0, run=self.newer)
+        real = harvester.runs.keep_runs
+
+        def closed_meanwhile(*args, **kwargs):
+            complete = real(*args, **kwargs)
+            self.record(self.newer).close(RunIngestion.Closer.STORE_HELD)
+            return complete
+
+        with mock.patch.object(harvester.runs, "keep_runs", closed_meanwhile):
+            self.harvest_other()
+
+        self.assertEqual(self.leads(variable=self.wind), [0, 3, 6])
+
+
+class ItemsFeedTests(HarvestFeedMixin, TestCase):
+    """A feed of COGs has no runs. Its settings act where its collection is a forecast: on valid time."""
+
+    def setUp(self):
+        super().setUp()
+        self.map_variable("rainfall")
+        self.today = timezone.now().replace(minute=0, second=0, microsecond=0)
+        for n in (-2, -1, 1, 2):
+            self.upstream.add_item(self.today + timedelta(days=n), {"rainfall": f"{ASSET_HOST}/{n}.tif"})
+        self.collection = self.feed.collection
+
+    def days(self):
+        times = Item.objects.values_list("time", flat=True)
+        return sorted(round((when - self.today) / timedelta(days=1)) for when in times)
+
+    def test_past_items_go_and_are_not_indexed_again(self):
+        keep(self.collection, is_forecast=True)
+        self.harvest()
+        self.assertEqual(self.days(), [-2, -1, 1, 2])
+        keep(self.collection, past=False)
+
+        self.assertEqual(self.harvest().removed, 2)
+        self.assertEqual(self.harvest().indexed, 0)
+
+        self.assertEqual(self.days(), [1, 2])
+
+    def test_stac_hides_what_the_next_harvest_removes(self):
+        dial_org(self.client, self.feed.catalog.organisation.slug)
+        keep(self.collection, is_forecast=True, visibility=Collection.Visibility.PUBLIC)
+        self.harvest()
+        listing = reverse("stac:items", args=["chirps", "chirps-daily", "rain"])
+        self.assertEqual(len(self.client.get(listing).json()["features"]), 4)
+
+        keep(self.collection, past=False)
+
+        self.assertEqual(len(self.client.get(listing).json()["features"]), 2)
+
+    def test_they_come_back_once_past_forecasts_are_kept(self):
+        keep(self.collection, past=False, is_forecast=True)
+        self.harvest()
+        self.assertEqual(self.days(), [1, 2])
+        keep(self.collection)
+
+        self.harvest()
+
+        self.assertEqual(self.days(), [-2, -1, 1, 2])
+
+    def test_a_collection_that_is_no_forecast_keeps_everything(self):
+        keep(self.collection, past=False, latest_only=True)
+
+        self.harvest()
+        self.harvest()
+
+        self.assertEqual(self.days(), [-2, -1, 1, 2])
+
+    def test_the_latest_run_setting_drops_nothing_of_items_with_no_run(self):
+        keep(self.collection, latest_only=True, is_forecast=True)
+        self.harvest()
+        run, _ = RunIngestion.record_file(self.collection, self.today)
+        Item.objects.create(collection=self.collection, time=self.today + hours(6), reference_time=self.today)
+        run.close(RunIngestion.Closer.MANUAL)
+
+        self.assertEqual(self.harvest().removed, 0)
+
+    def test_a_local_copy_and_a_row_not_the_feeds_stay(self):
+        keep(self.collection, is_forecast=True)
+        self.harvest()
+        copied, foreign = Asset.objects.order_by("item__time")[:2]
+        Asset.objects.filter(pk=copied.pk).update(href="kenya/chirps/chirps-daily/rain/copied.tif")
+        Asset.objects.filter(pk=foreign.pk).update(harvested_by=None)
+        keep(self.collection, past=False)
+
+        self.assertEqual(self.harvest().removed, 0)
+        prune_forecast_items()
+
+        self.assertEqual(self.days(), [-2, -1, 1, 2])
+
+
+class WhoIsAskedTests(_Settings, TestCase):
+    """What the settings drop is one question; whether core is to delete it is another."""
+
+    def test_the_settings_answer_for_a_harvested_collection_and_core_leaves_it_alone(self):
+        self.keep(past=False)
+        collection = self.feed.collection
+
+        self.assertTrue(retention.is_pruned(collection))
+        self.assertTrue(retention.prunes_past(collection))
+        self.assertFalse(retention.is_prunable(collection))
+        self.assertNotIn(collection, retention.prunable_collections())
+
+    def test_a_missing_step_was_dropped_but_a_file_of_the_collection_is_not_retired(self):
+        self.keep(past=False)
+        past = timezone.now() - hours(1)
+        asked = {"reference_time": self.run, "now": timezone.now()}
+
+        self.assertTrue(retention.releases(self.feed.collection, time=past, **asked))
+        self.assertFalse(retention.retires(self.feed.collection, valid_time_end=past, **asked))
+
+    def test_a_feed_deleted_leaves_its_forecast_as_it_is_with_past_forecasts_kept(self):
+        """Core takes over then, by the same settings."""
+        self.hold_run("temperature_2m")
+        self.harvest()
+        collection = self.feed.collection
+        # By hand: deleting it in the admin deletes its catalog and all its data.
+        DataFeedCollectionLink.objects.filter(data_feed=self.feed).delete()
+        self.assertFalse(retention.is_harvested(collection))
+
+        prune_forecast_items()
+
+        self.assertEqual(Item.objects.filter(collection=collection).count(), STEPS)
+
+
+class StartsWithPastForecastsKeptTests(_Settings, TestCase):
+    def test_a_newly_harvested_forecast(self):
+        self.assertTrue(self.feed.collection.is_forecast)
+        self.assertTrue(self.feed.collection.retain_past_forecasts)
+        self.assertFalse(self.feed.collection.retain_latest_run_only)
+
+    def test_a_forecast_already_there_that_a_feed_is_given(self):
+        catalog = Catalog.objects.create(
+            organisation=self.organisation, name="Rain", slug="rain", file_format=Catalog.FileFormat.GEOTIFF
+        )
+        there = Collection.objects.create(catalog=catalog, slug="rain", name="Rain", is_forecast=True)
+        feed = HarvestFeed.objects.create(
+            name="Rain", catalog=catalog, upstream_url=CATALOG, upstream_collection_id="rain"
+        )
+
+        self.assertEqual(feed.ensure_collection(), there)
+        there.refresh_from_db()
+        self.assertTrue(there.retain_past_forecasts)
+
+    def test_a_choice_made_since_stands_when_the_feed_is_saved(self):
+        self.keep(past=False)
+
+        self.feed.save()
+        self.feed.ensure_collection()
+
+        self.assertFalse(Collection.objects.get(pk=self.feed.collection.pk).retain_past_forecasts)
+
+    def test_the_upgrade_keeps_them_in_every_harvested_collection_and_changes_nothing_else(self):
+        self.keep(past=False, latest_only=True)
+        elsewhere = Collection.objects.create(
+            catalog=self.feed.catalog, slug="own", name="Own", is_forecast=True, retain_past_forecasts=False
+        )
+
+        import_module("georiva.harvest.migrations.0014_keep_past_forecasts_harvested").keep_past_forecasts(apps, None)
+
+        harvested = Collection.objects.get(pk=self.feed.collection.pk)
+        elsewhere.refresh_from_db()
+        self.assertEqual((harvested.retain_past_forecasts, harvested.retain_latest_run_only), (True, True))
+        self.assertFalse(elsewhere.retain_past_forecasts)
+
+
+class ScheduledHarvestTests(_Settings, TestCase):
+    def test_a_scheduled_harvest_carries_them_out_too(self):
+        self.keep(latest_only=True)
+        self.hold_run("temperature_2m")
+        self.harvest()
+        self.hold_run("temperature_2m", run=self.run + hours(6))
+
+        with mock.patch.object(HarvestFeed, "upstream_client", return_value=self.upstream):
+            run_harvest(self.feed.pk)
+
+        self.assertEqual(self.runs_held(), [self.run + hours(6)])

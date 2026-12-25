@@ -21,6 +21,9 @@ Both happen only once the whole window has been listed, and only within the
 Mirror's Jurisdiction (§7) — the assets that bear this feed's Provenance and
 are still Remote. Every other row is left exactly as it is.
 
+It carries out its collection's forecast settings too (§14): what `core.retention`
+says is not kept is not indexed, and is removed last, within the same Jurisdiction.
+
 What the feed keeps local — its materialization window — a harvest does not
 fetch: it sends those Remote assets to the ingestion queue (`materialize`),
 which makes them local and so takes them out of the Jurisdiction (§8).
@@ -35,7 +38,7 @@ from datetime import UTC, timedelta
 from functools import partial
 
 from django.db import transaction
-from django.db.models import Exists, OuterRef, Q
+from django.db.models import Exists, Min, OuterRef, Q
 from django.utils import timezone
 
 from georiva.analysis.zonal_stats.tasks import (
@@ -43,6 +46,7 @@ from georiva.analysis.zonal_stats.tasks import (
     enqueue_harvested_boundary_stats,
     enqueue_lost_boundary_stats,
 )
+from georiva.core import retention
 from georiva.core.extent_recalculation import item_moved, moves_asked_once
 from georiva.core.grids import settle_items
 from georiva.core.machine_plane.remote_assets import publish_variable
@@ -250,14 +254,18 @@ def _index_window(
     # — unless a row still names a store address the feed has since left, or a Variable's
     # mapping has changed since the window was last harvested whole (#1077).
     whole_window = recheck or not reach.is_store or _points_elsewhere(feed, collection, reach, vectors)
-    settled = set() if whole_window else runs.settled_runs(collection, mapped, reach.runs_q())
+    kept = retention.Kept(collection, timezone.now())
+    settled = set() if whole_window else runs.settled_runs(collection, mapped, reach.runs_q(), kept)
+    asked_since = _asked_since(feed, collection, reach, kept)
     progress.phase(LISTING)
     described, undescribed = _description(feed, upstream)
     try:
         if feed.is_store and described is None and undescribed:
             # The catalog was not reached: it was never asked what the store is (#685).
             raise RunStopped(f"source unavailable — {undescribed}")
-        listed, expected, reaches, declared = _listed(feed, upstream, described, reach.window, list(by_array), settled)
+        listed, expected, reaches, declared = _listed(
+            feed, upstream, described, reach.window, list(by_array), settled, asked_since
+        )
     except UpstreamUnreachable as unreachable:
         raise RunStopped(f"source unavailable — {unreachable}") from unreachable
     # An empty window is believed only of a collection something vouched for.
@@ -338,6 +346,9 @@ def _index_window(
             upstream_places.add(place)
 
             mine = jurisdiction.assets.get(place)
+            if kept.drops(*at):
+                # Not indexed, and what is here of it is removed below, once the runs are brought up to date.
+                continue
             if mine is not None:
                 # In the Jurisdiction: re-synced when the item changed upstream, else not written.
                 # Of two upstream items at one time, the first listed speaks for the place.
@@ -353,6 +364,9 @@ def _index_window(
                     published.note(mine.item_pk)
                 if rewritten and backfill and variable.has_area_map:
                     enqueue_harvested_boundary_stats(mine.pk)
+            elif kept.dropped(*at):
+                # Of a run a newer one replaced, which is open again: what is left stays, what went stays away.
+                continue
             elif not indexed.has_asset(at, variable) and not refused(key, asset, item):
                 admitted.append((key, variable, asset))
 
@@ -390,8 +404,9 @@ def _index_window(
 
     # Last, and only here: the window was listed whole and indexed (ADR 0042 §6).
     progress.phase(REMOVING)
-    result.removed += jurisdiction.remove_gone(upstream_times, upstream_places, mapped, settled)
+    result.removed += jurisdiction.remove_gone(upstream_times, upstream_places, mapped, settled, asked_since)
 
+    complete = set()
     if reach.is_store:
         progress.phase(RECORDING)
         fixed = feed.fixed_fields()
@@ -410,9 +425,13 @@ def _index_window(
             for run, (steps, by_array) in expected.items()
             if reach.covers_run(run)
         }
-        runs.keep_runs(collection, mapped, reach.runs_q(), expected=expected, settled=settled)
+        complete = runs.keep_runs(collection, mapped, reach.runs_q(), expected=expected, settled=settled, kept=kept)
         if reach.rolls:
             runs.forget_aged_out(collection, reach.window[0])
+
+    # After the runs are brought up to date: an older run goes once a newer one is complete (#817).
+    if not result.cancel_asked():
+        result.removed += _drop_what_is_not_kept(collection, jurisdiction, kept.now, complete)
 
     # A re-sync rewrites hrefs without saving a row, so the tile server is told
     # once, here, where the window's Remote assets now are (ADR 0043 §3).
@@ -439,6 +458,35 @@ def _index_window(
             enqueue_lost_boundary_stats(collection, jurisdiction.judged_rows(), window=reach.window)
         except Exception:
             logger.exception("Harvest %s: lost boundary statistics could not be re-enqueued", feed.name)
+
+
+def _asked_since(feed, collection, reach: _Reach, kept):
+    """The run whose older ones the store is not asked about, for the collection's
+    settings drop them; `None` when they drop no run. One a newer run replaced,
+    and that is open again now, is asked about while this feed has rows of it."""
+    if kept.replaced_before is None:
+        return None
+    left = _feed_rows(feed).filter(reach.judged_q("item__"), item__collection=collection)
+    left = left.filter(item__reference_time__lt=kept.replaced_before)
+    if kept.latest_run is not None:
+        left = left.filter(item__reference_time__gte=kept.latest_run)
+    oldest = left.aggregate(oldest=Min("item__reference_time"))["oldest"]
+    return oldest or kept.replaced_before
+
+
+def _drop_what_is_not_kept(collection, jurisdiction: _Jurisdiction, now, complete: set) -> int:
+    """Remove what the collection's forecast settings do not keep, of what this
+    harvest may remove (ADR 0042 §14). Returns how many assets went.
+
+    `complete` are the runs this harvest found whole for its own Variables: only
+    such a one replaces an older run's rows. The settings are read again, so one
+    ticked back while the harvest ran is heeded."""
+    collection.refresh_from_db(fields=["is_forecast", "is_active", "retain_past_forecasts", "retain_latest_run_only"])
+    kept = retention.Kept(collection, now, among=complete)
+    removed = jurisdiction.remove_not_kept(kept)
+    if kept.latest_run is not None:
+        runs.forget_aged_out(collection, kept.latest_run)
+    return removed
 
 
 def _keep_harvested_as(as_harvested: dict) -> None:
@@ -513,7 +561,13 @@ def _keep_declared(feed, by_array, declared) -> None:
 
 
 def _listed(
-    feed, upstream, described, window: Window, mapped: list[str], settled: set = frozenset()
+    feed,
+    upstream,
+    described,
+    window: Window,
+    mapped: list[str],
+    settled: set = frozenset(),
+    asked_since=None,
 ) -> tuple[list[UpstreamItem], dict, set, dict]:
     """What the Upstream has in `window`, as items with their assets, how
     many steps a store expects of each run it holds a step of, how far ahead
@@ -522,7 +576,7 @@ def _listed(
     which shape its Upstream is (ADR 0044 §1).
 
     A store has no items. It is asked which steps it holds for the mapped
-    arrays, of every run but the `settled` ones, and each Held step is an item:
+    arrays, of every run but the `settled` ones and those before `asked_since`, and each Held step is an item:
     at its valid time, of its run where the store has runs, with a Store asset
     — the store's address, the array's path and its Selection (#830) — for each
     mapped field held there. A
@@ -549,6 +603,9 @@ def _listed(
         raise RunStopped(
             f"source unavailable — upstream no longer describes as a map: {', '.join(repr(path) for path in missing)}"
         )
+    # Only where every array has runs: of one that has none, the window is on valid time.
+    if asked_since is not None and all("run" in field.axes for field in fields):
+        window = (asked_since if window[0] is None else max(window[0], asked_since), window[1])
     held = (
         list(
             upstream.list_held_steps(
@@ -809,6 +866,13 @@ class _Mine:
         return same_asset and self.extra_fields.get(UPSTREAM_UPDATED) == _updated_stamp(item)
 
 
+def _feed_rows(feed):
+    """The assets in the Jurisdiction of `feed`, of any time: its own, and still Remote (ADR 0042 §7)."""
+    from georiva.core.models import Asset
+
+    return Asset.objects.filter(remote_q(), harvested_by_id=feed.pk)
+
+
 class _Jurisdiction:
     """The feed's Jurisdiction within its window: the assets its Mirror may
     rewrite or remove (ADR 0042 §7).
@@ -855,9 +919,7 @@ class _Jurisdiction:
 
     def _rows(self):
         """Mine, and still Remote: the test every read, rewrite and delete goes through."""
-        from georiva.core.models import Asset
-
-        return Asset.objects.filter(remote_q(), harvested_by_id=self.feed.pk)
+        return _feed_rows(self.feed)
 
     def resync(self, mine: _Mine, asset, item: UpstreamItem, key) -> int:
         """Rewrite one asset from what the Upstream now says of it. Returns how
@@ -933,7 +995,9 @@ class _Jurisdiction:
             self.collection.widen_extent(item.datetime, item.datetime, row.bounds)
             item_moved(row, was)
 
-    def remove_gone(self, upstream_times: set, upstream_places: set, mapped: set, settled: set = frozenset()) -> int:
+    def remove_gone(
+        self, upstream_times: set, upstream_places: set, mapped: set, settled: set = frozenset(), asked_since=None
+    ) -> int:
         """Remove the assets that are gone upstream, and then every item of this
         feed's in the window that is left with no asset of any kind. Returns how
         many assets went.
@@ -942,13 +1006,15 @@ class _Jurisdiction:
         that no longer carries the asset its (still `mapped`) Variable is
         indexed from. For a store that is a step no longer held, and — nothing
         being listed of a run outside the window — every step of a run that has
-        aged out of a Rolling one. A `settled` run was not asked about, and
-        what it holds stands. Call it only with a window that was listed whole.
+        aged out of a Rolling one. A `settled` run was not asked about, nor was
+        one in the window before `asked_since`, and what they hold stands. Call
+        it only with a window that was listed whole.
         """
-        from georiva.core.models import Asset
 
         def gone(at, variable_pk) -> bool:
             if at[0] is not None and at[0] in settled:
+                return False
+            if at[0] is not None and asked_since is not None and at[0] < asked_since and self.reach.covers_step(*at):
                 return False
             if variable_pk in mapped:
                 return at not in upstream_times or (*at, variable_pk) not in upstream_places
@@ -958,6 +1024,20 @@ class _Jurisdiction:
             return not self.reach.covers_step(*at) if self.reach.is_store else at not in upstream_times
 
         pks = [mine.pk for (*at, variable_pk), mine in self.assets.items() if gone(tuple(at), variable_pk)]
+        return self._remove(pks)
+
+    def remove_not_kept(self, kept) -> int:
+        """Remove the assets of Items `kept` (`retention.Kept`) does not keep, and the
+        Items left empty. Returns how many assets went."""
+        is_kept = kept.q("item__")
+        if is_kept is None:
+            return 0
+        return self._remove(list(self.judged_rows().exclude(is_kept).values_list("pk", flat=True)))
+
+    def _remove(self, pks: list[int]) -> int:
+        """Remove those of `pks` still in the Jurisdiction, then every Item left empty."""
+        from georiva.core.models import Asset
+
         removed = 0
         for start in range(0, len(pks), REMOVAL_BATCH):
             with transaction.atomic():

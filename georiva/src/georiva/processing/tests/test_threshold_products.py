@@ -603,6 +603,46 @@ class StoreHarvestedForecastTests(PublishedForecastRainfall):
 
         self.assertEqual(Item.objects.filter(collection=output).count(), 2)
 
+    def test_a_run_its_harvest_drops_for_a_newer_one_leaves_its_outputs(self):
+        """#817: *Keep the latest run only* on the harvested forecast is not the product's: its outputs stay."""
+        from georiva.harvest.harvester import harvest
+        from georiva.harvest.testing import FakeUpstream
+        from georiva.processing.tasks import sweep_derivations
+
+        with inline_unit_tasks(), ensure_context(actor="test", organisation_id=self.organisation.pk):
+            products.start(self.store_product)
+        self.store_product.refresh_from_db()
+        output = self.store_product.output_collection
+        type(output).objects.filter(pk=output.pk).update(retain_past_forecasts=True)
+        type(output).objects.filter(pk=self.collection_harvested.pk).update(
+            retain_past_forecasts=True, retain_latest_run_only=True
+        )
+        feed = HarvestFeed.objects.get(collection_links__collection=self.collection_harvested)
+        upstream = FakeUpstream(feed.upstream_collection_id)
+        upstream.become_store(
+            feed.store_href,
+            {"init_time": None, "lead_time": 9, "latitude": 4, "longitude": 8},
+            {"total_precipitation": (("init_time", "lead_time", "latitude", "longitude"), (1, 1, 4, 8))},
+        )
+        upstream.steps_per_run, upstream.lead_interval = 9, timedelta(hours=6)
+        newer = RUN_TIME + timedelta(hours=12)
+        for run in (RUN_TIME, newer):
+            for hours in range(0, 54, 6):
+                upstream.hold("total_precipitation", run + timedelta(hours=hours), run=run)
+
+        with inline_unit_tasks(), self.captureOnCommitCallbacks(execute=True):
+            result = harvest(feed, upstream=upstream)
+        with inline_unit_tasks():
+            sweep_derivations.apply()
+
+        self.assertEqual(result.errors, [])
+        left = Item.objects.filter(collection=self.collection_harvested).values_list("reference_time", flat=True)
+        self.assertEqual(set(left), {newer})
+        self.assertFalse(RunIngestion.objects.filter(reference_time=RUN_TIME, collection=self.collection_harvested))
+        self.assertEqual(Item.objects.filter(collection=output, reference_time=RUN_TIME).count(), 2)
+        planned = products.plan(self.store_product)
+        self.assertEqual(planned.retract, [])
+
     def aged_out(self):
         """Its days made, then their run out of the feed's Rolling window, its record with it."""
         from georiva.harvest.runs import forget_aged_out
