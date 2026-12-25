@@ -25,6 +25,7 @@ from rest_framework import serializers
 
 from georiva.core import raster_crs
 from georiva.core.grids import several_grids
+from georiva.core.lead_times import iso_duration
 from georiva.core.machine_plane import titiler_encoded_preview_url, titiler_preview_url
 from georiva.core.machine_plane.colour_table import as_colormap, colour_table, encoding_curve, render_expression
 from georiva.core.machine_plane.render_contract import render_contract
@@ -423,8 +424,7 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         # Forecast extension
         if obj.is_forecast:
             props["forecast:reference_datetime"] = obj.reference_time.isoformat()
-            if obj.horizon_hours is not None:
-                props["forecast:horizon"] = f"PT{int(obj.horizon_hours)}H"
+            props["forecast:horizon"] = iso_duration(obj.horizon)
 
         # Projection extension; on each asset instead where they are on several grids (``STACAssetSerializer``).
         if not self._several_grids(obj):

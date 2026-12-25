@@ -3,7 +3,7 @@ STAC serving must expose only `public` collections — `internal` derivation
 intermediates are read by the engine but never served.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase
@@ -219,6 +219,43 @@ class STACRenderExtensionTests(TestCase):
         response = self.client.get(reverse("stac:item-detail", args=["cmip6", "pr", "pr", "20260301T120000Z"])).json()
         self.assertNotIn("renders", response["properties"])
         self.assertNotIn(self.RENDER_SCHEMA, response["stac_extensions"])
+
+
+class STACForecastHorizonTests(TestCase):
+    """An Item's `forecast:horizon` is its exact lead time, as an ISO 8601 duration (#1079)."""
+
+    RUN = datetime(2026, 3, 1, tzinfo=UTC)
+
+    def setUp(self):
+        dial_org(self.client)
+        tree = make_org_tree(make_organisation())
+        tree["item"].delete()
+        self.collection, self.variable = tree["collection"], tree["variable"]
+        Collection.objects.filter(pk=self.collection.pk).update(visibility=Collection.Visibility.PUBLIC)
+
+    def _properties(self, **times):
+        item = Item.objects.create(collection=self.collection, **times)
+        Asset.objects.create(item=item, variable=self.variable, href=f"{item.pk}.tif", format=Asset.Format.COG)
+        response = self.client.get(stac_item_path(item, self.variable))
+        self.assertEqual(response.status_code, 200)
+        return response.json()["properties"]
+
+    def _horizon(self, lead):
+        return self._properties(time=self.RUN + lead, reference_time=self.RUN).get("forecast:horizon")
+
+    def test_step_zero_has_a_horizon(self):
+        self.assertEqual(self._horizon(timedelta(0)), "PT0H")
+
+    def test_whole_hours_are_said_in_hours(self):
+        self.assertEqual(self._horizon(timedelta(hours=6)), "PT6H")
+        self.assertEqual(self._horizon(timedelta(days=10)), "PT240H")
+
+    def test_the_minutes_are_kept(self):
+        self.assertEqual(self._horizon(timedelta(minutes=30)), "PT30M")
+        self.assertEqual(self._horizon(timedelta(minutes=90)), "PT1H30M")
+
+    def test_an_item_of_no_run_has_none(self):
+        self.assertNotIn("forecast:horizon", self._properties(time=self.RUN))
 
 
 class STACSearchCollectionIdTests(TestCase):
