@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from adminboundarymanager.models import AdminBoundary
 from django.contrib.auth import get_user_model
 from django.contrib.gis.geos import MultiPolygon, Polygon
+from django.core.exceptions import ValidationError
 from django.db import connection
 from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
@@ -1026,6 +1027,23 @@ class CollectionItemListingTests(TestCase):
         self.assertEqual(first.paginator.num_pages, -(-30 // ITEMS_PER_PAGE))
         self.assertEqual([item.pk for item in first] + [item.pk for item in second], self.listed)
 
+    def test_a_run_that_is_no_date_is_no_run_asked_for(self):
+        for asked in ("2026-13-45T00:00", "not-a-time"):
+            with self.subTest(asked):
+                self.assertEqual(self._get(run=asked)["items"].paginator.count, 30)
+
+    def test_a_date_no_calendar_has_does_not_narrow_the_listing(self):
+        beyond = "9" * 30
+        impossible = ("99999", "0", "10000-01", "0-01", "2026-13", "2026-02-30", beyond, f"{beyond}-01")
+        for asked in (*impossible, "2026-03-01T24:00", f"2026-03-01T{beyond}"):
+            with self.subTest(asked):
+                self.assertEqual(self._get(date=asked)["items"].paginator.count, 30)
+
+    def test_the_first_and_last_years_are_dates_that_hold_nothing(self):
+        for asked in ("1", "9999"):
+            with self.subTest(asked):
+                self.assertEqual(self._get(date=asked)["items"].paginator.count, 0)
+
     def test_the_listing_and_its_count_do_not_deduplicate_whole_items(self):
         # DISTINCT over every Item column is what forced the sort of every
         # matching row; a forecast's DISTINCT over its run times is not this.
@@ -1101,6 +1119,36 @@ class ForecastRunsFixture(TestCase):
 
 
 @override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
+class CollectionsPerPageTests(TestCase):
+    """How many catalogs the index lists to a page is an editor's to set; none is not a number of them."""
+
+    @classmethod
+    def setUpTestData(cls):
+        from georiva.pages.datasets.models import DatasetsIndexPage
+
+        cls.organisation = provision_organisation(name="Kenya Met", slug="kenya")
+        cls.index = DatasetsIndexPage.objects.descendant_of(cls.organisation.site.root_page).get()
+        cls.catalog = make_org_tree(cls.organisation)["catalog"]
+
+    def test_zero_is_refused(self):
+        self.index.collections_per_page = 0
+        with self.assertRaises(ValidationError) as refused:
+            self.index.full_clean()
+        self.assertEqual(list(refused.exception.message_dict), ["collections_per_page"])
+
+        self.index.collections_per_page = 1
+        self.index.full_clean()
+
+    def test_an_index_already_holding_zero_lists_its_catalogs(self):
+        type(self.index).objects.filter(pk=self.index.pk).update(collections_per_page=0)
+
+        response = self.client.get(self.index.url, HTTP_HOST="kenya.georiva.test")
+
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(list(response.context["catalogs"]), [self.catalog])
+
+
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
 class ForecastDefaultRunTests(ForecastRunsFixture):
     """A forecast collection's page shows one run at a time, the latest complete
     one unless another is asked for. There is no "All runs": the same valid time
@@ -1137,6 +1185,13 @@ class ForecastDefaultRunTests(ForecastRunsFixture):
             response = self._get(run=asked)
             self.assertEqual(sorted(i.pk for i in response.context["items"]), sorted(self.items[self.R2]), asked)
             self.assertContains(response, "That run is no longer available, showing the latest.")
+
+    def test_a_run_that_is_no_date_falls_back_to_the_latest_with_a_notice(self):
+        for asked in ("2026-13-45T00:00", "2026-02-30T00:00:00Z"):
+            with self.subTest(asked):
+                response = self._get(run=asked)
+                self.assertEqual(sorted(i.pk for i in response.context["items"]), sorted(self.items[self.R2]))
+                self.assertContains(response, "That run is no longer available, showing the latest.")
 
     def test_the_default_run_carries_no_notice(self):
         self.assertNotContains(self._get(), "no longer available")

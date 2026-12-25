@@ -76,7 +76,7 @@ def listed_run(collection, asked: str, variable_slug: str = "") -> ListedRun:
 
     chosen, unavailable = default, False
     if asked:
-        wanted = _parse(asked)
+        wanted = parse_run(asked)
         if wanted is not None and runs.filter(reference_time=wanted).exists():
             chosen = wanted
         else:
@@ -149,8 +149,13 @@ def _newest(collection, runs):
     return runs.order_by("-reference_time").values_list("reference_time", flat=True).first()
 
 
-def _parse(value: str) -> datetime | None:
-    parsed = parse_datetime(value)
+def parse_run(value: str) -> datetime | None:
+    """The reference time a ``run`` parameter names, UTC unless it says otherwise,
+    or None when it names none: not a time, or one no date has (2026-13-45)."""
+    try:
+        parsed = parse_datetime(value)
+    except ValueError:
+        return None
     if parsed is not None and timezone.is_naive(parsed):
         parsed = parsed.replace(tzinfo=UTC)
     return parsed
