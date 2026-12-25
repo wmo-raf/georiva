@@ -122,7 +122,8 @@ def ended_runs(feed, collection, now: datetime) -> set[datetime]:
 
 def over_runs(collection, runs) -> set[datetime]:
     """Those of `runs` nothing more is awaited of: every feed harvesting `collection` has found each of
-    their steps past, and none was to be kept. One that is open so stays: it is not complete either."""
+    their steps past, and none was to be kept. One that is open so stays: it is not complete either.
+    None where no feed harvests it any more: no harvest is left to settle one."""
     from .models import HarvestDrop, HarvestFeed
 
     ended: dict[datetime, set] = {}
@@ -134,7 +135,7 @@ def over_runs(collection, runs) -> set[datetime]:
     if not ended:
         return set()
     feeds = set(HarvestFeed.objects.filter(collection_links__collection=collection).values_list("pk", flat=True))
-    return {run for run, found in ended.items() if feeds <= found}
+    return {run for run, found in ended.items() if feeds and feeds <= found}
 
 
 def items_deleted(collection, runs) -> None:
@@ -156,34 +157,50 @@ def tidy(now: datetime) -> int:
     A note is kept while a derived product holds an output of its run, whatever became of the feed: an
     output is what a note protects, and ages out of its own collection. One with none is kept only where a
     harvest may still ask: while the run is in its feed's window, or, of a window with no start of its own,
-    for as long as the longest a feed may have. That a run is over is kept while its record is open."""
+    for as long as the longest a feed may have. That a run is over is kept while its record is open and
+    its feed is there."""
+    from georiva.core.models import Collection
+
     from .models import MAX_ROLLING_WINDOW_DAYS, HarvestDrop, HarvestFeed
 
     removed = 0
+    # Outputs are looked up by their collection, which the indexes on Item begin with.
+    made = list(Collection.objects.exclude(derived_by="").values_list("pk", flat=True))
     longest = now - timedelta(days=MAX_ROLLING_WINDOW_DAYS)
     noted_by = HarvestDrop.objects.order_by().values_list("collection_id", "feed_id").distinct()
     for collection_id, feed_id in list(noted_by):
         notes = HarvestDrop.objects.filter(collection_id=collection_id, feed_id=feed_id)
+        still_open = set()
         feed = HarvestFeed.objects.filter(pk=feed_id, collection_links__collection=collection_id).first()
         if feed is None:
             strike_held(collection_id)
         elif feed.rolling_window_days:
             notes = notes.filter(reference_time__lt=feed.window[0])
+            still_open = set(_open_runs_noted_over(collection_id, notes))
         else:
             notes = notes.filter(reference_time__lt=longest, ends=None)
-        removed += _unneeded(collection_id, notes).delete()[0]
+        needed = still_open | _runs_with_an_output(made, notes)
+        removed += notes.exclude(reference_time__in=needed).delete()[0]
     return removed
 
 
-def _unneeded(collection_id, notes):
+def _runs_with_an_output(made, notes) -> set[datetime]:
+    """The runs of `notes` that a collection of `made` holds an Item of."""
     from georiva.core.models import Item
+
+    runs = list(notes.values_list("reference_time", flat=True))
+    held = Item.objects.filter(collection_id__in=made, reference_time__in=runs)
+    return set(held.order_by().values_list("reference_time", flat=True).distinct())
+
+
+def _open_runs_noted_over(collection_id, notes):
     from georiva.ingestion.models import RunIngestion
 
-    outputs = Item.objects.exclude(collection__derived_by="").filter(reference_time=OuterRef("reference_time"))
-    still_open = RunIngestion.objects.filter(
-        collection_id=collection_id, reference_time=OuterRef("reference_time"), status=RunIngestion.Status.OPEN
-    )
-    return notes.exclude(Exists(outputs)).exclude(Q(ends__isnull=False) & Exists(still_open))
+    return RunIngestion.objects.filter(
+        collection_id=collection_id,
+        reference_time__in=notes.filter(ends__isnull=False).values("reference_time"),
+        status=RunIngestion.Status.OPEN,
+    ).values_list("reference_time", flat=True)
 
 
 def was_dropped(collection, run: datetime, time: datetime, *, variable=None, until: datetime | None = None) -> bool:

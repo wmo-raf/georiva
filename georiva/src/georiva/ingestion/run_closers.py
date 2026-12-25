@@ -472,10 +472,12 @@ def has_files_in_flight(collection) -> bool:
 def _never_to_be_whole(run) -> bool:
     """Whether a harvest has seen every step of ``run`` pass without its ever having been complete. Files
     that came with it do not make it so: its harvest closes it if they fill what it lacked, or a person does.
-    One that was complete once, and a file opened again, closes as any run."""
+    One that was complete once, and a file opened again, closes as any run; so does one no harvest judged."""
     from georiva.harvest.drops import over_runs
 
-    return run.revision == 0 and run.reference_time in over_runs(run.collection, [run.reference_time])
+    if run.revision or run.expected_file_count is None:
+        return False
+    return run.reference_time in over_runs(run.collection, [run.reference_time])
 
 
 def close_quiet_runs(minutes: int | None = None) -> int:

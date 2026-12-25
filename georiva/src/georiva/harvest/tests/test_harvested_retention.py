@@ -607,6 +607,16 @@ class NotesTests(_Settings, TestCase):
 
         self.assertFalse(HarvestDrop.objects.exists())
 
+    def test_and_one_of_an_open_run_with_no_feed_left(self):
+        self.drop_the_older()
+        DataFeedCollectionLink.objects.filter(data_feed=self.feed).delete()
+        HarvestDrop.objects.update(ends=self.run)
+        RunIngestion.record_file(self.collection, self.run)
+
+        prune_forecast_items()
+
+        self.assertFalse(HarvestDrop.objects.exists())
+
     def test_a_feeds_own_stay_while_its_window_holds_the_run(self):
         self.drop_the_older()
 
@@ -769,6 +779,25 @@ class NothingLeftToComeTests(_Settings, TestCase):
         close_quiet_runs(minutes=1)
 
         self.assert_over()
+
+    def test_it_does_once_no_feed_is_left_to_close_it(self):
+        record = self.record()
+        RunIngestion.objects.filter(pk=record.pk).update(last_file_at=self.run)
+        DataFeedCollectionLink.objects.filter(data_feed=self.feed).delete()
+
+        close_quiet_runs(minutes=1)
+
+        record.refresh_from_db()
+        self.assertTrue(record.is_complete)
+
+    def test_nor_is_one_no_harvest_judged_kept_from_closing(self):
+        """Uploaded after the harvest had seen every step of it pass."""
+        RunIngestion.objects.filter(reference_time=self.run).delete()
+        RunIngestion.record_file(self.feed.collection, self.run, completed_at=self.run)
+
+        close_quiet_runs(minutes=1)
+
+        self.assertTrue(self.record().is_complete)
 
     def said_on_the_page(self):
         from georiva.pages.datasets.runs import listed_run
