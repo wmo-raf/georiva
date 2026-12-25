@@ -5,7 +5,7 @@ Over the Timeseries API: what it answers, and which COGs it opened to answer.
 The sweep is what writes a period: nothing closes one, its end simply passes.
 """
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from unittest import mock
 
 from django.test import TestCase
@@ -174,3 +174,17 @@ class PeriodOverrideRewriteTests(PeriodCollectionMixin, TestCase):
         self.assertEqual(len(self.dispatched), 4, "one update task per period")
         self.assertEqual(self.values(self.point()), EVERY_VALUE)
         self.assertEqual(self.opened, [])
+
+
+class PeriodStoreThatKeepsFailingTests(PeriodCollectionMixin, TestCase):
+    NOW = datetime(2026, 1, 10, tzinfo=UTC)
+
+    def test_the_sweep_leaves_a_failing_store_its_backoff(self):
+        with mock.patch("georiva.timeseries_store.periods.write_period", side_effect=OSError("bucket went away")):
+            self.sweep(self.NOW)
+            self.sweep(self.NOW + timedelta(minutes=4))
+            self.sweep(self.NOW + timedelta(minutes=6))
+
+        store = TimeseriesStore.objects.get(collection=self.collection)
+        self.assertEqual((store.status, store.attempts), (TimeseriesStore.Status.FAILED, 2))
+        self.assertEqual(store.build_logs.count(), 2, "at once, then after its five minutes")

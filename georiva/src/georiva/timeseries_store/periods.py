@@ -229,7 +229,9 @@ def notice_ended_periods(now: datetime | None = None) -> int:
     """Mark stale the store of every Collection without runs on Full Zarr that has
     something to write; make the record of one that has none yet. How many were marked.
 
-    The sweep's first job: a period ends without any event to say so.
+    The sweep's first job: a period ends without any event to say so. A store
+    waiting for its build, or building, is left to it, and one that failed keeps
+    its backoff: marking it stale would try it again at once, every pass (#1081).
     """
     from georiva.core.models import Collection
 
@@ -243,6 +245,8 @@ def notice_ended_periods(now: datetime | None = None) -> int:
         if not assets(collection).exists():
             continue
         store = TimeseriesStore.of(collection)
+        if store.status not in (store.Status.READY, store.Status.NO_DATA):
+            continue
         if blocked_reason(collection) is None and needs_update(store, now):
             store.mark_stale()
             marked += 1
