@@ -209,14 +209,17 @@ class Bucket:
         GDAL is told not to list the object's folder for sidecar files: a COG has none,
         each listing is an S3 LIST, and a listing a long-lived worker kept hid every
         object written into that folder after it (the next forecast step).
+
+        A read that storage fails is a ``RasterioIOError``, here or on reading the raster.
         """
         import fsspec
-        import rasterio
+
+        from .raster_opener import open_raster_with
 
         with raster_open_env():
             if self.is_local:
-                return rasterio.open(self.storage.path(path), opener=fsspec.filesystem("file"))
-            return rasterio.open(f"{self.bucket_name}/{path}", opener=storage.get_zarr_fs())
+                return open_raster_with(fsspec.filesystem("file"), self.storage.path(path))
+            return open_raster_with(storage.get_zarr_fs(), f"{self.bucket_name}/{path}")
 
     def delete(self, path: str) -> bool:
         """Delete a file. Returns True if it existed."""

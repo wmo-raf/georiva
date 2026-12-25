@@ -101,7 +101,7 @@ Access via import: `from georiva.core.storage import storage`
   an upstream URL. `core/storage/asset_location.py` is the only place that tells them apart — read it through
   `asset.location` (`is_remote`, `key`, `public_url()`, `open_raster()`) or filter with `local_q()` / `remote_q()`;
   never test the href string yourself. Whole-asset readers open by range (`Bucket.open_raster`, an fsspec opener
-  for GDAL), never `read_bytes`
+  for GDAL), never `read_bytes`, and read in a `with`: its end raises what a failed read met (#1104)
 - **A Store asset** (ADR 0044 §3) is a Remote asset whose href is a whole Upstream store: `format=ZARR`, the same
   href on every asset of the collection, the array's path in `Asset.store_array`, and the slice in its Item's
   reference time and valid time. Ask `asset.location.is_store` or filter with `store_q()`; `open_raster()` refuses

@@ -38,6 +38,8 @@ georiva/src/georiva/          # Main Django application
 │   ├── storage/              # Objects in buckets and the keys naming them
 │   │                         #   manager.py (Bucket + StorageManager singleton),
 │   │                         #   path_resolution.py, filename.py, asset_cleanup.py
+│   │                         #   raster_opener.py — never hand rasterio an `opener` any other way: a read that
+│   │                         #   raises inside one can abort the process (#1104)
 │   ├── menus.py              # The admin menus core owns and plugins register into: Publications and Apps
 │   │                         #   (top level), and Settings' groups Maps & styling, Website, Instance — one hook
 │   │                         #   each; `open_web_app_item(plugin)` links to where a plugin's app is served
