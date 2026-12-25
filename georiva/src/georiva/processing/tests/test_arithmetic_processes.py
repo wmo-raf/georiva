@@ -4,7 +4,7 @@ import numpy as np
 import xarray as xr
 from django.test import SimpleTestCase
 
-from georiva.core.unit_utils import Conversion
+from georiva.core.unit_utils import Conversion, same_unit
 from georiva.processing.workflows.standard import divide, subtract
 
 
@@ -79,3 +79,35 @@ class DivideTests(SimpleTestCase):
 
     def test_fields_in_different_units_are_a_unit_per_unit(self):
         self.assertEqual(divide(field([5, 6], "mm"), field([1, 1], "d")).attrs["units"], "mm/d")
+
+    def test_a_divisor_of_several_terms_divides_whole(self):
+        # "K/kg m-2" reads K/kg, times m-2: the metres divided where they should multiply (#1079).
+        for divisor, means in (
+            ("kg m-2", "K m2 kg-1"),
+            ("m s-1", "K s m-1"),
+            ("kg*m**-2", "K m2 kg-1"),
+            ("W/m2", "K m2 W-1"),
+        ):
+            with self.subTest(divisor=divisor):
+                units = divide(field([5, 6], "K"), field([1, 1], divisor)).attrs["units"]
+                self.assertEqual(units, f"K/({divisor})")
+                self.assertTrue(same_unit(units, means), units)
+                self.assertTrue(same_unit(divide(1, field([1, 1], divisor)).attrs["units"], f"{means} K-1"))
+
+    def test_a_divisor_already_read_whole_keeps_its_label(self):
+        # A published product's output Variable is held to the label it was made with.
+        for divisor in ("d", "m2", "m-2", "s**-1", "%", "degC", "(0 - 1)", "Degree true"):
+            with self.subTest(divisor=divisor):
+                self.assertEqual(divide(field([5, 6], "K"), field([1, 1], divisor)).attrs["units"], f"K/{divisor}")
+
+    def test_a_ratio_read_back_from_an_output_labelled_before_is_in_the_same_unit(self):
+        # An output Variable made before keeps "K/kg m-2", and the products reading it read in that.
+        ratio = divide(field([6, 8], "K"), field([1, 1], "kg m-2"))
+        before = field([2, 4], "K/kg m-2")
+        self.assertEqual(subtract(ratio, before).values.ravel().tolist(), [4.0, 4.0])
+        self.assertEqual(divide(ratio, before).attrs["units"], "dimensionless")
+        with self.assertRaises(ValueError):
+            subtract(ratio, field([2, 4], "K/kg"))
+        # A factor divided in part too, before (#1078).
+        depth = divide(field([6, 8], "mm"), field([1, 1], "0.1 mm"))
+        self.assertEqual(subtract(depth, field([2, 4], "mm/0.1 mm")).values.ravel().tolist(), [4.0, 4.0])

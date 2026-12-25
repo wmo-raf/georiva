@@ -4,6 +4,8 @@ rather than asking: the operator sees it as a fact of the data. Its forecast
 horizon is filled from the lead times the store lists, wherever none is set (#851).
 """
 
+from datetime import timedelta
+
 from django.test import TestCase
 
 from georiva.core.models import Collection
@@ -65,6 +67,17 @@ class TheHarvestFillsTheHorizonTests(StoreFeedMixin, TestCase):
         self.harvest()
 
         self.assertEqual(self.horizon(), 24)
+
+    def test_a_lead_between_two_hours_is_rounded_up(self):
+        """A horizon short of the furthest lead would say that step is not there; 30 minutes said 0 h (#1079)."""
+        for minutes, expected in ((30, 1), (140, 3), (150, 3), (180, 3)):
+            with self.subTest(minutes=minutes):
+                Collection.objects.filter(pk=self.feed.collection.pk).update(forecast_horizon_hours=None)
+                self.upstream.leads_of["temperature_2m"] = [timedelta(0), timedelta(minutes=minutes)]
+
+                self.harvest()
+
+                self.assertEqual(self.horizon(), expected)
 
     def test_a_horizon_already_set_is_left_as_it_is(self):
         Collection.objects.filter(pk=self.feed.collection.pk).update(forecast_horizon_hours=240)

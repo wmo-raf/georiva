@@ -379,6 +379,16 @@ class ItemsPageTests(_Fixture):
         self.assertContains(response, "Delete the 2026-03-01 00:00 UTC run")
         self.assertContains(response, "Delete selected")
 
+    def test_the_delete_page_of_a_run_names_the_collection(self):
+        self.client.force_login(User.objects.create_superuser("root", "r@x.com", "pw"))
+        self.item(0)
+
+        response = self.client.get(
+            reverse("collection_items_delete", args=[self.collection.pk]), {"run": "2026-03-01T00:00:00+00:00"}
+        )
+
+        self.assertContains(response, f"1 item of <strong>{self.collection.name}</strong>?")
+
     def test_a_user_who_may_not_delete_is_offered_nothing(self):
         user = User.objects.create_user("dm-page", "dmp@x.com", "pw")
         join_org(user)

@@ -73,10 +73,10 @@
 
     <p class="w-text-16">
         {% if reference_time %}
-            {% blocktrans with run=reference_time|utc|date:"Y-m-d H:i e" count counter=plan.item_count %}
-                Delete the {{ run }} run: {{ counter }} item of <strong>{{ collection.name }}</strong>?
+            {% blocktrans with run=reference_time|utc|date:"Y-m-d H:i e" name=collection.name count counter=plan.item_count %}
+                Delete the {{ run }} run: {{ counter }} item of <strong>{{ name }}</strong>?
             {% plural %}
-                Delete the {{ run }} run: {{ counter }} items of <strong>{{ collection.name }}</strong>?
+                Delete the {{ run }} run: {{ counter }} items of <strong>{{ name }}</strong>?
             {% endblocktrans %}
         {% else %}
             {% blocktrans count counter=plan.item_count with name=collection.name %}
