@@ -184,11 +184,13 @@ def period_layout(
     ChunkOverrideInvalid for a ``period`` the cadence cannot be stored by.
     """
     slots_by_period = SLOTS.get(time_resolution or "")
-    if not slots_by_period:
+    if not time_resolution:
         raise NoPeriod(
-            f"No timeseries store period for the time resolution {time_resolution!r}: "
-            "set the collection's time resolution."
+            "This collection has no time resolution, which its timeseries store is chunked by. "
+            "Set it on the Timeseries tab of the collection's settings."
         )
+    if not slots_by_period:
+        raise NoPeriod(f"No timeseries store period for the time resolution {time_resolution!r}.")
     if min(height, width) < 1:
         raise ValueError(f"A chunk needs at least one cell, not {height} × {width}.")
     candidates = [candidate for candidate in PERIODS if candidate in slots_by_period]

@@ -90,7 +90,8 @@ is dropped. (D) stays what it is: boundary statistics.
      slots, the most steps that cadence can put in one (744 for an hourly month, 366 for a daily year); slots a
      period does not fill are NaN. The period is the longest whose spatial tile stays reasonable (at least 32 × 32,
      or the whole grid): an hourly archive is chunked by month, a daily one by year. A Collection without a time
-     resolution keeps no store: it is blocked until one is set. Only assets of no run are stored this way.
+     resolution keeps no store: it is blocked until one is set, on its Timeseries tab. The push feed wizard asks for
+     one for each collection (#1081). Only assets of no run are stored this way.
 
 6. **Chunk shape is computed, not chosen.** A chunk targets about 4–8 MB uncompressed
    (`time-extent × tile-h × tile-w × 4 bytes`): the time extent is the run or period, and the spatial tile is fitted

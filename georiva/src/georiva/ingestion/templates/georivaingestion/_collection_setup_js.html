@@ -18,6 +18,7 @@ window.GrCollectionSetup = (function () {
     const T = {
         collectionName: '{% trans "Collection name" %}',
         remove: '{% trans "Remove" %}',
+        timeResolution: '{% trans "Time resolution" %}',
         unnamed: '{% trans "unnamed" %}',
         newMark: '{% trans "(new)" %}',
         allNamed: '{% trans "All collections must have a name." %}',
@@ -68,9 +69,14 @@ window.GrCollectionSetup = (function () {
                     '<div class="uwiz-coll-num">' + (i + 1) + '</div>' +
                     '<input type="text" class="w-field__input uwiz-coll-name" data-cid="' + c.id + '" value="' + esc(c.name) + '" placeholder="' + esc(T.collectionName) + '">' +
                     '<span class="uwiz-coll-slug">/ <code class="slug-preview">' + esc(c.slug) + '</code></span>' +
+                    '<select class="w-field__input uwiz-coll-resolution" aria-label="' + esc(T.timeResolution) + '"></select>' +
                     (canRemove
                         ? '<button type="button" class="button button-secondary button-small uwiz-remove-coll" data-cid="' + c.id + '">' + esc(T.remove) + '</button>'
                         : '');
+                const resolution = div.querySelector('.uwiz-coll-resolution');
+                resolution.append(document.getElementById('time-resolution-options').content.cloneNode(true));
+                resolution.value = c.timeResolution || '';
+                resolution.addEventListener('change', function () { c.timeResolution = this.value; });
                 list.appendChild(div);
             });
 
@@ -297,7 +303,11 @@ window.GrCollectionSetup = (function () {
             });
             const collArr = sent.map(function (c) {
                 if (c.existingId != null) return { existing_id: c.existingId, name: c.name, slug: c.slug };
-                return { name: c.name.trim(), slug: c.slug || slugify(c.name) };
+                return {
+                    name: c.name.trim(),
+                    slug: c.slug || slugify(c.name),
+                    time_resolution: c.timeResolution || '',
+                };
             });
 
             errEl.classList.remove('uwiz-inline-error--visible');
@@ -313,7 +323,12 @@ window.GrCollectionSetup = (function () {
                 return found ? found.id : null;
             }
             const id = nextId++;
-            fresh.push({ id: id, name: c.name, slug: c.slug || slugify(c.name) });
+            fresh.push({
+                id: id,
+                name: c.name,
+                slug: c.slug || slugify(c.name),
+                timeResolution: c.time_resolution || '',
+            });
             return id;
         });
         if (!all().length) {

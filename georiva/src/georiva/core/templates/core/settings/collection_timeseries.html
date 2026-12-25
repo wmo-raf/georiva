@@ -2,12 +2,23 @@
 {% load i18n wagtailadmin_tags %}
 
 {% comment %}
-    The Timeseries tab (ADR 0058): the route, each choice explained beside it,
+    The Timeseries tab (ADR 0058): the time resolution, to set while there is none; the route, each choice explained beside it,
     then the chunk overrides behind a disclosure. It is closed until asked for,
     unless an override is in force or was refused, which the manager must see.
 {% endcomment %}
 
 {% block tab_fields %}
+    {% if form.time_resolution %}
+        {% formattedfield form.time_resolution %}
+    {% else %}
+        <dl class="gr-settings-fixed">
+            <dt>{% trans "Time resolution" %}</dt>
+            <dd>
+                {{ object.get_time_resolution_display }}
+                <span class="gr-settings-fixed__why">{% trans "Fixed once set: how this collection's data is stored and labelled follows it." %}</span>
+            </dd>
+        </dl>
+    {% endif %}
     {% formattedfield form.timeseries_route %}
 
     <dl class="gr-settings-tab__explain">
