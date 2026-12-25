@@ -151,7 +151,10 @@ def warm_variable(variable_pk) -> list[str] | None:
     held since before a style was added still says there is none, and warming
     from it would take the colours out of the alias (#1079).
 
-    Returns ``None`` if there is no such Variable or the write failed, which is
+    A Variable switched off is offered nowhere, so its keys are dropped instead
+    (#1080), whatever asked for the warming. Switching it back on writes them all.
+
+    Returns ``None`` if there is no such active Variable or the write failed, which is
     also what tells :func:`warm_all` not to treat the keys as live: keys it
     could not write are not ones it should protect from the sweep.
     """
@@ -167,6 +170,9 @@ def warm_variable(variable_pk) -> list[str] | None:
             .first()
         )
         if variable is None:
+            return None
+        if not variable.is_active:
+            prune_variable(variable)
             return None
         alias = variable_cache_key(variable)
         entries = {alias: build_variable_payload(variable)}
@@ -213,8 +219,8 @@ def warm_catalog_on_commit(catalog_pk) -> None:
 
 
 def prune_variable(variable) -> None:
-    """Drop one Variable's rendering config from Redis, for its deletion —
-    the styleless alias and every per-style key under it.
+    """Drop one Variable's rendering config from Redis, once deleted or switched
+    off — the styleless alias and every per-style key under it.
 
     Best-effort like :func:`warm_variable`: the variable may be mid-cascade
     with its collection already gone, in which case the keys cannot even be

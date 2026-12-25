@@ -331,7 +331,8 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         return extensions
 
     def _served_assets(self, obj):
-        """The Item's assets this document carries: the context Variable's, or all.
+        """The Item's assets this document carries: the context Variable's, or those of
+        every active one. A Variable switched off is offered nowhere (#1080).
 
         Each is handed the context Variable itself, which arrived with its
         collection and catalog, so asking an asset's Download access reads no row.
@@ -342,6 +343,8 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
                 if asset.variable_id != variable.id:
                     continue
                 asset.variable = variable
+            elif not asset.variable.is_active:
+                continue
             yield asset
 
     def _has_restricted_asset(self, obj) -> bool:

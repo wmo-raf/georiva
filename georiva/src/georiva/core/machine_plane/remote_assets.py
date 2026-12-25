@@ -244,8 +244,16 @@ def remote_source(variable, time: datetime, reference_time: datetime | None = No
 
 def publish_variable(variable) -> str | None:
     """Rewrite ``variable``'s hash whole from its rows. Returns the key written,
-    or ``None`` if Redis could not be written."""
+    or ``None`` if Redis could not be written.
+
+    One switched off has its hash withdrawn instead (#1080). That is asked of the
+    database: a harvest holds its Variables from before one was switched off."""
+    from georiva.core.models import Variable
+
     try:
+        if not Variable.objects.filter(pk=variable.pk, is_active=True).exists():
+            withdraw_variable(variable)
+            return None
         key = variable_key(variable)
         values = _values(_published_assets().filter(variable=variable).values_list(*_ROW))
         fields = {field: value for (_, field), value in values.items()}
@@ -337,7 +345,7 @@ def _announce(about: str) -> None:
 
 
 def withdraw_variable(variable) -> None:
-    """Drop ``variable``'s hash, for its deletion. Best-effort, like ``palette_cache.prune_variable``."""
+    """Drop ``variable``'s hash, once deleted or switched off. Best-effort, like ``palette_cache.prune_variable``."""
     try:
         key = variable_key(variable)
         if _stores_named(_replace_hash(key, None)):
@@ -386,6 +394,8 @@ def _write_timestep(asset, href: str | None) -> None:
         # Mid-cascade the item or variable may already be gone; then there is
         # no key to name, and the next whole publish or sweep settles it.
         item = asset.item
+        if not asset.variable.is_active:
+            return  # it has no hash; switching it back on writes one whole
         key = variable_key(asset.variable)
         field = timestep_field(item.time, item.reference_time)
         redis_conn = get_redis_connection("default")

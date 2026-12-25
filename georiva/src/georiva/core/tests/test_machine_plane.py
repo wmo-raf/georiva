@@ -51,7 +51,7 @@ from georiva.core.machine_plane.palette_cache import (
     variable_cache_key,
     warm_all,
 )
-from georiva.core.models import Asset, Item, Variable
+from georiva.core.models import Asset, Collection, Item, Variable
 from georiva.core.testing import ANALYST_STOPS, make_style
 from georiva.organisations.testing import (
     SHARED_TREE_SLUG as SHARED_SLUG,
@@ -886,6 +886,7 @@ class StyleSelectorAddressTests(TestCase):
         )
 
 
+@override_settings(ALLOWED_HOSTS=["*"])
 class StyleMultiplicityCacheTests(TestCase):
     """Every style is warm, and the styleless key is the default's alias.
 
@@ -959,6 +960,48 @@ class StyleMultiplicityCacheTests(TestCase):
         with self.captureOnCommitCallbacks(execute=True):
             Variable.objects.get(pk=self.variable.pk).delete()
         self.assertFalse(self.redis.exists(key))
+
+    def test_switching_the_variable_off_stops_its_tiles_at_once(self):
+        """No key and no answer from Django: Titiler has nothing left to draw with (#1080)."""
+        with self.captureOnCommitCallbacks(execute=True):
+            analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
+        self.assertIsNotNone(self._payload(analyst))
+
+        self._switch(on=False)
+
+        self.assertIsNone(self._payload())
+        self.assertIsNone(self._payload(analyst))
+        self.assertTrue(Collection.objects.public().filter(pk=self.tree["collection"].pk).exists())
+        address = reverse("tile_config", args=["kenya", SHARED_SLUG, SHARED_SLUG, SHARED_SLUG])
+        self.assertEqual(self.client.get(address, HTTP_HOST="georiva:8000").status_code, 404)
+
+    def test_nothing_saved_under_a_switched_off_variable_warms_it(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
+        self._switch(on=False)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            analyst.save()
+            make_style(self.variable, "official")
+            self.tree["catalog"].save()
+
+        self.assertEqual(list(self.redis.scan_iter(match="georiva:palette:*")), [])
+
+    def test_switching_the_variable_back_on_restores_every_key(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
+        before = self._payload(), self._payload(analyst)
+        self._switch(on=False)
+
+        self._switch(on=True)
+
+        self.assertEqual((self._payload(), self._payload(analyst)), before)
+
+    def _switch(self, *, on):
+        with self.captureOnCommitCallbacks(execute=True):
+            variable = Variable.objects.get(pk=self.variable.pk)
+            variable.is_active = on
+            variable.save()
 
     def test_the_sweep_iterates_styles_not_just_variables(self):
         make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)

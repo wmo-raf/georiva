@@ -48,6 +48,14 @@ class ItemPreviewTests(TestCase):
         response = self._preview("kenya/gfs/t2m/2026/11/16/t2m.zarr", Asset.Format.ZARR)
         self.assertContains(response, 'data-visualizable="false"')
 
+    def test_a_switched_off_variable_is_not_drawn(self):
+        # The tile server draws nothing for it (#1080).
+        self.tree["variable"].is_active = False
+        self.tree["variable"].save()
+        response = self._preview("kenya/gfs/t2m/2026/11/16/t2m_120000.tif", Asset.Format.COG)
+        self.assertContains(response, 'data-visualizable="false"')
+        self.assertNotContains(response, "encoded-preview.png?")
+
     def test_an_assets_statistics_are_shown_in_the_served_unit_it_names(self):
         """Statistics are stored in the source unit and shown served (ADR 0046 §15):
         a spread by the scale alone."""
