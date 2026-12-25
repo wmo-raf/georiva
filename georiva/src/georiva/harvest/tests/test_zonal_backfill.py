@@ -115,6 +115,20 @@ class AHarvestEnqueuesZonalStatisticsTests(DispatchRecorder, HarvestFeedMixin, T
 
         self.assertEqual(self.harvest_and_dispatch(), self.asset_pks_at(2))
 
+    def test_an_item_the_harvest_deletes_takes_its_statistics_with_it(self):
+        self.harvest()
+        boundary, variable = AdminBoundary.objects.get(), Variable.objects.get()
+        for item in Item.objects.all():
+            BoundaryZonalStats.objects.create(item=item, variable=variable, boundary=boundary, time=item.time, mean=1.0)
+        self.upstream.drop_item(day(2))
+
+        self.harvest()
+
+        self.assertEqual(
+            sorted(BoundaryZonalStats.objects.values_list("time", flat=True)),
+            [day(1), day(3)],
+        )
+
     def test_a_collection_switched_off_enqueues_nothing(self):
         self.set_timing(Collection.BoundaryStatsTiming.OFF)
 

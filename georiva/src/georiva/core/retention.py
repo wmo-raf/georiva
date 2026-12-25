@@ -4,7 +4,8 @@ Two settings, independent of each other. A forecast collection that does not ret
 forecasts loses every Item whose valid time has passed. With ``retain_latest_run_only`` it
 loses every Item of a run older than its latest, which is its newest *complete* run: a run
 still arriving, or closed without a file its fetches declared, is kept, and so is the one
-before it until the new one is complete (ADR 0026).
+before it until the new one is complete (ADR 0026). A forecast a per-run product makes has
+no run records: its product's units say which of its runs are whole.
 
 ``prune`` deletes those Items; ``retained_items_q`` says which are kept, for whoever holds
 rows that follow them (area statistics); ``retires`` tells whether a file's Items fall
@@ -63,14 +64,17 @@ def _latest_run(collection, now: datetime) -> datetime | None:
     The newest complete run with an Item retention does not delete for its age; ``None``, so
     that nothing is dropped, while there is none. Complete is closed (ADR 0026), and here also
     with every file its fetches declared, come before the close: a pull feed's run closes
-    without the files that failed, and one step of a new run must not replace the whole of the one before. A
-    collection with no run records at all (what a per-run product makes) can only say which
-    run it holds is newest.
+    without the files that failed, and one step of a new run must not replace the whole of the one before.
+    Of a forecast a per-run product makes, it is the newest run whose units have ended with every
+    output it was to give. A collection with neither run records nor such a product can only say
+    which run it holds is newest.
     """
     from georiva.ingestion.models import RunIngestion
     from georiva.ingestion.run_closers import runs_closed_without_declared_files
 
     held = _held(collection, now)
+    if _is_made_per_run(collection):
+        return max(_whole_runs(collection, held, now), default=None)
     runs = RunIngestion.objects.filter(collection=collection)
     if not runs.exists():
         return held.order_by("-reference_time").values_list("reference_time", flat=True).first()
@@ -82,6 +86,23 @@ def _latest_run(collection, now: datetime) -> datetime | None:
     if not closings:
         return None
     return max(set(closings) - runs_closed_without_declared_files(collection, closings), default=None)
+
+
+def _is_made_per_run(collection) -> bool:
+    if not collection.derived_by:
+        return False
+    from georiva.processing.products import forecast_runs
+
+    return forecast_runs.maker(collection) is not None
+
+
+def _whole_runs(collection, held, now: datetime, *, once=False) -> set[datetime]:
+    """Those of the runs of the Items ``held`` that the product making ``collection`` has made whole,
+    or had ``once``."""
+    from georiva.processing.products import forecast_runs
+
+    runs = held.order_by().values_list("reference_time", flat=True).distinct()
+    return forecast_runs.whole_runs(collection, runs, now=now, once=once)
 
 
 def _held(collection, now: datetime):
@@ -97,6 +118,9 @@ def _was_replaced(collection, reference_time: datetime, now: datetime) -> bool:
     from georiva.ingestion.models import RunIngestion
     from georiva.ingestion.run_closers import was_whole_at_a_close
 
+    if _is_made_per_run(collection):
+        once = _whole_runs(collection, _held(collection, now), now, once=True)
+        return any(run > reference_time for run in once)
     newer = RunIngestion.objects.filter(
         Exists(_held(collection, now).filter(reference_time=OuterRef("reference_time"))),
         Q(status=RunIngestion.COMPLETE_STATUS) | Q(revision__gt=0),
@@ -134,11 +158,16 @@ def prune(collection, now: datetime) -> int:
     return deleted.get(Item._meta.label, 0)
 
 
-def releases(collection, *, time: datetime, reference_time: datetime | None, now: datetime) -> bool:
+def releases(
+    collection, *, time: datetime, reference_time: datetime | None, now: datetime, is_held: bool = False
+) -> bool:
     """Whether an Item of ``collection`` at ``time``, of the run at ``reference_time``, is one retention deletes
     by ``now``: ``prune``'s rule or, for a harvested forecast, its feed's Rolling window (ADR 0044 §7). One that
-    is missing was then deleted for its age, not because it was wrong."""
-    if retires(collection, valid_time_end=time, reference_time=reference_time, now=now):
+    is missing was then deleted for its age, not because it was wrong.
+
+    ``is_held`` says the Item is still there. A newer run that was complete once and is not now deleted
+    the missing ones of an older run, and deletes none that is left."""
+    if _retires(collection, time, reference_time, now, or_did=not is_held):
         return True
     if reference_time is None:
         return False
@@ -155,6 +184,11 @@ def retires(collection, *, valid_time_end: datetime | None, reference_time: date
     age. Where nothing can be said the answer is no — the Sweep then re-ingests as it would
     for data lost.
     """
+    return _retires(collection, valid_time_end, reference_time, now, or_did=True)
+
+
+def _retires(collection, valid_time_end, reference_time, now, *, or_did: bool) -> bool:
+    """:func:`retires`; ``or_did`` counts a run a newer one replaced before it was opened again."""
     if not is_pruned(collection):
         return False
     if not collection.retain_past_forecasts and valid_time_end is not None and valid_time_end < now:
@@ -163,5 +197,5 @@ def retires(collection, *, valid_time_end: datetime | None, reference_time: date
         latest = _latest_run(collection, now)
         if latest is not None and reference_time < latest:
             return True
-        return _was_replaced(collection, reference_time, now)
+        return or_did and _was_replaced(collection, reference_time, now)
     return False

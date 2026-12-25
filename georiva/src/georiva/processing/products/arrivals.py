@@ -142,11 +142,13 @@ def _ended_without_output(product) -> list[dict]:
         time, reference_time = unit_list.output_key(product, unit)
         return retention.releases(collection, time=time, reference_time=reference_time, now=now)
 
-    return [
-        unit
-        for unit in unit_list.units(product)
-        if (uhash := unit_hash(unit)) in failed or (uhash in deleted and not retired(unit))
-    ]
+    # Which run is the latest is asked of the database once, not for each unit a newer run replaced.
+    with load.asking_once():
+        return [
+            unit
+            for unit in unit_list.units(product)
+            if (uhash := unit_hash(unit)) in failed or (uhash in deleted and not retired(unit))
+        ]
 
 
 def _run_units(product, chosen, *, dispatch, reason) -> int:

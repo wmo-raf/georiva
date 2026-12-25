@@ -334,13 +334,26 @@ step or two until the new run arrived, or for good if it did not. Retention (`co
 - **A reopened run is incomplete**, so it deletes nothing until it closes again. What was deleted while it was closed
   stays *retired*: its closings say it was complete once, and the Sweep does not bring the older run back to be deleted
   again. A run that lacked a declared file at each closing never retired one.
-- **A collection with no run records** holds its newest run, as before. Those are the forecasts per-run products make,
-  which have no `RunIngestion` rows (#1078): there, the previous run still goes with the first output of the new one.
+- **A forecast a per-run product makes** has no `RunIngestion` rows (#1078), so its product's units say which run is
+  the latest: the newest run held whose units have all ended, each with its output (`forecast_runs.whole_runs`). The
+  first outputs of a new run delete nothing.
+  - A unit that failed, or was never queued, lacks its output, and the run before stays until it is made. One that
+    keeps failing keeps that run until a later run is whole.
+  - A parked unit lacks its output only if its forecast was to give that day. A product may ask for three days of a
+    forecast two days long, so a day past the run's last step is not waited for, provided the forecast holds that run
+    whole by the rules above. Nor is a day whose first steps the forecast has let go of for their age, nor any day of
+    a run it holds nothing of any more. A day in the middle of the run that could not be made is.
+  - An output past its time, where past forecasts are not kept, is not asked about.
+  - A run that is open again, or is being made anew, deletes nothing. What it had already replaced stays retired, so
+    neither catching up nor a reader further down the chain takes those outputs for lost. An output of the older run
+    that is still there is not withdrawn on that ground.
+- **A collection with neither run records nor such a product** holds its newest run, as before.
 - **The two settings are independent.** *Keep past forecasts* says whether a step stays once its valid time has passed;
   *Keep the latest run only* whether an older run does. With both, the latest run is held whole, its past steps
   included, and STAC serves them. Before, the first setting switched the second off.
 - **Area statistics follow the Items**: their sweeps ask the same rule (`retention.retained_items_q`), so what
-  retention keeps keeps its statistics. Not so a harvested collection's: the sweeps apply these settings to it although
-  retention does not prune it, so Items it still holds can lose theirs or go without (issue #817, open).
+  retention keeps keeps its statistics. They apply it only where retention prunes (`retention.is_pruned`): a harvested
+  collection's Items keep their statistics, and have missing ones computed again, until the harvest deletes the Item,
+  which takes its statistics with it. That its settings are still shown on it is issue #817, open.
 
 A harvested collection is still pruned only by its harvest (ADR 0042 §14).
