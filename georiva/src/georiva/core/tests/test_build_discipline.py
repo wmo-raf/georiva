@@ -1119,6 +1119,85 @@ class ArrivalDuringBuildTests(BuildDisciplineTestCase):
                 self.assertEqual(self.reread(record).status, Buildable.Status.READY)
 
 
+class LostClaimTests(BuildDisciplineTestCase):
+    """A build that went quiet long enough to lose its claim, but is alive (#1081):
+    its replacement holds the record now, and what it settles is nobody's."""
+
+    #: The transitions a build ends by, each as a caller makes it.
+    SETTLE = {
+        "ready": lambda record: record.mark_ready(input_fingerprint="old"),
+        "failed": lambda record: record.mark_failed("boom"),
+        "blocked": lambda record: record.mark_blocked("no slots configured"),
+        "no_data": lambda record: record.mark_no_data(),
+    }
+
+    def started(self):
+        record = self.make(Buildable.Status.BUILDING, locked_at=timezone.now(), locked_by="sweep-1")
+        record.refresh_build_lock("celery-1")
+        return record
+
+    def lose_claim(self, record):
+        """The sweep takes the claim back and a replacement starts under its own."""
+        Buildable.objects.filter(pk=record.pk).update(locked_at=timezone.now() - timedelta(minutes=5))
+        Buildable.reset_stale_locks()
+        Buildable.claim_for_build(record.pk, "sweep-2")
+        self.reread(record).refresh_build_lock("celery-2")
+
+    def row(self, record):
+        return Buildable.objects.filter(pk=record.pk).values().get()
+
+    def test_a_build_that_lost_its_claim_settles_nothing_and_is_told(self):
+        for name, settle in self.SETTLE.items():
+            with self.subTest(settle=name):
+                record = self.started()
+                self.lose_claim(record)
+                before = self.row(record)
+
+                self.assertIs(settle(record), False)
+
+                self.assertEqual(self.row(record), before)
+                self.assertEqual(before["locked_by"], "celery-2")
+
+    def test_a_build_holding_its_claim_settles_the_record_and_is_told(self):
+        for name, settle in self.SETTLE.items():
+            with self.subTest(settle=name):
+                record = self.started()
+
+                self.assertIs(settle(record), True)
+
+                self.assertEqual(self.reread(record).status, name)
+                self.assertEqual(self.reread(record).locked_by, "")
+
+    def test_a_caller_holding_no_started_claim_settles_the_record(self):
+        for name, settle in self.SETTLE.items():
+            with self.subTest(settle=name):
+                record = self.make(Buildable.Status.STALE)
+
+                self.assertIs(settle(record), True)
+
+                self.assertEqual(self.reread(record).status, name)
+
+    def test_a_build_may_fail_after_it_marked_the_record_ready(self):
+        """What a publish does after its markers — refreshing a config, say — can still raise."""
+        record = self.started()
+        record.mark_ready()
+
+        self.assertIs(record.mark_failed("the config would not write"), True)
+
+        self.assertEqual(self.reread(record).status, Buildable.Status.FAILED)
+
+    def test_a_refusal_after_the_claim_was_lost_is_not_announced(self):
+        entered_blocked.clear()
+        record = self.started()
+
+        with build_attempt(BuildableLog, record):
+            self.lose_claim(record)
+            raise BuildBlocked("no slots configured")
+
+        self.assertEqual(self.reread(record).locked_by, "celery-2")
+        self.assertEqual(entered_blocked, [])
+
+
 class AbandonedClaimTests(BuildDisciplineTestCase):
     """ADR 0054: a started claim (``celery-…``) sends a heartbeat, so one gone
     quiet for HEARTBEAT_TIMEOUT is a dead worker. A queued claim sends none —

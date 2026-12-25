@@ -80,7 +80,11 @@ config that is written only after a first successful publish, so they reported
    not been refreshed for about two minutes is abandoned, and the sweep and the
    re-queue treat it like an expired lock. A **queued** claim keeps
    `LOCK_TIMEOUT`, because a task waiting in a busy queue sends no heartbeat and
-   is not dead.
+   is not dead. A build taken for dead may still be alive and end later. It then
+   settles nothing: `mark_ready`, `mark_failed`, `mark_blocked` and
+   `mark_no_data` apply only while the record is held under the started claim
+   the build took, and return whether they did, so its task stops there and its
+   replacement keeps its lock (#1081).
 
 8. **A task that fails before its build starts releases its claim.** If the build
    task raises before `build_attempt` opens, the dispatch path logs an attempt

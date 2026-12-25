@@ -60,7 +60,8 @@ def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
     store = TimeseriesStore.objects.select_related("collection__catalog__organisation").filter(pk=store_id).first()
     if store is None or stand_down(store, claim):
         return
-    store.refresh_build_lock(f"{TimeseriesStore.STARTED_CLAIM_PREFIX}{self.request.id or 'unknown'}")
+    started = f"{TimeseriesStore.STARTED_CLAIM_PREFIX}{self.request.id or 'unknown'}"
+    store.refresh_build_lock(started)
     try:
         with build_attempt(TimeseriesStoreBuildLog, store) as facts:
             writer.bring_up_to_date(store, facts, at_most=1)
@@ -69,9 +70,10 @@ def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
         store.mark_failed(str(exc))
         return
     store.refresh_from_db()
-    if store.status != TimeseriesStore.Status.BUILDING:
-        return  # BuildBlocked or BuildNoData settled it
-    store.mark_ready(size_bytes=writer.repo_size(store))
+    if not store.holds_claim(started):
+        return  # BuildBlocked or BuildNoData settled it, or a replacement holds it
+    if not store.mark_ready(size_bytes=writer.repo_size(store)):
+        return
     if writer.needs_update(store):
         # The next run (or period) of a backfill, or a run that closed, a period
         # that ended or a Variable kept or left out while this build ran (its
