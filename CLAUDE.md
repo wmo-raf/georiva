@@ -279,7 +279,7 @@ just test georiva.ingestion.tests  # Django tests in the container, in parallel 
 just test --parallel 1 georiva.ingestion.tests  # serially, e.g. for pdb or a test that fails only in parallel
 just test-worktree 1 georiva.stac.tests  # Django tests from a git worktree, slot 1 (see below)
 just titiler-test                  # Titiler tests, on the host
-just admin-js-test                 # Tests of core's admin scripts (core/tests/js), in a Node container
+just admin-js-test                 # Tests of the admin scripts, core's and the Download access page's (core/tests/js), in a Node container
 just stac-browser-test             # STAC Browser config tests, in a Node container
 
 # Production (plain compose, no just)

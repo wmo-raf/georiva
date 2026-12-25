@@ -2,7 +2,7 @@ name: CI
 
 # The test gate. Two suites run in parallel: the Django suite inside the real
 # dev image, and the Titiler app's pytest suite on the bare runner. Our STAC
-# Browser config and core's admin scripts have a few tests of their own, quick
+# Browser config and the admin scripts have a few tests of their own, quick
 # enough to run every time.
 #
 # `push: main` is not redundant with `pull_request`. A GHA cache written on a PR
