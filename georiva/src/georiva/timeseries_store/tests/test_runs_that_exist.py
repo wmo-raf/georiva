@@ -123,3 +123,56 @@ class DeletedRunTests(ThreeRunsMixin, TestCase):
 
         self.assertEqual(self.values(self.point()), [("2026-03-01T00", 53.0), *SERIES[1:]])
         self.assertEqual(self.opened, [])
+
+
+class CrashFinishingARewriteTests(ThreeRunsMixin, TestCase):
+    def crash_when(self, crashes):
+        real = writer.update
+
+        def update(store, fields):
+            if fields.get("rewrite") == {}:
+                crashes()
+            return real(store, fields)
+
+        return mock.patch.object(writer, "update", side_effect=update)
+
+    def test_a_database_lost_as_a_rewrite_finishes_does_not_leave_the_store_failing(self):
+        def lost():
+            raise OSError("database went away")
+
+        with self.crash_when(lost):
+            self.save(self.collection, timeseries_tile_height=5, timeseries_tile_width=4)
+            self.drain()
+        self.assertEqual(self.store.status, TimeseriesStore.Status.FAILED)
+
+        self.sweep()
+        self.drain()
+
+        self.assert_rewritten()
+
+    def test_a_store_already_left_without_its_rewrite_branch_is_rewritten_afresh(self):
+        self.save(self.collection, timeseries_tile_height=5, timeseries_tile_width=4)
+        self.drain(1)
+        repository(self.store.repo_path).delete_branch(writer.REWRITE_BRANCH)
+        self.drain()
+        self.sweep()
+        self.drain()
+
+        self.assert_rewritten()
+
+    def test_a_branch_left_behind_by_a_finished_rewrite_is_collected(self):
+        repo = repository(self.store.repo_path)
+        repo.create_branch(writer.REWRITE_BRANCH, self.store.committed_snapshot_id)
+
+        writer.collect_garbage(self.store, timezone.now())
+
+        self.assertEqual(set(repository(self.store.repo_path).list_branches()), {"main"})
+        self.assertEqual(self.values(self.point()), SERIES)
+
+    def assert_rewritten(self) -> None:
+        store = self.store
+        self.assertEqual((store.status, store.error), (TimeseriesStore.Status.READY, ""))
+        self.assertEqual(store.rewrite, {})
+        self.assertEqual(store.chunk_shape, [1, 1, 5, 4])
+        self.assertEqual(self.values(self.point()), SERIES)
+        self.assertEqual(self.opened, [])

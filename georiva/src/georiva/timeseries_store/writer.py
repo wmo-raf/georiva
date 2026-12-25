@@ -382,7 +382,8 @@ def rewrite_step(store, facts, *, at_most: int | None = None) -> int:
     period, chunk = wanted_layout(store, height=height, width=width, steps=len(steps))
     target = {"period": period, "chunk": list(chunk)}
     repo = repository(store.repo_path)
-    if {name: store.rewrite.get(name) for name in target} != target:
+    begun = {name: store.rewrite.get(name) for name in target} == target
+    if not begun or REWRITE_BRANCH not in repo.list_branches():
         _begin_rewrite(store, repo, target, steps=[] if period else steps)
 
     by_period = periods.keeps_periods(store.collection)
@@ -499,11 +500,14 @@ def _begin_rewrite(store, repo, target: dict, *, steps: list[int]) -> None:
 
 
 def _finish_rewrite(store, repo) -> None:
-    """Move ``main`` to the rewrite's tip, and the record with it."""
+    """Move ``main`` to the rewrite's tip, and the record with it.
+
+    The branch goes last: a worker that dies before the record is saved finds it
+    there and finishes again, and one left behind is deleted by the next rewrite
+    or by :func:`collect_garbage`."""
     rewrite = store.rewrite
     tip = repo.lookup_branch(REWRITE_BRANCH)
     repo.reset_branch("main", tip)
-    repo.delete_branch(REWRITE_BRANCH)
     fields = {
         "committed_snapshot_id": tip,
         "chunk_shape": list(rewrite["chunk"]),
@@ -517,6 +521,7 @@ def _finish_rewrite(store, repo) -> None:
         fields["committed_runs"] = dict(rewrite["done"])
         fields["committed_run_assets"] = dict(rewrite.get("assets", {}))
     update(store, fields)
+    repo.delete_branch(REWRITE_BRANCH)
     logger.info("Timeseries store %s: rewritten in chunk %s", store.repo_path, rewrite["chunk"])
 
 
@@ -706,6 +711,8 @@ def collect_garbage(store, older_than) -> None:
     is for.
     """
     repo = repository(store.repo_path)
+    if not store.rewrite and REWRITE_BRANCH in repo.list_branches():
+        repo.delete_branch(REWRITE_BRANCH)  # left by a worker that died finishing a rewrite; it keeps its chunks
     expired = repo.expire_snapshots(older_than)
     summary = repo.garbage_collect(older_than)
     logger.info(
