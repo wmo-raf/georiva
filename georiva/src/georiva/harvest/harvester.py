@@ -49,6 +49,7 @@ from georiva.analysis.zonal_stats.tasks import (
 from georiva.core import retention
 from georiva.core.extent_recalculation import item_moved, moves_asked_once
 from georiva.core.grids import settle_items
+from georiva.core.machine_plane import data_versions
 from georiva.core.machine_plane.remote_assets import publish_variable
 from georiva.core.selection import as_dict, split_field_key
 from georiva.core.storage.asset_location import remote_q, store_q
@@ -407,6 +408,7 @@ def _index_window(
     if result.cancel_asked():
         for variable in variables.values():
             publish_variable(variable)
+            data_versions.publish_variable(variable)
         result.stop_if_cancelled()
 
     # Last, and only here: the window was listed whole and indexed (ADR 0042 §6).
@@ -456,6 +458,7 @@ def _index_window(
     # once, here, where the window's Remote assets now are (ADR 0043 §3).
     for variable in variables.values():
         publish_variable(variable)
+        data_versions.publish_variable(variable)
 
     _keep_harvested_as(as_harvested)
 

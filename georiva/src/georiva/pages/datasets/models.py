@@ -446,7 +446,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         # render range (ADR 0021), so a min/max edit is live on the next request
         # with nothing to regenerate.
         texture_urls = {
-            a.variable.slug: titiler_encoded_preview_url(item, a.variable) for a in map_assets if a.is_drawable
+            a.variable.slug: titiler_encoded_preview_url(item, a.variable, a) for a in map_assets if a.is_drawable
         }
         texture_bounds = {a.variable.slug: a.extent for a in map_assets if a.is_drawable}
         # Shapes are fetched from their display address and drawn by the page,

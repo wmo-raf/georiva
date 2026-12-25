@@ -24,6 +24,7 @@ from urllib.parse import urlencode
 
 from django import forms
 from django.core.exceptions import ValidationError
+from django.db.models import prefetch_related_objects
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -381,6 +382,8 @@ def _preview_frame(item, variable):
     them, so the page never reformats a timestamp in another locale or zone. They
     are the public pages' dates, for the Collection's time resolution and in UTC.
     """
+    # Read once, for both its address and its bounds.
+    prefetch_related_objects([item], "assets")
     return {
         "itemPk": item.pk,
         "textureUrl": titiler_encoded_preview_url(item, variable),
