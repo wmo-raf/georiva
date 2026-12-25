@@ -260,7 +260,7 @@ class CalendarSlotTimeTests(SimpleTestCase):
         from datetime import UTC, datetime
 
         item = Item(time=datetime(2026, 3, 1, 6, tzinfo=UTC), properties={})
-        self.assertEqual(item.time_label, "2026-03-01 06:00")
+        self.assertEqual(item.time_label, "2026-03-01 06:00 UTC")
 
     def test_a_published_normal_says_its_slot_over_its_baseline_not_its_storage_date(self):
         from datetime import UTC, datetime
