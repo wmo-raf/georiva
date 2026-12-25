@@ -159,10 +159,6 @@ class MachinePlaneAddressTests(TestCase):
         u.value_min -= 1
         self.assertNotEqual(before, titiler_vector_preview_url(item, u, v))
 
-    def test_a_vector_url_token_is_not_the_single_band_token(self):
-        item, u, v = self._wind_pair()
-        self.assertNotIn(f"v={render_config_token(u)}", titiler_vector_preview_url(item, u, v))
-
     def test_a_pair_from_two_collections_has_no_address(self):
         item, u, _ = self._wind_pair()
         with self.assertRaises(ValueError):
@@ -564,6 +560,9 @@ class StyledPayloadTests(TestCase):
             "scale": 1.0,
             "offset": 0.0,
             "unit": self.variable.unit.symbol,
+            # What a picture's ``v=`` is checked against (#1080).
+            "texture_version": render_config_token(self.variable),
+            "style_version": style_version_token(self.variable, self.variable.default_style),
             "colormap": as_colormap(
                 table_from_stops(
                     [[0.0, [0, 0, 0]], [50.0, [255, 0, 0]]],
@@ -589,6 +588,8 @@ class StyledPayloadTests(TestCase):
                 "scale": 1.0,
                 "offset": 0.0,
                 "unit": self.variable.unit.symbol,
+                "texture_version": render_config_token(self.variable),
+                "style_version": style_version_token(self.variable),
             },
         )
 

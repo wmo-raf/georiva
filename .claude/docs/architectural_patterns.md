@@ -120,6 +120,12 @@ Access via import: `from georiva.core.storage import storage`
   callback answers `?time=` with `remote_href` as the miss path, `public`-only. A Store asset's value is instead
   `store_entry` as JSON — store, array, and the harvesting feed's `pinned_chunk_locations` — answered on the miss
   path as `remote_store`; Titiler selects the run and step by value among the store's coordinates (ADR 0044 §9)
+- **Which data a timestep holds** (ADR 0021's last amendment, #1080): a rewritten COG keeps its key, so Django publishes a
+  data version per timestep (`core/machine_plane/data_versions.py`) and Titiler makes GDAL forget the address when it
+  changed (`titiler-app/app/freshness.py`). `AssetMaterializer.write_cog` marks the timestep before it overwrites, and
+  an `Asset` save publishes on commit; code that writes Asset rows with `update` calls `data_versions.publish_variable`.
+  A picture's `v=` is `{render token}-{data version}`, spelled by `addresses.py` and checked by
+  `titiler-app/app/middleware.py`: change both together
 - **A switched-off Variable is told to Titiler by silence** (#1080): `warm_variable` and `publish_variable` read
   `is_active` from the row and drop its palette keys and its hash when it is off, and the callback answers 404. Publish
   through those two, never by writing a key yourself

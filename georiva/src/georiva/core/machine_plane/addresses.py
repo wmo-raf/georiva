@@ -305,32 +305,47 @@ def texture_bounds(item, variable) -> list | None:
     return list(bounds) if bounds else None
 
 
-def data_version_token(asset) -> str:
-    """A short hash of the stored bytes a preview was drawn from.
+def data_version_token(modified, checksum: str) -> str:
+    """A short hash of which stored bytes an asset is, from its row.
 
     ``modified`` moves whenever the asset row is rewritten (re-ingest, a
     corrected forecast run) and ``checksum`` — when the ingest path supplied
     one — pins the content itself. Together they keep an ``immutable``
-    thumbnail from outliving the data under its URL."""
-    basis = f"{asset.modified.isoformat() if asset.modified else ''}:{asset.checksum}"
+    picture from outliving the data under its URL. Titiler is told the same
+    token for each timestep (``data_versions``)."""
+    basis = f"{modified.isoformat() if modified else ''}:{checksum}"
     return hashlib.sha1(basis.encode()).hexdigest()[:8]
+
+
+def _versioned(render_token: str, asset) -> str:
+    """The ``v=`` of one Variable's picture: what it is drawn with, then the data it is drawn from.
+
+    Written so that Titiler can hold each half against what it drew: it answers
+    ``immutable`` only where both match (``titiler-app/app/middleware.py``).
+    With no asset there is no data to name, and the answer is kept nowhere."""
+    if asset is None:
+        return render_token
+    return f"{render_token}-{data_version_token(asset.modified, asset.checksum)}"
 
 
 def preview_version_token(variable, style=None, asset=None) -> str:
     """The ``v=`` of a colorized preview: style token, plus the data version
     when the asset is known."""
-    token = style_version_token(variable, style)
-    if asset is None:
-        return token
-    return hashlib.sha1(f"{token}:{data_version_token(asset)}".encode()).hexdigest()[:8]
+    return _versioned(style_version_token(variable, style), asset)
+
+
+def texture_version_token(variable, asset=None) -> str:
+    """The ``v=`` of an encoded texture: render-config token, plus the data
+    version when the asset is known."""
+    return _versioned(render_config_token(variable), asset)
 
 
 def render_config_token(variable) -> str:
     """A short hash of everything baked into an encoded texture's pixels.
 
-    Carried as ``v=`` on :func:`titiler_encoded_preview_url` so a change to the
-    variable's render range is a *different URL* — the endpoint answers with an
-    immutable cache header, and this token is what makes that safe (ADR 0021).
+    The first half of the ``v=`` on :func:`titiler_encoded_preview_url`, so a
+    change to the variable's render range is a *different URL* (ADR 0021). It
+    is published in the palette payload too, where Titiler checks it.
     A hash rather than a stored counter: identical config always yields the
     same URL, and there is no version state to migrate or drift.
     """
@@ -379,20 +394,22 @@ def style_version_token(variable, style=None) -> str:
     return hashlib.sha1(basis.encode()).hexdigest()[:8]
 
 
-def titiler_encoded_preview_url(item, variable) -> str:
+def titiler_encoded_preview_url(item, variable, asset=None) -> str:
     """The value-encoded texture of ``item``'s ``variable`` band (ADR 0021).
 
     The whole extent as one image, pixels rescaled to the variable's current
     ``value_min``/``value_max`` — the machine texture WeatherLayers unscales
-    client-side. Derived at request time from the COG, so nothing behind this
-    URL can go stale; the ``v`` token turns render-config edits into new URLs.
+    client-side. Derived at request time from the COG; the ``v`` token turns
+    a render-config edit, and corrected data, into a new URL (#1080).
+    ``asset`` is the one drawn, for a caller that holds it; else it is found
+    among the item's, at no query where ``assets`` was prefetched.
     The org comes from the item's own row, as in :func:`titiler_preview_url`.
     """
     collection = item.collection
     params = {"time": item.time_iso}
     if item.reference_time:
         params["reftime"] = item.reference_time_iso
-    params["v"] = render_config_token(variable)
+    params["v"] = texture_version_token(variable, asset or _drawable_asset(item, variable_id=variable.pk))
     root = titiler_variable_root(
         org_slug_of(collection),
         collection.catalog.slug,
@@ -408,9 +425,10 @@ def vector_render_config_token(u_variable, v_variable) -> str:
 
     Both components are encoded over the union of their ranges, so a change to
     *either* variable's range moves every pixel of both bands: the basis is the
-    two single-band bases in order (u, then v), and the URL it rides on is
-    ``immutable`` for exactly that reason (ADR 0021). Order matters because the
-    bands are not interchangeable.
+    two single-band bases in order (u, then v). Order matters because the
+    bands are not interchangeable. It says nothing of the data, so an address
+    carrying it alone is kept by no cache; :func:`titiler_vector_preview_url`
+    carries each component's own token instead (#1080).
     """
     basis = f"{_render_range_basis(u_variable)}|{_render_range_basis(v_variable)}"
     return hashlib.sha1(basis.encode()).hexdigest()[:8]
@@ -433,7 +451,11 @@ def titiler_vector_preview_url(item, u_variable, v_variable) -> str:
     params = {"u_variable": u_variable.slug, "v_variable": v_variable.slug, "time": item.time_iso}
     if item.reference_time:
         params["reftime"] = item.reference_time_iso
-    params["v"] = vector_render_config_token(u_variable, v_variable)
+    # One token per component, u's first: the bands are not interchangeable.
+    params["v"] = ".".join(
+        texture_version_token(variable, _drawable_asset(item, variable_id=variable.pk))
+        for variable in (u_variable, v_variable)
+    )
     root = titiler_collection_root(org_slug_of(collection), collection.catalog.slug, collection.slug)
     return f"{root}/{VECTOR_PREVIEW_LEAF}?{urlencode(params)}"
 

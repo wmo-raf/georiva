@@ -206,14 +206,12 @@ def _arc(lon: float, lat: float, other_lon: float, other_lat: float) -> float:
 
 @app.get(TILE_ROUTE_PREFIX + "/encoded-preview.png")
 def encoded_preview(
-    src_path: str = Depends(SemanticPathParams),
+    src_path=Depends(SemanticPathParams),
     tile_config: dict = Depends(SemanticTileConfig),
     max_size: int = Query(4096, ge=1, description="Cap on the longest image side (native grid if smaller)"),
     v: str | None = Query(
         None,
-        description=(
-            "Render-config version token; varies the URL so caches never serve a texture scaled to a superseded range"
-        ),
+        description=("Render-config and data version token; the answer is cacheable only when it names what was drawn"),
     ),
 ) -> Response:
     """The whole extent as one value-encoded texture: pixel = encode(value), vmin→vmax onto 0→255.
@@ -223,9 +221,9 @@ def encoded_preview(
     decodes over ``X-Image-Unscale`` through the curve ``X-Image-Curve`` names
     (``linear``, ``sqrt`` or ``log``, #787) for a readout. The range comes from the
     same always-current tile config the tile routes resolve per request, so
-    there is no encode-time state to go stale (ADR 0021); ``v`` is opaque to
-    this service and exists only to key caches. The immutable cache header is
-    safe for exactly that reason: a range change arrives as a different URL.
+    there is no encode-time state to go stale (ADR 0021). ``v`` names that config
+    and the data drawn, and ``PreviewCacheMiddleware`` lets the answer be kept only
+    where both are what was drawn.
     """
     with ResilientReader(src_path) as src:
         img = _whole_extent(src, max_size)
@@ -244,7 +242,6 @@ def encoded_preview(
         img.render(img_format="PNG"),
         media_type="image/png",
         headers={
-            "Cache-Control": "public, max-age=31536000, immutable",
             "X-Image-Unscale": unscale,
             "X-Image-Curve": curve.curve_of(tile_config),
             "X-Image-Bounds": ",".join(str(b) for b in img.bounds) if img.bounds else "",
@@ -267,7 +264,7 @@ def vector_preview(
     time: str = Query(..., description="Valid time in ISO 8601 UTC (e.g. 2026-03-23T12:00:00Z)"),
     reftime: str | None = Query(None, description="Forecast reference time in ISO 8601 UTC"),
     max_size: int = Query(4096, ge=1, description="Cap on the longest image side (native grid if smaller)"),
-    v: str | None = Query(None, description="Render-config version token; varies the URL for caches"),
+    v: str | None = Query(None, description="Render-config and data version tokens of u, a dot, those of v"),
 ) -> Response:
     """A u/v pair as one texture: R = u, G = v, B = 0, alpha = both components valid.
 
@@ -275,7 +272,7 @@ def vector_preview(
     current ranges, so ``atan2(v, u)`` of the decoded pixel is the direction
     in the source data; per-band ranges would bend every angle off the axes.
     Like ``encoded-preview.png`` this is derived per request and never stored
-    (ADR 0021); ``v`` is opaque here and exists to key caches, and the
+    (ADR 0021), and kept under its ``v`` by the same rule; the
     collection-scoped address is gated by nginx like every other tile route.
     """
     time_dt = parse_iso_datetime(time, "time")
@@ -330,7 +327,6 @@ def vector_preview(
         out.render(img_format="PNG"),
         media_type="image/png",
         headers={
-            "Cache-Control": "public, max-age=31536000, immutable",
             "X-Image-Unscale": unscale,
             "X-Image-Bounds": ",".join(str(b) for b in out.bounds) if out.bounds else "",
         },

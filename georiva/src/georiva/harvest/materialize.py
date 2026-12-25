@@ -93,6 +93,7 @@ from django.db.models.expressions import RawSQL
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Cast
 
+from georiva.core.machine_plane import data_versions
 from georiva.core.storage.asset_location import remote_q
 from georiva.ingestion.domain_signals import items_published
 
@@ -541,6 +542,8 @@ def _write(asset, feed, raster: _Raster, writer) -> str:
             transaction.on_commit(partial(items_published.send, sender=None, collection=item.collection, items=[item]))
     if outcome != MATERIALIZED:
         drop_unrecorded(materializer.writer.bucket, written.href, written.receipt)
+        # Still drawn from upstream: `write_cog` had said its data was about to change.
+        data_versions.publish_asset(asset.pk)
         return outcome
     logger.info("Harvest %s: asset %s is kept locally from now on", feed.name, asset.pk)
     return outcome

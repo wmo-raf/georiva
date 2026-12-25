@@ -38,6 +38,9 @@ Value format (JSON):
   ``offset`` and ``unit`` are for the numbers Titiler answers with — a point
   read, GetFeatureInfo — which it serves as ``value·scale + offset`` in ``unit``
   (§15).
+  ``texture_version`` and ``style_version`` are the tokens of what an encoded
+  texture and a colorized preview are drawn with, as their URLs' ``v=`` spells
+  them: Titiler lets a picture be cached only under a ``v`` naming them (#1080).
   A catalog in ``display`` clip mode adds ``"boundary"``: a GeoJSON geometry the
   tile server crops tiles to (ADR 0038).
 """
@@ -79,6 +82,9 @@ def build_variable_payload(variable, style=None) -> dict:
     Range and scale always come from the variable — styles differ only in
     their colormap (ADR 0023).
     """
+    from .addresses import render_config_token, style_version_token
+
+    style = style if style is not None else variable.default_style
     payload = {
         "vmin": variable.value_min,
         "vmax": variable.value_max,
@@ -87,9 +93,10 @@ def build_variable_payload(variable, style=None) -> dict:
         "scale": variable.scale,
         "offset": variable.offset,
         "unit": variable.unit.symbol,
+        "texture_version": render_config_token(variable),
+        "style_version": style_version_token(variable, style),
     }
 
-    style = style if style is not None else variable.default_style
     if style:
         # The style's colour table, the one the browser is handed too (#785).
         payload["colormap"] = as_colormap(colour_table(variable, style))
@@ -199,10 +206,11 @@ def warm_catalog(catalog_pk) -> None:
 
     The display boundary rides in each (ADR 0038), so a change to what the catalog
     clips to changes how all of them draw. A renamed catalog renames both of a
-    Variable's keys, so its Remote assets are published again as well.
+    Variable's keys, so its Remote assets are published again as well, and its data versions.
     """
     from georiva.core.models import Variable
 
+    from . import data_versions
     from .remote_assets import publish_variable
 
     variables = Variable.objects.filter(collection__catalog=catalog_pk, is_active=True).select_related(
@@ -210,6 +218,7 @@ def warm_catalog(catalog_pk) -> None:
     )
     for variable in variables:
         publish_variable(variable)
+        data_versions.publish_variable(variable, if_missing=True)
         warm_variable(variable.pk)
 
 
@@ -301,10 +310,12 @@ def warm_all() -> None:
     """Warm all active Variables. Called on Django startup.
 
     Also publishes where each Variable's Remote assets are: the other half of
-    what Titiler reads from Redis rather than from Django (``remote_assets``).
+    what Titiler reads from Redis rather than from Django (``remote_assets``),
+    and which data each of its timesteps holds (``data_versions``).
     """
     from georiva.core.models import Variable
 
+    from . import data_versions
     from .remote_assets import publish_all
 
     warmed = 0
@@ -324,3 +335,4 @@ def warm_all() -> None:
     )
 
     publish_all()
+    data_versions.publish_all()

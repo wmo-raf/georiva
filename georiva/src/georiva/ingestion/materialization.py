@@ -29,6 +29,7 @@ from django.db import transaction
 from wagtail import hooks
 
 from georiva.core import grids
+from georiva.core.machine_plane import data_versions
 from georiva.core.models import Asset, Item
 from georiva.core.storage import storage
 from georiva.core.storage.asset_deletion import drop_unrecorded
@@ -204,6 +205,8 @@ class AssetMaterializer:
         height, width = data.shape[-2:]
         bands = data.shape[0] if data.ndim == 3 else 1
         path = self.cog_path(item, variable, timestamp)
+        # Until the row that records it commits, the tile server has no version of this data to go by (#1080).
+        data_versions.rewriting(item, variable)
         try:
             stored, receipt = self.writer.write_cog(
                 data,

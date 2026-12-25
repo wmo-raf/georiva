@@ -8,6 +8,9 @@ accepted
 > Variable's curve.** A pixel is `int(255 · f(t))`, with `f` chosen by `scale_type` (`linear`, `sqrt`, `log`), not a
 > linear rescale; the texture names its curve in `X-Image-Curve` beside `X-Image-Unscale`. The vector texture stays
 > linear. Everything else here is untouched.
+>
+> **Amended (#1080): `v` names the data as well as the render config, and `immutable` is sent only when it names what
+> was drawn.** See the last section.
 
 ## Context
 
@@ -148,3 +151,37 @@ even in metres, so its own grid would be drawn in the wrong place.
   The warp moves the arrows and does not turn them: components measured along a projected grid's own axes, not
   east and north, still point off by the angle between grid north and true north, as they do wherever they are read.
 - **`preview.webp` keeps the raster's own grid.** It is a thumbnail, and nothing lays it over a map.
+
+## Amendment: the token names the data too, and is checked (#1080, 2026-12-25)
+
+Two things were left out above. A range is not all that is baked into a texture: the data is, and a COG keeps its key
+when its data is corrected (ADR 0032), so the old texture stayed `immutable` at an unchanged address. And nothing
+compared `v` with what was drawn: a page opened before a range edit asked for the old address, was drawn the new range,
+and that picture was kept under the old one.
+
+- **`v` has two halves**, `{render token}-{data version}`: what the picture is drawn with, and which data it is drawn
+  from (`data_version_token`, of the Asset's `modified` and `checksum`). The vector texture carries u's and v's, joined
+  by a dot. `preview.webp` carries the same with its style token (ADR 0023). The two are no longer hashed together, so
+  that each can be checked.
+- **Django publishes both.** The render tokens ride in the palette payload (`texture_version`, `style_version`). The
+  data versions have a hash of their own for each Variable, `georiva:data-versions:{org}:{catalog}:{collection}:{variable}`,
+  timestep → version, for every asset Titiler can draw, local or Remote.
+- **Titiler says `immutable` only when `v` names both as they were drawn**, and `no-store` otherwise: another range or
+  data, a `v` naming only one half, no `v` at all, or a config or timestep Django has published no version of.
+- **GDAL is made to forget a COG whose version changed.** It answers from memory once it has opened an address. Each
+  worker keeps the version it last read at each address, and drops GDAL's memory when it meets another. That covers
+  tiles and point reads too, whose addresses carry no version. A version counts as read only when nothing older is
+  still being read in that worker, for such a reader could put old bytes back.
+- **A COG is marked before it is overwritten** (`rewriting`), and its new version is published once its row commits. In
+  between Titiler reads it afresh each time and no cache keeps what it draws; a picture drawn across the change is not
+  kept either, because the version is read again after drawing. A write that failed leaves the mark until the next
+  that succeeds or the next `warm_palette`, which costs speed and shows nothing wrong.
+
+What it costs: a Redis hash field for each drawable asset, about 100 bytes, and one more Redis read for each tile. A
+missing version is always safe and slow, so a release that does not know of versions, or a Redis that lost them, draws
+as before without caching until `warm_palette` runs, as it does at each start.
+
+A client that builds a texture address itself, from the render token alone, still gets the right picture, `no-store`.
+
+Rejected: asking storage for the COG's ETag on every open. It needs nothing published, but costs a request for each
+tile, more for a Remote asset, and says nothing about whether `v` is the version drawn.

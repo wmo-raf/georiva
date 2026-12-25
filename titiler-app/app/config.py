@@ -43,6 +43,11 @@ PALETTE_KEY_PREFIX = "georiva:palette"
 #: word. Spelled to match ``georiva/core/machine_plane/remote_assets.py``.
 REMOTE_ASSETS_KEY_PREFIX = "georiva:remote-assets"
 REMOTE_ASSETS_PUBLISHED_FIELD = "published"
+#: Where Django publishes the version of each timestep's data (#1080): one hash
+#: per variable. Spelled to match ``georiva/core/machine_plane/data_versions.py``.
+DATA_VERSIONS_KEY_PREFIX = "georiva:data-versions"
+#: In place of a version while a timestep's COG is being rewritten.
+DATA_BEING_REWRITTEN = "rewriting"
 #: Where Django says the stores it publishes have changed (#706): each worker
 #: listens, and reads the hashes again. Spelled to match ``STORES_CHANNEL`` in
 #: ``georiva/core/machine_plane/remote_assets.py``.

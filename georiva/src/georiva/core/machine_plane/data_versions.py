@@ -1,0 +1,198 @@
+"""Which data each timestep holds, for the tile server to notice a change (#1080).
+
+A COG is rewritten at the same key when its data is corrected (ADR 0032), and a
+Remote one may be replaced at the same URL. Titiler reads both through GDAL,
+which answers from memory once it has opened an address, and it cannot tell the
+address holds other bytes now. So Django says so: one Redis hash per Variable,
+timestep → :func:`~.addresses.data_version_token` of the asset drawn there.
+
+Titiler reads the field before it opens a COG and drops what GDAL remembers when
+the version is not the one it last read (``titiler-app/app/freshness.py``). A
+preview or texture is ``immutable`` only where the version in its URL's ``v=``
+is the one published. A missing field is no word: the COG is read afresh each
+time and its pictures are kept by no cache. So a version that did not reach
+Redis costs speed, and never draws old data as new.
+
+**When it is written.** :func:`rewriting` puts :data:`BEING_REWRITTEN` in place of
+the version before a COG's bytes are overwritten; the new version follows once
+the row that records them has committed. In between there is no version a URL can
+name, so a picture part old and part new is kept nowhere. A write that failed
+leaves the mark, until the next one that succeeds or the next whole publish.
+
+A row written by a queryset ``update`` sends no signal: whoever does that
+publishes the Variable (a harvest does, at its end).
+
+Key:    ``georiva:data-versions:{org}:{catalog}:{collection}:{variable}``
+Fields: as in ``remote_assets``, and :data:`WHOLE_FIELD` in a hash written whole
+"""
+
+import logging
+from functools import partial
+
+from django.db import transaction
+from redis.exceptions import WatchError
+
+from georiva.core.storage.asset_location import drawable_q
+
+from .addresses import data_version_token, org_slug_of
+from .remote_assets import timestep_field
+
+logger = logging.getLogger(__name__)
+
+DATA_VERSIONS_KEY_PREFIX = "georiva:data-versions"
+
+#: In place of a version while the COG is being rewritten. No token spells it.
+BEING_REWRITTEN = "rewriting"
+
+#: Marks a hash holding every timestep of its Variable. Timestep fields open with a digit.
+WHOLE_FIELD = "whole"
+
+#: Times a whole publish starts again because a timestep changed under it.
+_ATTEMPTS = 5
+
+
+def data_versions_key(org_slug: str, catalog_slug: str, collection_slug: str, variable_slug: str) -> str:
+    return f"{DATA_VERSIONS_KEY_PREFIX}:{org_slug}:{catalog_slug}:{collection_slug}:{variable_slug}"
+
+
+def _key(collection, variable) -> str:
+    return data_versions_key(org_slug_of(collection), collection.catalog.slug, collection.slug, variable.slug)
+
+
+def _redis():
+    from django_redis import get_redis_connection
+
+    return get_redis_connection("default")
+
+
+def publish_variable(variable, *, if_missing: bool = False) -> str | None:
+    """Write the versions of all of ``variable``'s timesteps from their rows. Returns the key,
+    or ``None`` if they could not be written. ``if_missing`` leaves a hash already whole as it is:
+    enough where only the Variable's address may have changed."""
+    try:
+        key = _key(variable.collection, variable)
+        redis = _redis()
+        if if_missing and redis.hexists(key, WHOLE_FIELD):
+            return key
+        with redis.pipeline(transaction=True) as pipeline:
+            for _ in range(_ATTEMPTS):
+                # Watched before the rows are read: a version published meanwhile is newer than they are.
+                pipeline.watch(key)
+                fields = _versions(variable)
+                pipeline.multi()
+                pipeline.delete(key)
+                pipeline.hset(key, mapping={**fields, WHOLE_FIELD: "1"})
+                try:
+                    pipeline.execute()
+                    return key
+                except WatchError:
+                    continue
+        # Written to all the while: the hash stands as those writes left it, and the next whole publish settles it.
+        logger.warning("Data versions of variable %s kept changing and were not published whole", variable.slug)
+    except Exception as e:
+        logger.warning("Failed to publish data versions of variable %s: %s", getattr(variable, "slug", "?"), e)
+    return None
+
+
+def _versions(variable) -> dict[str, str]:
+    from georiva.core.models import Asset
+
+    rows = Asset.objects.filter(drawable_q(), variable=variable).values_list(
+        "item__time", "item__reference_time", "modified", "checksum"
+    )
+    return {timestep_field(time, run): data_version_token(modified, checksum) for time, run, modified, checksum in rows}
+
+
+def publish_all() -> None:
+    """Publish every active Variable's versions, and drop the hashes no Variable answers to.
+
+    A query for each Variable, not one for all: a version changed meanwhile is
+    then missed for no longer than its own Variable is read."""
+    from georiva.core.models import Variable
+
+    from .palette_cache import prune_stale_keys
+
+    variables = Variable.objects.filter(is_active=True).select_related("collection__catalog__organisation")
+    live_keys = set()
+    for variable in variables:
+        publish_variable(variable)
+        live_keys.add(_key(variable.collection, variable))
+    prune_stale_keys(live_keys, prefix=DATA_VERSIONS_KEY_PREFIX)
+
+
+def withdraw_variable(variable) -> None:
+    """Drop ``variable``'s versions, for its deletion."""
+    try:
+        _redis().delete(_key(variable.collection, variable))
+    except Exception as e:
+        logger.warning("Failed to withdraw data versions of variable %s: %s", getattr(variable, "slug", "?"), e)
+
+
+def rewriting(item, variable) -> None:
+    """Say that the bytes drawn for ``variable`` at ``item`` are about to change.
+
+    Before the first of them does. Its caller records the asset afterwards, and
+    :func:`publish_asset` then says the new version."""
+    try:
+        field = timestep_field(item.time, item.reference_time)
+        _redis().hset(_key(item.collection, variable), field, BEING_REWRITTEN)
+    except Exception as e:
+        logger.warning("Failed to mark %s of item %s as being rewritten: %s", variable.slug, item.pk, e)
+
+
+def publish_asset(asset_pk: int) -> None:
+    """Publish the version an asset's row gives its timestep, as it stands now."""
+    try:
+        if row := _row(asset_pk):
+            key, field, version = row
+            _redis().hset(key, field, version)
+    except Exception as e:
+        logger.warning("Failed to publish the data version of asset %s: %s", asset_pk, e)
+
+
+def publish_asset_on_commit(asset) -> None:
+    """:func:`publish_asset` once the current transaction commits: no URL names the version before."""
+    if asset.is_drawable:
+        transaction.on_commit(partial(publish_asset, asset.pk), robust=True)
+
+
+def withdraw_asset_on_commit(asset) -> None:
+    """Drop the version of an asset about to be deleted, once it is. Called while its row is still there."""
+    try:
+        row = _row(asset.pk) if asset.is_drawable else None
+    except Exception as e:
+        logger.warning("Failed to read the data version of asset %s: %s", asset.pk, e)
+        return
+    if row:
+        transaction.on_commit(partial(_drop, *row[:2]), robust=True)
+
+
+def _drop(key: str, field: str) -> None:
+    try:
+        _redis().hdel(key, field)
+    except Exception as e:
+        logger.warning("Failed to withdraw a data version from %s: %s", key, e)
+
+
+def _row(asset_pk: int) -> tuple[str, str, str] | None:
+    """An asset's key, field and version, read in one query."""
+    from georiva.core.models import Asset
+
+    row = (
+        Asset.objects.filter(drawable_q(), pk=asset_pk)
+        .values_list(
+            "variable__collection__catalog__organisation__slug",
+            "variable__collection__catalog__slug",
+            "variable__collection__slug",
+            "variable__slug",
+            "item__time",
+            "item__reference_time",
+            "modified",
+            "checksum",
+        )
+        .first()
+    )
+    if row is None:
+        return None
+    *slugs, time, run, modified, checksum = row
+    return data_versions_key(*slugs), timestep_field(time, run), data_version_token(modified, checksum)
