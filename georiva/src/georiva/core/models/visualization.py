@@ -23,6 +23,12 @@ HEX_COLOR_VALIDATOR = RegexValidator(
 )
 
 
+def _is_number(value) -> bool:
+    """Whether a level or a stop may hold ``value``: a number, and a finite one,
+    since neither JSON in the database nor a colour table has an infinity."""
+    return isinstance(value, (int, float)) and not isinstance(value, bool) and math.isfinite(value)
+
+
 def css_hex(color: str) -> str:
     """A stored hex colour as CSS reads it: with its ``#``, which storage may omit."""
     color = color.strip()
@@ -603,9 +609,7 @@ class StyleTemplate(TimeStampedModel):
         super().clean()
         errors = {}
         levels = self.levels
-        if not isinstance(levels, list) or not all(
-            isinstance(v, (int, float)) and not isinstance(v, bool) for v in levels
-        ):
+        if not isinstance(levels, list) or not all(_is_number(v) for v in levels):
             errors["levels"] = "Levels must be a list of numbers."
         elif len(levels) < 3:
             # A template becomes a stepped style, and a stepped style is at least two classes.
@@ -779,7 +783,7 @@ class AppliedStyle(TimeStampedModel):
         for entry in self.stops or []:
             if (
                 not isinstance(entry, dict)
-                or not isinstance(entry.get("value"), (int, float))
+                or not _is_number(entry.get("value"))
                 or not isinstance(entry.get("color"), str)
             ):
                 errors["stops"] = 'Each stop must be {"value": <number>, "color": "#RRGGBB"}.'
