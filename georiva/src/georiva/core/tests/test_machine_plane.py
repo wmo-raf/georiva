@@ -148,7 +148,7 @@ class MachinePlaneAddressTests(TestCase):
     def test_a_vector_url_is_scoped_to_its_collection_by_the_gate(self):
         item, u, v = self._wind_pair()
         scope = scope_of(titiler_vector_preview_url(item, u, v))
-        self.assertEqual(tuple(scope), ("kenya", SHARED_SLUG, SHARED_SLUG))
+        self.assertEqual(tuple(scope), ("kenya", SHARED_SLUG, SHARED_SLUG, (u.slug, v.slug)))
 
     def test_a_vector_url_changes_when_either_range_changes(self):
         item, u, v = self._wind_pair()
@@ -425,7 +425,7 @@ class WmtsRestTileTemplateTests(TestCase):
         )
         self.assertEqual(
             scope_of(filled),
-            MachineScope("kenya", SHARED_SLUG, SHARED_SLUG),
+            MachineScope("kenya", SHARED_SLUG, SHARED_SLUG, (SHARED_SLUG,)),
         )
 
     def test_a_layer_identifier_is_the_triple_a_kvp_layer_param_carries(self):
@@ -437,7 +437,7 @@ class WmtsRestTileTemplateTests(TestCase):
         self.assertEqual(identifier, f"{SHARED_SLUG}:{SHARED_SLUG}:{SHARED_SLUG}")
         self.assertEqual(
             scope_of(f"/titiler/kenya/wmts?REQUEST=GetTile&LAYER={identifier}"),
-            MachineScope("kenya", SHARED_SLUG, SHARED_SLUG),
+            MachineScope("kenya", SHARED_SLUG, SHARED_SLUG, (SHARED_SLUG,)),
         )
 
     def test_a_filled_template_scopes_back_to_its_own_collection(self):
@@ -458,7 +458,7 @@ class WmtsRestTileTemplateTests(TestCase):
         )
         self.assertEqual(
             scope_of(uri),
-            MachineScope("uganda", SHARED_SLUG, SHARED_SLUG),
+            MachineScope("uganda", SHARED_SLUG, SHARED_SLUG, (SHARED_SLUG,)),
         )
 
 
@@ -679,7 +679,7 @@ class TileConfigOrgSegmentTests(TestCase):
     def setUpTestData(cls):
         cls.kenya = make_organisation("kenya")
         cls.uganda = make_organisation("uganda")
-        build_tree(cls.kenya, variable_name="Kenya Forecast")
+        cls.kenya_tree = build_tree(cls.kenya, variable_name="Kenya Forecast")
         build_tree(cls.uganda, variable_name="Uganda Forecast")
 
     def _url(self, org_slug):
@@ -722,6 +722,17 @@ class TileConfigOrgSegmentTests(TestCase):
     # `/api/` is publicly proxied, so this URL is reachable by anyone. The path
     # segment is trusted only where the reason for trusting it holds — no
     # organisation answers the host. On a tenant's host the Host wins.
+
+    def test_a_switched_off_collections_config_is_not_found_until_it_is_on_again(self):
+        """Nor is a switched-off catalog's: it would name where the data is (#1080)."""
+        for name in ("collection", "catalog"):
+            with self.subTest(name):
+                row = self.kenya_tree[name]
+                for is_active, status in ((False, 404), (True, 200)):
+                    row.is_active = is_active
+                    row.save()
+                    response = self.client.get(self._url("kenya"), HTTP_HOST="georiva:8000")
+                    self.assertEqual(response.status_code, status)
 
     def test_a_portals_own_host_still_reads_its_own_config(self):
         response = self.client.get(self._url("kenya"), HTTP_HOST=self.kenya.hostname)
@@ -996,6 +1007,20 @@ class StyleMultiplicityCacheTests(TestCase):
         self._switch(on=True)
 
         self.assertEqual((self._payload(), self._payload(analyst)), before)
+
+    def test_a_collection_switched_off_keeps_its_keys_for_when_it_is_on_again(self):
+        """The gate refuses its tiles; a private one could not draw without the keys (#1080)."""
+        with self.captureOnCommitCallbacks(execute=True):
+            analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
+            for row in (self.tree["collection"], self.tree["catalog"]):
+                row.is_active = False
+                row.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            analyst.stops = [{"value": 0.0, "color": "#00ff00"}, {"value": 50.0, "color": "#ff0000"}]
+            analyst.save()
+
+        self.assertIsNotNone(self._payload())
+        self.assertEqual(self._payload(analyst)["colormap"]["0"], [0, 255, 0, 255])
 
     def _switch(self, *, on):
         with self.captureOnCommitCallbacks(execute=True):

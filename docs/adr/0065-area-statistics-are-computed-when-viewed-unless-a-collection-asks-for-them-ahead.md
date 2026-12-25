@@ -92,8 +92,8 @@ the same arrangement for timeseries. (C) remains as the `compute_boundary_stats`
    under the same limits and keeping the same rows (#993). Choosing the surface's Area map view is the trigger there,
    for the latest Item, as picking a level is on the item page; so is each press of its arrows to another time, which
    wait until that time is drawn. Its Raster view computes nothing. A fit works whatever the Collection's visibility.
-   The preview map needs the area map's tiles, which an internal or inactive Collection has served to nobody, so it is
-   offered none.
+   The preview map needs the area map's tiles, which an internal or inactive Collection has served to nobody, nor has a
+   Variable switched off (#1080), so it is offered none.
 
 7. **Rows older than their asset do not count.** An asset rewritten since its rows were computed is computed again when
    next viewed, as a harvest's recovery already judges them (#717).

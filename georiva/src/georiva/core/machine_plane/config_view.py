@@ -23,7 +23,8 @@ on one tenant's host could read another's rendering config and learn from the
 organisation, the segment must name that same one.
 
 Both of which are also why this endpoint serves ``public`` collections and
-nothing else. Every other Django plane widened to the ``private`` tier in #273
+nothing else — ``Collection.objects.public()``, so not one that is switched off,
+nor one whose catalog is (#1080). Every other Django plane widened to the ``private`` tier in #273
 by asking who is calling; this one cannot, because on the call it exists for
 there is nobody to ask — Titiler forwards no credential and holds no session.
 Answering for a private collection would therefore mean answering for anyone,
@@ -115,7 +116,7 @@ class TileConfigView(APIView):
                     collection__slug=collection_slug,
                     slug=variable_slug,
                     is_active=True,
-                    collection__visibility=Collection.Visibility.PUBLIC,
+                    collection__in=Collection.objects.public(),
                 )
             )
         except Variable.DoesNotExist:

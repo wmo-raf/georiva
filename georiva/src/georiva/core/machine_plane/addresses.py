@@ -46,17 +46,37 @@ MARTIN_BOUNDARY_STATS_SOURCE = "boundary_stats"
 #: as the ``{org}/{catalog}/{collection}/{variable}`` tile grammar.
 WMTS_KVP_SEGMENT = "wmts"
 
-#: The organisation, catalog and collection a machine-plane URL addresses —
-#: everything needed to decide whether it may be served, and nothing more. The
-#: variable is deliberately absent: ``visibility`` is a property of the
-#: collection, so naming the variable here would imply a check that is not made.
-#: A WMTS GetCapabilities scopes to the organisation alone — catalog and
-#: collection are ``None`` — because discovery addresses no collection: the
-#: document itself filters per layer inside Django (#354).
-MachineScope = namedtuple("MachineScope", "org catalog collection")
+#: The leaf of a two-band vector texture, which stands where a variable slug
+#: stands in every other tile URL: its two variables are named in the query.
+VECTOR_PREVIEW_LEAF = "vector-preview.png"
+
+#: The organisation, catalog, collection and variables a machine-plane URL
+#: addresses — everything needed to decide whether it may be served, and nothing
+#: more. ``visibility`` is the collection's, but a variable can be switched off
+#: on its own (#1080), so every variable drawn from is named: one, or a vector
+#: texture's u and v. A WMTS GetCapabilities scopes to the organisation alone —
+#: catalog and collection are ``None``, and there are no variables — because
+#: discovery addresses no collection: the document itself filters per layer
+#: inside Django (#354).
+MachineScope = namedtuple("MachineScope", "org catalog collection variables", defaults=((),))
 
 
-def _titiler_scope(segments):
+def _named_once(query, *names):
+    """The value of each of ``names`` in ``query``, or ``None`` if any is missing,
+    blank or given twice.
+
+    Which of two duplicates the service behind the proxy reads is not something
+    this side can see, so a request that leaves it a choice is refused rather
+    than authorised against a guess. A blank one counts: it is a duplicate too.
+    """
+    params = parse_qs(query, keep_blank_values=True)
+    values = [params.get(name, []) for name in names]
+    if not all(len(v) == 1 and v[0] for v in values):
+        return None
+    return tuple(v[0] for v in values)
+
+
+def _titiler_scope(segments, query):
     """The scope of ``/titiler/{org}/{catalog}/{collection}/{variable}/…``.
 
     Every Titiler route on the instance sits under the four-segment prefix
@@ -65,26 +85,32 @@ def _titiler_scope(segments):
     reads as a denial. The service's own ``/docs`` and ``/openapi.json`` fall
     under that too, and being unreachable through the proxy is the correct
     answer for them.
+
+    The one exception is the vector texture, ``…/{collection}/vector-preview.png``,
+    whose two variables are in its query (:func:`titiler_vector_preview_url`).
     """
     if len(segments) < 5:
         return None
-    return MachineScope(*segments[1:4])
+    variables = (segments[4],)
+    if segments[4:] == [VECTOR_PREVIEW_LEAF]:
+        variables = _named_once(query, "u_variable", "v_variable")
+        if variables is None:
+            return None
+    return MachineScope(*segments[1:4], variables)
 
 
 def _martin_scope(query):
     """The scope of Martin's zonal-stats tile, carried in its query parameters.
 
-    ``georiva_boundary_stats`` already requires the triple and answers an empty
-    tile for one that names nothing (ADR 0013). This reads the same three, with
-    one addition: a parameter given twice yields no scope at all. Martin's own
-    choice between duplicates is not something this side can see, so a request
-    that leaves it a choice is refused rather than authorised against a guess.
+    ``georiva_boundary_stats`` already requires the triple and the variable, and
+    answers an empty tile for one that names nothing (ADR 0013). This reads the
+    same four, each of which must be given once (:func:`_named_once`).
     """
-    params = parse_qs(query)
-    values = [params.get(name, []) for name in ("org", "catalog", "collection")]
-    if not all(len(v) == 1 and v[0] for v in values):
+    named = _named_once(query, "org", "catalog", "collection", "variable")
+    if named is None:
         return None
-    return MachineScope(*(v[0] for v in values))
+    *triple, variable = named
+    return MachineScope(*triple, (variable,))
 
 
 def _wmts_scope(org, query):
@@ -125,7 +151,7 @@ def _wmts_scope(org, query):
     parts = layers[0].split(":")
     if len(parts) != 3 or not all(parts):
         return None
-    return MachineScope(org, parts[0], parts[1])
+    return MachineScope(org, parts[0], parts[1], (parts[2],))
 
 
 def _is_rewritten_by_the_proxy(path):
@@ -144,15 +170,15 @@ def _is_rewritten_by_the_proxy(path):
 
 
 def scope_of(uri):
-    """The collection a machine-plane ``uri`` addresses, or ``None``.
+    """The collection and variables a machine-plane ``uri`` addresses, or ``None``.
 
     Takes the original request line as nginx received it — path and query, still
-    percent-encoded — and returns the triple that decides whether it may be
+    percent-encoded — and returns the scope that decides whether it may be
     served. Anything this does not recognise returns ``None``, and the caller
     treats that as "no". Encoded *path* slugs are left encoded on purpose: they
     then match no row and are denied, which is the right answer for an address
     whose spelling is trying to be two things at once. Query values — Martin's
-    triple, the WMTS ``LAYER`` — decode instead, because the service behind the
+    four, a vector texture's pair, the WMTS ``LAYER`` — decode instead, because the service behind the
     proxy decodes them identically before reading.
 
     A path the proxy would rewrite on its way to the tile server scopes to
@@ -170,7 +196,7 @@ def scope_of(uri):
     if segments[0] == TITILER_PREFIX.strip("/"):
         if len(segments) == 3 and segments[2] == WMTS_KVP_SEGMENT:
             return _wmts_scope(segments[1], query)
-        return _titiler_scope(segments)
+        return _titiler_scope(segments, query)
     if segments[:2] == [MARTIN_PREFIX.strip("/"), MARTIN_BOUNDARY_STATS_SOURCE]:
         return _martin_scope(query)
     return None
@@ -397,7 +423,7 @@ def titiler_vector_preview_url(item, u_variable, v_variable) -> str:
     with the pair named in the query. The leaf stands where a variable slug
     stands in every other tile URL, so :func:`scope_of` authorises it against
     the collection like any tile route, and one visibility decision covers both
-    components. That only holds while both variables live in that one
+    components, each of which must be active. That only holds while both variables live in that one
     collection, so a pair from elsewhere has no address.
     """
     collection = item.collection
@@ -409,7 +435,7 @@ def titiler_vector_preview_url(item, u_variable, v_variable) -> str:
         params["reftime"] = item.reference_time_iso
     params["v"] = vector_render_config_token(u_variable, v_variable)
     root = titiler_collection_root(org_slug_of(collection), collection.catalog.slug, collection.slug)
-    return f"{root}/vector-preview.png?{urlencode(params)}"
+    return f"{root}/{VECTOR_PREVIEW_LEAF}?{urlencode(params)}"
 
 
 def martin_boundary_stats_url(collection, base) -> str:
