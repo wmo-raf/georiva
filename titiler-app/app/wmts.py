@@ -40,7 +40,6 @@ import httpx
 import morecantile
 from fastapi import APIRouter, HTTPException, Request, Response
 from fastapi.responses import JSONResponse
-from rio_tiler.errors import PointOutsideBounds
 from starlette.concurrency import run_in_threadpool
 
 from app import dependencies
@@ -418,7 +417,9 @@ async def _dispatch_get_tile(request: Request, org_slug: str, params: dict[str, 
     resp = await _reenter(request, path, query)
 
     if resp.status_code == 200:
-        return Response(resp.content, media_type=resp.headers.get("content-type", TILE_FORMAT))
+        # An empty tile says that no cache may keep it (``app.outside``).
+        kept = {name: resp.headers[name] for name in ("cache-control",) if name in resp.headers}
+        return Response(resp.content, media_type=resp.headers.get("content-type", TILE_FORMAT), headers=kept)
     raise _translate_tile_error(resp.status_code, _detail_of(resp), style)
 
 
@@ -539,8 +540,8 @@ async def _read_point(
     because the point route converts it (``app.served``).
 
     ``None`` is the answer to a click that found no data — a nodata pixel,
-    which arrives already masked, or a point outside the COG's own footprint,
-    which the reader refuses. Neither is an error: a forecaster clicking the
+    or a point outside the COG's own footprint. The point route answers both
+    with no value. Neither is an error: a forecaster clicking the
     sea beside a land-only grid has done nothing wrong, and legacy identify
     tools read an error as a broken layer (#363). A *missing* file is
     different and stays a 404, because that is a TIME/REFTIME the archive does
@@ -551,11 +552,7 @@ async def _read_point(
     # asked under the style that was resolved, whose key is the one that exists.
     if style:
         query = {**query, "style": style}
-    try:
-        resp = await _reenter(request, path, query)
-    except PointOutsideBounds:
-        return None
-
+    resp = await _reenter(request, path, query)
     if resp.status_code != 200:
         raise _translate_tile_error(resp.status_code, _detail_of(resp), style)
 
