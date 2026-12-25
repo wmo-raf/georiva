@@ -291,9 +291,9 @@
                 <tr>
                     <th scope="row">{% trans "Time extent" %}</th>
                     <td class="w-font-mono">
-                        {{ collection.time_start|utc|date:"Y-m-d H:i" }}
+                        {{ collection.time_start|utc|date:"Y-m-d H:i e" }}
                         &nbsp;→&nbsp;
-                        {{ collection.time_end|utc|date:"Y-m-d H:i"|default:"ongoing" }}
+                        {{ collection.time_end|utc|date:"Y-m-d H:i e"|default:"ongoing" }}
                     </td>
                 </tr>
             {% endif %}
@@ -433,7 +433,7 @@
                             {% endwith %}
                         </td>
                         {# Areas are outlines, drawn by their levels: no range of values to colour over. #}
-                        <td class="w-font-mono">{% if var.no_range %}<span class="ci-muted">—</span>{% else %}{{ var.value_min|floatformat:"-3" }} – {{ var.value_max|floatformat:"-3" }}{% endif %}</td>
+                        <td class="w-font-mono">{% if var.no_range %}<span class="ci-muted">—</span>{% else %}{{ var.range_label|default:"—" }}{% endif %}</td>
                         <td>
                             {% if var.time_statistic == "instant" %}
                                 <span class="ci-muted">—</span>
@@ -613,7 +613,7 @@
                         {% if has_runs %}
                             <td class="w-text-14 w-font-mono">
                                 {% if item.reference_time %}
-                                    {{ item.reference_time|utc|date:"Y-m-d H:i" }}
+                                    {{ item.reference_time|utc|date:"Y-m-d H:i e" }}
                                 {% else %}
                                     <span class="w-text-text-meta">—</span>
                                 {% endif %}
@@ -664,7 +664,7 @@
                                         {% if item.delete_run_url %}
                                             <a href="{{ item.delete_run_url }}">
                                                 {% icon name="bin" %}
-                                                {% blocktrans with run=item.reference_time|utc|date:"Y-m-d H:i" %}Delete the {{ run }} run{% endblocktrans %}
+                                                {% blocktrans with run=item.reference_time|utc|date:"Y-m-d H:i e" %}Delete the {{ run }} run{% endblocktrans %}
                                             </a>
                                         {% endif %}
                                     {% enddropdown %}

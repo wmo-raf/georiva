@@ -383,9 +383,9 @@ class Item(AbstractSpatialItem, HarvestProvenance, TimeStampedModel, Clusterable
 
     @property
     def time_label(self) -> str:
-        """Its time as the admin's tables show it, ``2026-03-01 06:00``; a calendar slot's Item as its slot over
+        """Its time as the admin's tables show it, ``2026-03-01 06:00 UTC``; a calendar slot's Item as its slot over
         its baseline, which is what it is of."""
-        return self._slot_label() or self.time.strftime("%Y-%m-%d %H:%M")
+        return self._slot_label() or f"{self.time:%Y-%m-%d %H:%M} UTC"
 
     @property
     def display_reference_time_utc(self) -> str | None:

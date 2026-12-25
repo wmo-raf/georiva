@@ -376,7 +376,7 @@ class ItemsPageTests(_Fixture):
         response = self.client.get(reverse("collection_items_list", args=[self.collection.pk]))
 
         self.assertContains(response, f"?id={item.pk}")
-        self.assertContains(response, "Delete the 2026-03-01 00:00 run")
+        self.assertContains(response, "Delete the 2026-03-01 00:00 UTC run")
         self.assertContains(response, "Delete selected")
 
     def test_a_user_who_may_not_delete_is_offered_nothing(self):

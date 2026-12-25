@@ -15,7 +15,7 @@ from wagtail.fields import StreamField
 from wagtail.models import Orderable
 
 from georiva.core.time_statistic import Declared
-from georiva.core.unit_utils import Conversion, ConversionRefused
+from georiva.core.unit_utils import SIGNIFICANT_DIGITS, Conversion, ConversionRefused
 
 from .download_access import download_access_field
 
@@ -852,6 +852,14 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
     def served_range(self) -> tuple:
         """:attr:`value_range` in the served unit."""
         return self.served(self.value_min), self.served(self.value_max)
+
+    @property
+    def range_label(self) -> str:
+        """:attr:`served_range` in words, with the unit it is in: ``-23.15 – 46.85 °C``."""
+        if self.value_min is None or self.value_max is None:
+            return ""
+        low, high = (f"{value:.{SIGNIFICANT_DIGITS}g}" for value in self.served_range)
+        return f"{low} – {high} {self.shown_unit}".rstrip()
 
     def served_palette(self, palette: list) -> list:
         """``[[value, color], ...]`` stops with each value in the served unit."""

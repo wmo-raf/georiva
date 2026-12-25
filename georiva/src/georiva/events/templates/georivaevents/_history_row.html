@@ -1,4 +1,4 @@
-{% load i18n %}
+{% load i18n tz %}
 {% comment %}
     One event as a row. Rendered from a georiva.events.history.HistoryRow, so the History
     panel, the Failures page, the Trace page and the unattributed listing all share it.
@@ -6,7 +6,7 @@
 <li class="gr-history__row gr-history__row--{{ row.outcome_class }}">
     <details>
         <summary>
-            <span class="gr-history__when">{{ row.occurred_at|date:"Y-m-d H:i:s" }}</span>
+            <span class="gr-history__when">{{ row.occurred_at|utc|date:"Y-m-d H:i:s e" }}</span>
             <span class="gr-history__type">{{ row.type_label }}</span>
             <span class="gr-history__summary">{{ row.summary }}</span>
             <span class="gr-history__actor">{{ row.actor }}</span>
