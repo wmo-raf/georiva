@@ -221,7 +221,7 @@ georiva/src/georiva/          # Main Django application
 │                             #   one chunk per run; a closing run rebuilds it on `georiva-bookkeeping`, a beat sweep backs it up;
 │                             #   switching to Full Zarr backfills it one run per task, back to Direct blocks it until an
 │                             #   admin confirms deleting it (views.py); a store holds one grid, and refusals.py says which runs
-│                             #   are left out for theirs and when they are tried again
+│                             #   are left out, for theirs or for a file that cannot be read, and when they are tried again
 ├── wmts/                     # WMTS capabilities (per-org); GetTile lives in titiler-app/app/wmts.py
 ├── visualization/            # The admin's item preview page; viz itself is tile-config/Titiler/Martin
 ├── accounts/                 # Per-user identity: API keys (grv_…) + DRF auth + account panel

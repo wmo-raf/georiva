@@ -117,9 +117,28 @@
                                     {% endfor %}
                                 </ul>
                             {% endif %}
+                            {% if left_out.failing_count %}
+                                <p>
+                                    {% if by_period %}
+                                        {% blocktrans count n=left_out.failing_count %}<strong>{{ n }} period could not be written</strong> to the store. It is read from its files, and is tried again from time to time.{% plural %}<strong>{{ n }} periods could not be written</strong> to the store. They are read from their files, and are tried again from time to time.{% endblocktrans %}
+                                    {% else %}
+                                        {% blocktrans count n=left_out.failing_count %}<strong>{{ n }} run could not be written</strong> to the store. It is read from its files, and is tried again from time to time.{% plural %}<strong>{{ n }} runs could not be written</strong> to the store. They are read from their files, and are tried again from time to time.{% endblocktrans %}
+                                    {% endif %}
+                                </p>
+                                <ul>
+                                    {% for start, failure in left_out.failing %}
+                                        <li>
+                                            <span class="w-font-mono">{{ start|utc|date:"Y-m-d H:i e" }}</span>: {{ failure.why }}
+                                            <span class="ci-muted">{% blocktrans with at=failure.retry_after|utc|date:"Y-m-d H:i e" %}Tried again after {{ at }}.{% endblocktrans %}</span>
+                                        </li>
+                                    {% endfor %}
+                                </ul>
+                                <p>{% trans "Send its files again if they are missing or damaged: it is then tried at once." %}</p>
+                            {% endif %}
                             {% for name, why in left_out.variables %}
                                 <p>{% blocktrans %}<strong>{{ name }}</strong> is left out of the store, and read from its files: {{ why }}{% endblocktrans %}</p>
                             {% endfor %}
+                            {% if left_out.count or left_out.variables %}
                             <p>
                                 {% if left_out.stale %}
                                     {% trans "None of the newest fits the store. If every variable has changed grid, rebuild the store: set the timeseries route to Direct, delete the store, and set it to Full Zarr again. If one variable is on a grid of its own, leave that one out in its settings." %}
@@ -127,6 +146,7 @@
                                     {% trans "Send the files again on the store's grid, and they are tried again. If one variable is on a grid of its own, leave it out of the store in its settings." %}
                                 {% endif %}
                             </p>
+                            {% endif %}
                         </td>
                     </tr>
                 {% endif %}
