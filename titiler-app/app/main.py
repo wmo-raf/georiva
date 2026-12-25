@@ -161,6 +161,10 @@ app.include_router(wmts_rest_router, prefix=TILE_ROUTE_PREFIX)
 # ---------------------------------------------------------------------------
 
 
+#: The longest side of a texture where none is asked for, and the longest one that is made larger than its raster.
+TEXTURE_CAP = 4096
+
+
 def _whole_extent(src: ResilientReader, max_size: int) -> ImageData:
     """The raster's whole extent as a picture its reader lays over longitude and latitude.
 
@@ -193,7 +197,8 @@ def _size_round_the_globe(src: ResilientReader, bounds, max_size: int) -> dict:
         cell = min(_arc(lons[0], lats[0], lons[n], lats[n]) for n in (1, 2))
         width = max(width, math.ceil((bounds[2] - bounds[0]) / cell))
         height = max(height, math.ceil((bounds[3] - bounds[1]) / cell))
-    fits = min(1.0, max_size / max(width, height))
+    # Nothing else bounds it: other sizes are held to the raster's own rows and columns, whatever is asked for.
+    fits = min(1.0, min(max_size, TEXTURE_CAP) / max(width, height))
     return {"width": max(1, round(width * fits)), "height": max(1, round(height * fits))}
 
 
@@ -208,7 +213,7 @@ def _arc(lon: float, lat: float, other_lon: float, other_lat: float) -> float:
 def encoded_preview(
     src_path=Depends(SemanticPathParams),
     tile_config: dict = Depends(SemanticTileConfig),
-    max_size: int = Query(4096, ge=1, description="Cap on the longest image side (native grid if smaller)"),
+    max_size: int = Query(TEXTURE_CAP, ge=1, description="Cap on the longest image side (native grid if smaller)"),
     v: str | None = Query(
         None,
         description=("Render-config and data version token; the answer is cacheable only when it names what was drawn"),
@@ -263,7 +268,7 @@ def vector_preview(
     v_variable: str = Query(..., description="Slug of the northward (v) component"),
     time: str = Query(..., description="Valid time in ISO 8601 UTC (e.g. 2026-03-23T12:00:00Z)"),
     reftime: str | None = Query(None, description="Forecast reference time in ISO 8601 UTC"),
-    max_size: int = Query(4096, ge=1, description="Cap on the longest image side (native grid if smaller)"),
+    max_size: int = Query(TEXTURE_CAP, ge=1, description="Cap on the longest image side (native grid if smaller)"),
     v: str | None = Query(None, description="Render-config and data version tokens of u, a dot, those of v"),
 ) -> Response:
     """A u/v pair as one texture: R = u, G = v, B = 0, alpha = both components valid.
