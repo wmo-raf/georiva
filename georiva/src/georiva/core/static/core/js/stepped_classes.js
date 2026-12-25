@@ -104,11 +104,36 @@
         return {bounds: bounds, colors: model.colors.slice()};
     }
 
+    /**
+     * A typed color as {rgb: '#RRGGBB', alpha: 'AA' or ''}, or null for text
+     * that is not one yet. Every shape a stop may be saved in is read: with or
+     * without its '#', short or long, with or without alpha.
+     */
+    function parts(color) {
+        let hex = String(color || '').trim().replace(/^#/, '');
+        if (/^[0-9a-f]{3,4}$/i.test(hex)) {
+            hex = hex.replace(/./g, '$&$&');
+        }
+        return /^[0-9a-f]{6}([0-9a-f]{2})?$/i.test(hex)
+            ? {rgb: '#' + hex.slice(0, 6), alpha: hex.slice(6)}
+            : null;
+    }
+
+    /** What a color picker, which has no alpha channel, shows for color; null when it is not one yet. */
+    function pickerValue(color) {
+        const known = parts(color);
+        return known && known.rgb;
+    }
+
+    /** The color picked in place of color, as transparent as color was. */
+    function picked(color, value) {
+        const known = parts(color);
+        return value + (known ? known.alpha : '');
+    }
+
     /** The same color, fully transparent: #RRGGBB → #RRGGBB00. */
     function transparent(color) {
-        const hex = String(color || '').trim().replace('#', '');
-        const rgb = /^[0-9a-f]{6}([0-9a-f]{2})?$/i.test(hex) ? hex.slice(0, 6) : '000000';
-        return '#' + rgb + '00';
+        return (pickerValue(color) || '#000000') + '00';
     }
 
     global.GeoRivaSteppedClasses = {
@@ -117,6 +142,8 @@
         split: split,
         remove: remove,
         setBound: setBound,
+        pickerValue: pickerValue,
+        picked: picked,
         transparent: transparent
     };
     if (typeof module !== 'undefined' && module.exports) {
