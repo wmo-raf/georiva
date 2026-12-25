@@ -6,15 +6,20 @@ tabs — the very tabs its own settings page uses — and the tabs only a feed h
 Driven as a data manager drives it: through the admin over HTTP.
 """
 
+from unittest.mock import patch
+
 from django.contrib.auth import get_user_model
+from django.core.exceptions import ValidationError
 from django.test import TestCase
 from django.urls import reverse
 
 from georiva.core.models import Catalog, Collection, Unit, Variable
 from georiva.core.testing import sign_in_member
+from georiva.downloads.models import DownloadGrant
 from georiva.harvest.models import HarvestFeed, UpstreamShape, VariableMapping
 from georiva.ingestion.models import PushFeed
 from georiva.organisations.testing import dial_org, make_organisation
+from georiva.organisations.tests.factories import make_user
 from georiva.processing.models import DerivedProduct
 from georiva.processing.tests.workflow_data import reduce_over_t
 from georiva.sources.models import DataFeed, DataFeedCollectionLink
@@ -431,6 +436,21 @@ class PushFeedStepTests(_FeedSettings):
 
 
 class DownloadAccessStepTests(_FeedSettings):
+    def vector_of(self, u10, **fields):
+        """A wind speed computed from ``u10`` and a v that no Variable stands for."""
+        u10.sources = [("primary", {"source_name": "u10"})]
+        u10.save()
+        return Variable.objects.create(
+            collection=u10.collection,
+            name="Wind speed",
+            slug="wind-speed",
+            source_unit=u10.source_unit,
+            unit=u10.unit,
+            transform_type=Variable.TransformType.VECTOR_MAGNITUDE,
+            sources=[("u_component", {"source_name": "u10"}), ("v_component", {"source_name": "v10"})],
+            **fields,
+        )
+
     def test_it_lists_the_catalog_its_collections_and_variables(self):
         feed, collection, variable = self.pull()
         response = self.client.get(self.url("feed_settings_download_access", feed))
@@ -455,18 +475,8 @@ class DownloadAccessStepTests(_FeedSettings):
 
     def test_a_vector_is_restricted_by_its_u_or_v(self):
         # As on the Download access page: its files are computed from them (ADR 0057 §1, #1083).
-        feed, collection, u10 = self.pull()
-        u10.sources = [("primary", {"source_name": "u10"})]
-        u10.save()
-        speed = Variable.objects.create(
-            collection=collection,
-            name="Wind speed",
-            slug="wind-speed",
-            source_unit=u10.source_unit,
-            unit=u10.unit,
-            transform_type=Variable.TransformType.VECTOR_MAGNITUDE,
-            sources=[("u_component", {"source_name": "u10"}), ("v_component", {"source_name": "v10"})],
-        )
+        feed, _, u10 = self.pull()
+        speed = self.vector_of(u10)
         url = self.url("feed_settings_download_access", feed)
 
         confirm = self.client.post(url, {"node": f"variable:{u10.pk}", "setting": "restricted"})
@@ -477,6 +487,33 @@ class DownloadAccessStepTests(_FeedSettings):
         row = next(row for row in response.context["rows"] if row["name"] == speed.name)
         self.assertTrue(row["restricted"])
         self.assertContains(response, f"because its u or v is restricted: {u10.name}")
+
+    def test_the_confirmation_names_who_loses_a_vectors_files(self):
+        feed, _, u10 = self.pull()
+        speed = self.vector_of(u10, download_access="restricted")
+        grant = DownloadGrant.objects.create(user=make_user("partner"), variable=speed)
+
+        confirm = self.client.post(
+            self.url("feed_settings_download_access", feed), {"node": f"variable:{u10.pk}", "setting": "restricted"}
+        )
+
+        self.assertContains(confirm, f'data-losing-grant="{grant.pk}"')
+
+    def test_a_change_refused_as_it_is_saved_is_said_and_changes_nothing(self):
+        # Somebody else's change filled the storage policy since this one was measured.
+        feed, collection, _ = self.pull()
+        url = self.url("feed_settings_download_access", feed)
+
+        with patch("georiva.downloads.signals.measure_together", side_effect=ValidationError("No room left.")):
+            response = self.client.post(
+                url, {"node": f"collection:{collection.pk}", "setting": "restricted", "confirmed": "1"}, follow=True
+            )
+
+        self.assertRedirects(response, url)
+        self.assertContains(response, "No room left.")
+        self.assertNotContains(response, "set to Restricted")
+        collection.refresh_from_db()
+        self.assertIsNone(collection.download_access)
 
     def test_another_feeds_data_is_not_set_here(self):
         feed, _, _ = self.pull()

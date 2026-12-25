@@ -26,7 +26,7 @@ from georiva.core.models import Asset, Catalog, Collection, DownloadAccess, Vari
 from georiva.core.storage.asset_location import remote_q
 from georiva.organisations.ownership import scope_rows
 
-from .access import download_asks_who, effective_download_access, restricted_parts, vector_parts_among
+from .access import EffectiveDownloadAccess, effective_download_access, restricted_parts, vector_parts_among
 from .bucket_policy import measure_together
 from .models import DownloadGrant
 from .nodes import lineage
@@ -114,6 +114,17 @@ def grants_reaching(node) -> list[GrantShown]:
     return shown(DownloadGrant.objects.reaching(node), at=node)
 
 
+@dataclass(frozen=True)
+class NodeAccess(EffectiveDownloadAccess):
+    """Who may take a node's files, and why: its effective setting, or the u and v that restrict it.
+
+    ``restricted_by`` is a vector's Restricted u and v when its own effective
+    setting is Open; ``setting`` is then Restricted, with no ``source``.
+    """
+
+    restricted_by: tuple = ()
+
+
 class InvalidChange(ValueError):
     """A setting a node cannot take, or one that is not a setting at all."""
 
@@ -176,19 +187,23 @@ class DatasetTree:
     def _vector_parts(self) -> dict[int, list]:
         return vector_parts_among(self.variables)
 
+    @property
+    def vectors(self) -> list:
+        return [v for v in self.variables if v.pk in self._vector_parts]
+
     def restricted_parts(self, node) -> list:
         """The Restricted u and v of ``node``, a vector: whoever takes its files needs access to them too."""
         return restricted_parts(node, self._vector_parts.get(node.pk, [])) if isinstance(node, Variable) else []
 
-    def is_restricted(self, node) -> bool:
-        """Whether taking ``node``'s files depends on who asks: by its effective setting, or by its u or v's."""
-        if isinstance(node, Variable):
-            return download_asks_who(node, self._vector_parts.get(node.pk, []))
-        return effective_download_access(node).is_restricted
+    def access(self, node) -> NodeAccess:
+        """Whether taking ``node``'s files depends on who asks (``access.download_asks_who``), and what makes it so."""
+        effective = effective_download_access(node)
+        if not effective.is_restricted and (parts := self.restricted_parts(node)):
+            return NodeAccess(DownloadAccess.RESTRICTED, None, tuple(parts))
+        return NodeAccess(effective.setting, effective.source)
 
-    def restricted_only_by(self, node) -> list:
-        """The u and v that restrict ``node`` when its own effective setting is Open; else none."""
-        return [] if effective_download_access(node).is_restricted else self.restricted_parts(node)
+    def is_restricted(self, node) -> bool:
+        return self.access(node).is_restricted
 
     def search(self, query: str = "", *, restricted_only: bool = False) -> list:
         """Nodes at any level whose name holds ``query``, optionally only the restricted ones."""
@@ -236,8 +251,7 @@ class DatasetTree:
             raise InvalidChange("Select at least one catalog, collection or variable.")
 
         # Every vector too: one is restricted with its u or v, wherever the change was made.
-        vectors = [v for v in self.variables if v.pk in self._vector_parts]
-        affected = list(dict.fromkeys([*(n for node in nodes for n in self.beneath(node)), *vectors]))
+        affected = list(dict.fromkeys([*(n for node in nodes for n in self.beneath(node)), *self.vectors]))
         before = {ref_of(n): self.is_restricted(n) for n in affected}
         value = None if setting == INHERIT else setting
         previous = {ref_of(node): node.download_access for node in nodes}
@@ -307,6 +321,27 @@ class AccessChange:
                     }
                 )
         return rows
+
+    def vectors_lost(self) -> list[dict]:
+        """Each vector some people can no longer take, because its u or v becomes Restricted and
+        their grant does not reach that one: the live grants that fall short, and those ``parts``.
+
+        Asked of a vector already Restricted too: nothing of its own changes, so :meth:`summary` has nothing to say.
+        """
+        newly = {ref_of(n) for n in self.newly_restricted}
+        lost = []
+        for vector in self.tree.vectors:
+            parts = [part for part in self.tree.restricted_parts(vector) if ref_of(part) in newly]
+            if not parts:
+                continue
+            grants = DownloadGrant.objects.live().reaching(vector)
+            enough = grants
+            for part in parts:
+                enough = enough.filter(pk__in=DownloadGrant.objects.reaching(part))
+            short = shown(grants.exclude(pk__in=enough))
+            if short:
+                lost.append({"node": vector, "parts": [part.name for part in parts], "grants": short})
+        return lost
 
     def save(self) -> int:
         """Save every node whose setting changed, through the model's own save.

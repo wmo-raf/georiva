@@ -19,6 +19,8 @@ from django.contrib.auth.models import Group, Permission
 from django.db import transaction
 from wagtail.models import GroupPagePermission, Page, Site, get_default_page_content_type
 
+from georiva.config.env import as_looked_up
+
 from .models import Organisation
 
 logger = logging.getLogger(__name__)
@@ -29,18 +31,13 @@ logger = logging.getLogger(__name__)
 ORG_PAGE_PERMISSION_TYPES = ("add", "change", "publish")
 
 
-def _as_looked_up(domain):
-    """``domain`` as ``OrganisationMiddleware`` looks hostnames up: in lower case, no trailing dot."""
-    return domain.strip().lower().rstrip(".")
-
-
 def resolve_base_domain(base_domain=None):
     """The domain organisations hang off; the central org sits on it directly.
 
     Lowercased here because a Site made in code never meets ``Site.clean``, which
     is where Wagtail lowercases a hostname typed into a form.
     """
-    return _as_looked_up(base_domain or settings.GEORIVA_BASE_DOMAIN)
+    return as_looked_up(base_domain or settings.GEORIVA_BASE_DOMAIN)
 
 
 def resolve_site_port(port=None):
@@ -178,7 +175,7 @@ def _hostname_after_move(site, old, target):
     organisation ``geo`` on the shorter. The apex is the central organisation's,
     which is on Wagtail's default Site (:func:`bootstrap_central_org`).
     """
-    hostname = _as_looked_up(site.hostname)
+    hostname = as_looked_up(site.hostname)
     shorter, longer = sorted((old, target), key=len)
     current = longer if _is_under(hostname, longer) else shorter
     if hostname == longer == f"{site.organisation.slug}.{shorter}" and not site.is_default_site:
@@ -207,13 +204,13 @@ def sync_site_domains(old_domain, base_domain=None):
     hostname pairs it rewrote.
     """
     target = resolve_base_domain(base_domain)
-    old = _as_looked_up(old_domain)
+    old = as_looked_up(old_domain)
     if not old:
         raise ValueError("Pass the domain the organisations are currently served on.")
 
     moves = []
     for site in Site.objects.filter(organisation__isnull=False).select_related("organisation"):
-        hostname = _as_looked_up(site.hostname)
+        hostname = as_looked_up(site.hostname)
         if not (_is_under(hostname, old) or _is_under(hostname, target)):
             continue
         new_hostname = _hostname_after_move(site, old, target)

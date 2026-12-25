@@ -237,15 +237,22 @@ document.addEventListener('DOMContentLoaded', function () {
         },
     });
 
-    // Counts the loads of the tree: answers can come back in any order, and only the newest is shown.
-    let latestLoad = 0;
+    // Numbers the requests for one place on the page: answers can come back in any order, and only
+    // the newest is shown. Each call starts a request and gives its `superseded`.
+    function requestCounter() {
+        let latest = 0;
+        return function () {
+            latest += 1;
+            const mine = latest;
+            return function () { return mine !== latest; };
+        };
+    }
+
+    const startTreeLoad = requestCounter();
+    const startDetailLoad = requestCounter();
 
     async function loadTree() {
-        latestLoad += 1;
-        const thisLoad = latestLoad;
-        function superseded() {
-            return thisLoad !== latestLoad;
-        }
+        const superseded = startTreeLoad();
         const params = new URLSearchParams();
         if (search.value.trim()) {
             params.set('q', search.value.trim());
@@ -281,6 +288,7 @@ document.addEventListener('DOMContentLoaded', function () {
     }
 
     async function showDetail(ref, url) {
+        const superseded = startDetailLoad();
         activeRef = ref;
         activeDetailUrl = url;
         tree.querySelectorAll('li[role="treeitem"]').forEach(function (li) {
@@ -289,11 +297,15 @@ document.addEventListener('DOMContentLoaded', function () {
             controls.rowOf(li).classList.toggle('gr-tree-node--active', active);
         });
         const response = await fetch(url);
+        const pane = await response.text();
+        if (superseded()) {
+            return;
+        }
         if (!response.ok) {
             failed(null);
             return;
         }
-        detail.innerHTML = await response.text();
+        detail.innerHTML = pane;
     }
 
     // -- Selecting several --
@@ -488,9 +500,9 @@ document.addEventListener('DOMContentLoaded', function () {
         }
         found.textContent = data.found
             ? config.text.found.replace('%(email)s', data.email)
-            : config.text.notFound;
+            : data.error || config.text.notFound;
         found.hidden = false;
-        setCreating(!data.found);
+        setCreating(!data.found && !data.error);
     }
 
     async function submitGrant(event) {

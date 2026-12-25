@@ -7,6 +7,8 @@ Restricted. The effective setting a node shows is compared with what the
 resolver says, never recomputed here.
 """
 
+import re
+from datetime import timedelta
 from unittest.mock import patch
 
 from django.core.exceptions import ValidationError
@@ -14,10 +16,12 @@ from django.db import connection
 from django.test import TestCase, override_settings
 from django.test.utils import CaptureQueriesContext
 from django.urls import reverse
+from django.utils import timezone
 
 from georiva.core.models import Collection, DownloadAccess, Variable
 from georiva.downloads.access import effective_download_access
 from georiva.downloads.bucket_policy import policy_document, restricted_prefixes
+from georiva.downloads.models import DownloadGrant
 from georiva.harvest.models import HarvestFeed, UpstreamShape, VariableMapping
 from georiva.organisations.models import OrganisationMembership
 from georiva.organisations.provisioning import provision_organisation
@@ -225,7 +229,7 @@ class NodeDetailTests(DataAccessTestCase):
         response = self.detail(self.rainfall)
 
         self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.context["effective"], effective_download_access(self.rainfall))
+        self.assertEqual(response.context["access"].source, effective_download_access(self.rainfall).source)
         self.assertContains(response, "Restricted — inherited from collection licensed")
 
     def test_an_overridden_setting_says_it_is_set_here(self):
@@ -234,7 +238,7 @@ class NodeDetailTests(DataAccessTestCase):
 
         response = self.detail(self.temperature)
 
-        self.assertEqual(response.context["effective"], effective_download_access(self.temperature))
+        self.assertEqual(response.context["access"].source, effective_download_access(self.temperature).source)
         self.assertContains(response, "Restricted — set here")
 
     def test_a_catalog_that_says_nothing_is_open_by_default(self):
@@ -517,6 +521,32 @@ class AVectorIsGatedByItsPartsTests(DataAccessTestCase):
         html = self.set_access([self.u10], "restricted").json()["confirm"]
 
         self.assertNotIn(self.speed.name, html)
+
+    def losing(self, response):
+        """The grants the confirmation says stop letting people take a vector's files."""
+        return re.findall(r'data-losing-grant="(\d+)"', response.json()["confirm"])
+
+    def test_the_confirmation_names_who_loses_a_vector_already_restricted(self):
+        self.restrict(self.speed)
+        alone = DownloadGrant.objects.create(user=self.uganda_admin, variable=self.speed)
+        DownloadGrant.objects.create(user=self.uganda_admin, collection=self.wind)
+        DownloadGrant.objects.create(
+            user=self.uganda_admin, variable=self.speed, ends_at=timezone.now() - timedelta(days=1)
+        )
+
+        for nodes in ([self.u10], [self.u10, self.speed], [self.wind]):
+            with self.subTest(nodes=nodes):
+                response = self.set_access(nodes, "restricted")
+
+                self.assertEqual(self.losing(response), [str(alone.pk)])
+                self.assertIn("computed from", response.json()["confirm"])
+
+    def test_nobody_loses_a_vector_whose_u_or_v_was_restricted_already(self):
+        self.restrict(self.speed)
+        self.restrict(self.u10)
+        DownloadGrant.objects.create(user=self.uganda_admin, variable=self.speed)
+
+        self.assertEqual(self.losing(self.set_access([self.open_data], "restricted")), [])
 
     def test_the_tree_locks_the_vector_and_names_the_part(self):
         self.restrict(self.u10)

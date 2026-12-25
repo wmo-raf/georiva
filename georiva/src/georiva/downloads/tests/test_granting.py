@@ -352,6 +352,41 @@ class FindingAPersonTests(GrantingTestCase):
         self.assertEqual(self.find(self.partner.email).status_code, 403)
 
 
+class AnAddressNoAccountCanUseTests(GrantingTestCase):
+    """A deactivated account's email, or one several accounts share: neither granted to nor given an account (#1083)."""
+
+    CANNOT = "That email cannot be used here. Ask the instance admin."
+    EMAILS = ("left@example.test", "twin@example.test")
+
+    def setUp(self):
+        super().setUp()
+        make_user("left", is_active=False)
+        make_user("twin")
+        get_user_model().objects.filter(pk=make_user("other-twin").pk).update(email="TWIN@example.test")
+        self.login(self.admin)
+
+    def test_finding_it_does_not_offer_to_create_a_data_user(self):
+        for email in self.EMAILS:
+            with self.subTest(email=email):
+                response = self.client.get(reverse("data_access_find_user"), {"email": email})
+                self.assertEqual(response.json(), {"found": False, "error": self.CANNOT})
+
+    def test_granting_to_it_says_so(self):
+        for email in self.EMAILS:
+            for create in ({}, NEW_PERSON):
+                with self.subTest(email=email, create=bool(create)):
+                    response = self.grant(self.licensed, **{**create, "email": email})
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.json(), {"error": self.CANNOT})
+
+    def test_adding_it_as_a_data_user_says_so(self):
+        for email in self.EMAILS:
+            with self.subTest(email=email):
+                response = self.client.post(reverse("data_access_user_add"), {"email": email})
+                self.assertContains(response, self.CANNOT)
+                self.assertNotContains(response, 'name="password1"')
+
+
 NEW_PERSON = {
     "create": "1",
     "email": "Analyst@Agency.example",

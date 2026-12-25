@@ -1,11 +1,11 @@
 """Granting access and looking after Data users (ADR 0057 §2, §4).
 
-What the Download access page does when an org admin grants, revokes, finds or
+What the Download access page does when an org admin grants, revokes or
 creates a person, or resets a Data user's password. The views decide who may;
 this module decides what happens, so another surface (a shell, a later API)
 does the same.
 
-A person is found by their exact email and nothing else: an admin never browses
+A person is found by their exact email and nothing else (``accounts/emails.py``): an admin never browses
 or searches another organisation's people. There is one account per person
 across the instance, so a grant to someone who already has an account, whoever
 created it, lands on that account.
@@ -17,8 +17,6 @@ from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.utils.translation import gettext as _
-
-from georiva.accounts.emails import find_account  # noqa: F401  (part of this module's surface)
 
 from .models import AccessGroup, AccessGroupMembership, DataUserLink, DownloadGrant
 
