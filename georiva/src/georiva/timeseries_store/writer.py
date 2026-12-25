@@ -206,9 +206,12 @@ def notice_revised_runs() -> int:
         collection__is_forecast=True,
     ).select_related("collection")
     for store in stores:
-        if needs_update(store):
-            store.mark_stale()
-            marked += 1
+        try:
+            if needs_update(store):
+                store.mark_stale()
+                marked += 1
+        except Exception:  # one store that cannot be asked does not keep the others from being swept
+            logger.exception("Timeseries store %s: could not tell whether it needs an update", store.repo_path)
     return marked
 
 
@@ -246,7 +249,9 @@ def _write(store, reference_time, rows, *, message: str, only: bool = False) -> 
 
     session = repository(store.repo_path, create=True).writable_session("main")
     root = zarr.open_group(session.store, mode="a")
-    chunk = _write_run_into(root, store, reference_time, rows, chunk=tuple(store.chunk_shape) or None, only=only)
+    # Before anything is committed, a chunk on the record is one chosen by period, before the Collection was a forecast.
+    chunk = tuple(store.chunk_shape) if store.committed_snapshot_id else None
+    chunk = _write_run_into(root, store, reference_time, rows, chunk=chunk, only=only)
     return session.commit(message), chunk
 
 
@@ -347,15 +352,17 @@ def needs_rewrite(store) -> bool:
     period) other than the one it should have now. A store by run whose runs
     bring a step it does not hold, or holds its steps out of order, is
     rewritten with every step in one chunk per run, in order."""
-    if store.rewrite:
-        return True
-    if not store.chunk_shape:
+    if not store.rewrite and not store.chunk_shape:
         return False
     held = _held(store)
     if held is None:
-        return False
+        return bool(store.rewrite)
     height, width, held_steps = held
     steps = wanted_steps(store, held_steps)
+    if not steps and not periods.keeps_periods(store.collection):
+        return False  # a store by period whose Collection was made a forecast, and has no closed run to lay out yet
+    if store.rewrite:
+        return True
     try:
         wanted = wanted_layout(store, height=height, width=width, steps=len(steps))
     except (NoPeriod, ChunkOverrideInvalid):
@@ -515,11 +522,13 @@ def _finish_rewrite(store, repo) -> None:
         "rewrite": {},
         "last_commit_at": timezone.now(),
     }
+    # What it held in the other layout is gone from it: the Collection may have been made a forecast, or no longer be one.
     if periods.keeps_periods(store.collection):
         fields.update(period=rewrite["period"], committed_periods=dict(rewrite["done"]))
+        fields.update(committed_runs={}, committed_run_assets={})
     else:
-        fields["committed_runs"] = dict(rewrite["done"])
-        fields["committed_run_assets"] = dict(rewrite.get("assets", {}))
+        fields.update(period="", committed_periods={})
+        fields.update(committed_runs=dict(rewrite["done"]), committed_run_assets=dict(rewrite.get("assets", {})))
     update(store, fields)
     repo.delete_branch(REWRITE_BRANCH)
     logger.info("Timeseries store %s: rewritten in chunk %s", store.repo_path, rewrite["chunk"])
@@ -603,7 +612,7 @@ def _record(store, run, *, snapshot_id: str, assets: str, chunk=None) -> None:
         "committed_snapshot_id": snapshot_id or "",
     }
     if chunk is not None:
-        fields.update(chunk_shape=list(chunk), last_commit_at=timezone.now())
+        fields.update(period="", chunk_shape=list(chunk), last_commit_at=timezone.now())
     update(store, fields)
 
 
