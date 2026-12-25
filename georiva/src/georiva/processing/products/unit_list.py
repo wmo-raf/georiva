@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from django.core.exceptions import ValidationError
 from django.utils import timezone
 
+from georiva.core.utils import utc_label
 from georiva.geoprocessing import slots
 
 from ..units import unit_hash
@@ -257,7 +258,7 @@ def _period_title(moment: datetime, time_resolution: str) -> str:
         return f"{moment.year} {resolution} {slots.index(moment, resolution)}"
     if time_resolution in ("daily", ""):
         return f"{moment:%Y-%m-%d}"
-    return f"{moment.astimezone(UTC):%Y-%m-%d %H:%M}Z"
+    return utc_label(moment)
 
 
 def _variant_words(name: str, value) -> str:

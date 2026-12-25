@@ -19,6 +19,8 @@ from datetime import UTC, datetime
 from django.db import models
 from django.utils import timezone
 
+from georiva.core.utils import utc_label
+
 
 class AppendOnlyError(RuntimeError):
     """Something tried to change or remove a Domain event."""
@@ -219,7 +221,7 @@ class EventsPurged(DomainEvent):
 
     def summary(self):
         total = sum(self.counts.values())
-        return f"{total} events removed that occurred before {self.cutoff:%Y-%m-%d %H:%M} UTC"
+        return f"{total} events removed that occurred before {utc_label(self.cutoff)}"
 
 
 class SweepIntervened(DomainEvent):

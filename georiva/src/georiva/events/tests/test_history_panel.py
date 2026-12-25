@@ -57,7 +57,7 @@ class RunHistoryPanelTests(TestCase):
     def test_states_when_history_begins(self):
         self.kenya_run.close(RunIngestion.Closer.QUIET_PERIOD)
         response = self.client.get(self._url(self.kenya_run))
-        self.assertContains(response, "History is recorded from")
+        self.assertRegex(response.content.decode(), r"History is recorded from \d+ \w+ \d{4} UTC\.")
 
     def test_states_that_nothing_is_recorded_before_the_first_event(self):
         response = self.client.get(self._url(self.kenya_run))

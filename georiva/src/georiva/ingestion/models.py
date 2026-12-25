@@ -36,6 +36,7 @@ from django.utils import timezone as dj_timezone
 from django.utils.translation import gettext
 from django.utils.translation import gettext_lazy as _
 
+from georiva.core.utils import utc_label
 from georiva.events.context import ensure_context, update_context, use_context
 from georiva.events.models import DomainEvent
 from georiva.events.recording import record
@@ -2564,7 +2565,7 @@ class PushFeedOverdue(DomainEvent):
     def summary(self):
         if self.last_delivery_at is None:
             return f"{self.feed_name}: no delivery yet, one expected every {self.expected_interval}"
-        return f"{self.feed_name}: no delivery since {self.last_delivery_at:%Y-%m-%d %H:%M} UTC"
+        return f"{self.feed_name}: no delivery since {utc_label(self.last_delivery_at)}"
 
 
 class PushSender(models.Model):

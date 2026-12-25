@@ -13,13 +13,14 @@ does not fit about it in words, and whether it may move.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 
 from django.urls import reverse
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy as _lazy
 
 from georiva.core.unit_utils import shown_unit
+from georiva.core.utils import utc_label
 from georiva.geoprocessing import slots
 from georiva.processing.products import PERIOD, band_label
 from georiva.processing.products.constants import RUN, WINDOW
@@ -96,13 +97,16 @@ def _description(node: dict) -> str:
 
 
 def _instant(value) -> str:
+    """A time in words: a day where it is one's start, as a range of days is written."""
     try:
         moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
         return str(value)
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(UTC)
     if (moment.hour, moment.minute, moment.second) == (0, 0, 0):
         return moment.strftime("%Y-%m-%d")
-    return moment.strftime("%Y-%m-%d %H:%M")
+    return utc_label(moment)
 
 
 def text(value, numbers: dict) -> str:

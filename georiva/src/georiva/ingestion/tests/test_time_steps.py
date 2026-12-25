@@ -255,7 +255,7 @@ class AVariableMissingFromAStepTests(FileFixture):
         self.assert_stored({("t", at(0)): 0, ("t", at(6)): 6, ("rain", at(6)): 6})
         self.assert_whole()
         self.assertIn("rain", self.row().not_held)
-        self.assertIn("2026-01-01 00:00", self.row().not_held)
+        self.assertIn("2026-01-01 00:00 UTC", self.row().not_held)
 
     def test_a_declared_statistics_missing_step_0_is_not_even_told(self):
         self.collection = self.make_collection("surface", {"rain": "tp", "t": "2t"})

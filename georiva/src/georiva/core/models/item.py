@@ -16,7 +16,7 @@ from wagtail.models import Orderable
 from georiva.core import raster_crs
 from georiva.core.grids import Grid, extent_of
 from georiva.core.lead_times import lead_label
-from georiva.core.utils import iso_utc_z
+from georiva.core.utils import iso_utc_z, utc_label
 
 from .base import AbstractAsset, AbstractSpatialItem, HarvestProvenance
 
@@ -385,7 +385,7 @@ class Item(AbstractSpatialItem, HarvestProvenance, TimeStampedModel, Clusterable
     def time_label(self) -> str:
         """Its time as the admin's tables show it, ``2026-03-01 06:00 UTC``; a calendar slot's Item as its slot over
         its baseline, which is what it is of."""
-        return self._slot_label() or f"{self.time:%Y-%m-%d %H:%M} UTC"
+        return self._slot_label() or utc_label(self.time)
 
     @property
     def display_reference_time_utc(self) -> str | None:
