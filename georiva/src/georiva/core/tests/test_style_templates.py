@@ -259,6 +259,63 @@ class StyleTemplateCatalogueTests(TestCase):
         self.assertContains(response, "0.5, 1, 2, 5")
         self.assertContains(response, "#ffffff, #a0c8f0, #0000ff")
 
+    def test_levels_that_are_not_finite_are_refused(self):
+        for levels in ("1, 2, 3, inf", "nan, 1, 2, 3", "1, 2, 3, 1e999"):
+            with self.subTest(levels=levels):
+                response = self.client.post(reverse("styletemplate:add"), self._form(levels=levels))
+                self.assertEqual(response.status_code, 200)
+                self.assertIn("levels", response.context["form"].errors)
+
+    def test_renaming_a_template_leaves_its_levels_as_they_were(self):
+        levels = [101325.5, 101330.25, 1013400, 1013400.123456789]
+        template = _saved(name="Pressure", slug="pressure", levels=levels, unit=_unit("Pa"), organisation=self.kenya)
+        url = reverse("styletemplate:edit", args=[template.pk])
+
+        shown = self.client.get(url).context["form"]
+        posted = self._form(
+            name="Surface pressure",
+            slug="pressure",
+            unit=str(template.unit_id),
+            levels=shown["levels"].value(),
+            colors=shown["colors"].value(),
+        )
+        self.assertEqual(self.client.post(url, posted).status_code, 302)
+
+        template.refresh_from_db()
+        self.assertEqual(template.name, "Surface pressure")
+        self.assertEqual(template.levels, levels)
+
+    # -- a slug already taken in its tier (#1079) --------------------------
+
+    def assertSlugRefused(self, response):
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("slug", response.context["form"].errors)
+        # What was typed is still there to correct.
+        self.assertEqual(response.context["form"]["colors"].value(), "#0000ff, #ffffff, #ff0000")
+
+    def test_a_new_template_with_a_slug_this_organisation_uses_is_refused(self):
+        self.assertSlugRefused(self.client.post(reverse("styletemplate:add"), self._form(slug="kenya-rain")))
+
+    def test_an_edit_to_a_slug_this_organisation_uses_is_refused(self):
+        _saved(name="Other", slug="other", organisation=self.kenya)
+        url = reverse("styletemplate:edit", args=[self.kenya_template.pk])
+        self.assertSlugRefused(self.client.post(url, self._form(slug="other")))
+
+    def test_the_instance_admin_is_refused_a_slug_the_instance_wide_tier_uses(self):
+        self._superuser()
+        self.assertSlugRefused(
+            self.client.post(reverse("styletemplate:add"), self._form(slug="shipped-precip", organisation=""))
+        )
+        url = reverse("styletemplate:edit", args=[self.instance.pk])
+        self.assertSlugRefused(self.client.post(url, self._form(slug="shipped-precip")))
+
+    def test_a_slug_used_only_in_another_tier_is_free(self):
+        for slug in ("shipped-precip", "uganda-rain"):
+            with self.subTest(slug=slug):
+                response = self.client.post(reverse("styletemplate:add"), self._form(slug=slug))
+                self.assertEqual(response.status_code, 302)
+                self.assertTrue(StyleTemplate.objects.filter(slug=slug, organisation=self.kenya).exists())
+
     def test_a_member_is_not_offered_the_tier_choice(self):
         response = self.client.get(reverse("styletemplate:add"))
         self.assertEqual(response.status_code, 200)

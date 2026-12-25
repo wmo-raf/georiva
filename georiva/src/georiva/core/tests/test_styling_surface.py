@@ -495,6 +495,30 @@ class VariableStylingFormTests(StylingSurfaceTestCase):
         self.assertEqual(response.status_code, 200)
         self.assertContains(response, "ascending")
 
+    def test_a_stop_value_that_is_not_finite_is_rejected(self):
+        style = VariableStyle.objects.create(
+            variable=self.variable, name="Official", slug="official", stops=[{"value": 0, "color": "#000000"}]
+        )
+        for typed in ("inf", "nan", "1e999"):
+            with self.subTest(typed=typed):
+                response = self.client.post(
+                    self.form_url,
+                    {
+                        "action": "save-style",
+                        "style_slug": "official",
+                        "name": "Official",
+                        "mode": "continuous",
+                        "stop_value": ["0", typed],
+                        "stop_color": ["#000000", "#ffffff"],
+                    },
+                )
+                self.assertEqual(response.status_code, 200)
+                self.assertContains(response, f"Not a number: {typed}")
+                # The row is still there to correct.
+                self.assertIn({"value": typed, "color": "#ffffff"}, response.context["stop_rows"])
+                style.refresh_from_db()
+                self.assertEqual(style.stops, [{"value": 0, "color": "#000000"}])
+
     def test_a_non_numeric_stop_value_is_rejected(self):
         VariableStyle.objects.create(
             variable=self.variable,
@@ -669,7 +693,12 @@ class PreviewColourTableTests(StylingSurfaceTestCase):
         self.assertEqual(response.json()["colourTable"][128], [128, 128, 128, 255])
 
     def test_malformed_stops_are_refused(self):
-        for stops in ("not json", '[{"value": "x", "color": "#fff"}]', '[{"value": 1, "color": "red"}]'):
+        for stops in (
+            "not json",
+            '[{"value": "x", "color": "#fff"}]',
+            '[{"value": 1, "color": "red"}]',
+            '[{"value": 1, "color": "#fff"}, {"value": Infinity, "color": "#fff"}]',
+        ):
             with self.subTest(stops=stops):
                 self.assertEqual(self.client.get(self.colours_url, {"stops": stops}).status_code, 400)
 
