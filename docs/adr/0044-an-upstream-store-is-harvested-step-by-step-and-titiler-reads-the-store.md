@@ -191,9 +191,11 @@ the store, and Titiler draws maps by reading the store itself.**
      to come: it neither reopens nor has a Shortfall for a past one, is not asked about again for it, and one first
      indexed when some of its steps are past can be complete. A step to come that is missing still holds it open. A
      hole upstream so stops counting once its time has passed. A Variable the store holds none of is short whatever
-     the time. A run whose every step is past keeps its closed record until it leaves the window.
+     the time. A run whose every step is past is not asked about again, but by a re-check, and keeps its closed record until it
+     leaves the window. One that never was complete is not closed for having nothing left to miss: its record goes with
+     its last row, so it is neither the latest complete run nor stuck.
    - **A run dropped for a newer one loses its record with its rows**, as one that aged out does. The newer one must be
-     complete at the end of that harvest. If it opens again it drops nothing, and what it replaced is not indexed
+     complete at the end of that harvest, and held whole by it: one closed by hand short of a step replaces nothing. If it opens again it drops nothing, and what it replaced is not indexed
      again; a run still here is kept, and goes on being mirrored.
    - **A per-run product keeps its outputs.** It takes what its forecast's harvest dropped for aged out, not for lost.
    - A Fixed field (§6) is held at a run's first step alone, so with *Keep past forecasts* off it goes once that is past.

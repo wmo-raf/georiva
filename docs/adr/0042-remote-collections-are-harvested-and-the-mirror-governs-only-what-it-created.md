@@ -219,12 +219,18 @@ never copied.**
       newer one. A harvest cancelled or stopped before then drops nothing. The settings are read again just before.
     - **What they drop is not indexed again**, and of runs dropped for a newer one the store is not asked, on a
       re-check either. Turning a setting off brings back, at the next harvest, what the window still holds.
+    - **The harvest notes what it drops** (`HarvestDrop`, `harvest/drops.py`), step by step, in the transaction that
+      deletes the rows, and strikes out what it holds again. Neither the settings as they stand nor a missing run
+      record says why a row went: a setting may have been changed since, and a run an admin deleted loses its record
+      too. By the notes a product knows a dropped input from a lost one, whatever is ticked now, until the harvest has
+      indexed it again; one that is then corrected or deleted withdraws the output as ever. An input that never comes
+      back, the upstream having let go of it, leaves the output as it is.
     - **Items of COGs have no runs.** Where such a collection is a forecast (it was one before the feed was given
       it), *Keep past forecasts* off drops items whose valid time has passed, and *Keep the latest run only* drops
       nothing. Where it is no forecast, neither setting acts. Nor do they on an inactive collection.
     - **Several feeds on one collection share its settings**, and each harvest removes only its own rows. It drops an
-      older run only for a newer one that it holds whole for its own Variables: another feed may have closed a run
-      this one has half of. An Item goes with the harvest of the feed that made it, once it is empty.
+      older run only for a newer one that it holds whole for its own Variables, whoever closed it: another feed may have
+      closed a run this one has half of, and a person one that never was whole. Such a run replaces nothing. An Item goes with the harvest of the feed that made it, once it is empty.
     - **A local copy stays.** A Materialized asset is out of the Jurisdiction (§8), and the local window is an explicit
       choice. It is still a past item of a collection that does not keep them, so STAC hides it as any other.
     - **Past forecasts are kept unless somebody says otherwise.** *Keep past forecasts* is off by default and had no
