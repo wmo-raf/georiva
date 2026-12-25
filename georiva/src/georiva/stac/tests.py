@@ -3,7 +3,9 @@ STAC serving must expose only `public` collections — `internal` derivation
 intermediates are read by the engine but never served.
 """
 
+from base64 import urlsafe_b64encode
 from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qs, urlsplit
 
 from django.contrib.auth import get_user_model
 from django.test import Client, TestCase
@@ -702,3 +704,138 @@ class STACSlotItemTests(TestCase):
 
         self.assertEqual(properties["datetime"], "2024-06-11T00:00:00+00:00")
         self.assertEqual(properties["start_datetime"], "2024-06-11T00:00:00+00:00")
+
+
+class STACPagingTests(TestCase):
+    """The `next` links, followed as served until they end, give every Item once (#1082)."""
+
+    RUNS = [datetime(2026, 3, 1, tzinfo=UTC) + timedelta(hours=6 * n) for n in range(4)]
+    STEPS = [timedelta(hours=6 * n) for n in range(4)]
+
+    @classmethod
+    def setUpTestData(cls):
+        catalog = Catalog.objects.create(
+            organisation=make_organisation(), name="Models", slug="models", file_format="grib2"
+        )
+        unit, _ = Unit.objects.get_or_create(name="Metre", defaults={"symbol": "m"})
+        for slug in ("coarse", "fine", "other"):
+            collection = Collection.objects.create(
+                catalog=catalog, name=slug, slug=slug, visibility=Collection.Visibility.PUBLIC
+            )
+            variable = Variable.objects.create(
+                collection=collection, slug="rain", name="rain", source_unit=unit, unit=unit, value_min=0, value_max=9
+            )
+            for run in cls.RUNS:
+                for step in cls.STEPS:
+                    item = Item.objects.create(collection=collection, time=run + step, reference_time=run)
+                    Asset.objects.create(
+                        item=item, variable=variable, href=f"{slug}/{item.pk}.tif", format=Asset.Format.COG
+                    )
+
+    #: What one collection holds: four runs of four steps, up to four of them at one valid time.
+    HELD = 16
+
+    def setUp(self):
+        dial_org(self.client)
+        self.items_url = reverse("stac:items", args=["models", "fine", "rain"])
+        self.search_url = reverse("stac:search")
+
+    def _ask(self, link):
+        if link.get("method", "GET") == "POST":
+            return self.client.post(link["href"], link["body"], content_type="application/json")
+        return self.client.get(link["href"])
+
+    def _walk(self, link):
+        """The pages from this one on, following each `next` link as served."""
+        pages = []
+        while link:
+            self.assertLess(len(pages), 60, "the next links do not end")
+            response = self._ask(link)
+            self.assertEqual(response.status_code, 200)
+            pages.append(response.json())
+            link = self._next(pages[-1])
+        return pages
+
+    def _next(self, page):
+        return next((link for link in page["links"] if link["rel"] == "next"), None)
+
+    def _assert_every_item_once(self, pages, *slugs):
+        features = [feature for page in pages for feature in page["features"]]
+        served = [(feature["collection"].split("/")[0], feature["id"]) for feature in features]
+        held = [
+            (slug, f"{run:%Y%m%dT%H%M%SZ}_{run + step:%Y%m%dT%H%M%SZ}")
+            for slug in slugs
+            for run in self.RUNS
+            for step in self.STEPS
+        ]
+        self.assertCountEqual(served, held)
+
+    def test_a_variables_items(self):
+        for limit in (1, 3, 5, self.HELD):
+            with self.subTest(limit=limit):
+                self._assert_every_item_once(self._walk({"href": f"{self.items_url}?limit={limit}"}), "fine")
+
+    def test_a_search_by_get(self):
+        address = f"{self.search_url}?collections=models/fine/rain&collections=models/coarse/rain&limit=5"
+        self._assert_every_item_once(self._walk({"href": address}), "fine", "coarse")
+
+    def test_a_search_by_post_keeps_its_filters(self):
+        body = {"collections": ["models/fine/rain", "models/coarse/rain"], "limit": 5}
+        pages = self._walk({"method": "POST", "href": self.search_url, "body": body})
+        self._assert_every_item_once(pages, "fine", "coarse")
+
+    def test_the_next_link_of_a_post_repeats_the_search(self):
+        body = {"collections": ["models/fine/rain"], "datetime": "2026-03-01T06:00:00Z/..", "limit": 2}
+        first = self.client.post(self.search_url, body, content_type="application/json").json()
+        second = self._ask(self._next(first)).json()
+        for page in (first, second):
+            link = self._next(page)
+            self.assertEqual(link["method"], "POST")
+            self.assertEqual(urlsplit(link["href"]).path, self.search_url)
+            self.assertEqual(urlsplit(link["href"]).query, "")
+            self.assertEqual({name: value for name, value in link["body"].items() if name != "token"}, body)
+
+    def test_the_next_link_of_a_get_carries_one_token(self):
+        for page in self._walk({"href": f"{self.items_url}?limit=5&datetime=2026-03-01T00:00:00Z/.."})[:-1]:
+            query = parse_qs(urlsplit(self._next(page)["href"]).query)
+            self.assertEqual(len(query.pop("token")), 1)
+            self.assertEqual(query, {"limit": ["5"], "datetime": ["2026-03-01T00:00:00Z/.."]})
+
+    def test_every_page_says_how_many_match(self):
+        body = {"collections": ["models/fine/rain"], "limit": 5}
+        walks = (
+            {"href": f"{self.items_url}?limit=5"},
+            {"href": f"{self.search_url}?collections=models/fine/rain&limit=5"},
+            {"method": "POST", "href": self.search_url, "body": body},
+        )
+        for link in walks:
+            with self.subTest(link):
+                pages = self._walk(link)
+                self.assertEqual([page["numberMatched"] for page in pages], [self.HELD] * 4)
+                self.assertEqual([page["context"]["matched"] for page in pages], [self.HELD] * 4)
+
+    def test_a_token_that_cannot_be_read_is_refused(self):
+        def token(value):
+            return urlsafe_b64encode(value.encode()).decode()
+
+        unreadable = (
+            "garbage",
+            "é",
+            "",
+            "2026-03-01T06:00:00+00:00",
+            token("text"),
+            token("2026-03-01T06:00:00+00:00"),
+            token("2026-13-01T06:00:00+00:00,1"),
+            token("2026-03-01T06:00:00,1"),
+            token("0001-01-01T00:00:00+23:00,1"),
+            token("2026-03-01T06:00:00+00:00,one"),
+            token("2026-03-01T06:00:00+00:00,1,1"),
+        )
+        for value in unreadable:
+            with self.subTest(value):
+                self.assertEqual(self.client.get(self.items_url, {"token": value}).status_code, 400)
+                self.assertEqual(self.client.get(self.search_url, {"token": value}).status_code, 400)
+        for value in (*unreadable, "\ud800", 5, 0, ["a"]):
+            with self.subTest(body=value):
+                response = self.client.post(self.search_url, {"token": value}, content_type="application/json")
+                self.assertEqual(response.status_code, 400)
