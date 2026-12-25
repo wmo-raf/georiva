@@ -356,7 +356,7 @@ def get_openapi_schema(request: Request) -> dict:
                         "type": {"type": "string", "enum": ["FeatureCollection"]},
                         "features": {"type": "array", "items": {"$ref": "#/components/schemas/Item"}},
                         "links": {"type": "array", "items": {"$ref": "#/components/schemas/Link"}},
-                        "numberMatched": {"type": "integer", "description": "Features matching over all pages"},
+                        "numberMatched": {"type": "integer", "description": "Features matching, counted at the first page"},
                         "numberReturned": {"type": "integer"},
                         "context": {
                             "type": "object",

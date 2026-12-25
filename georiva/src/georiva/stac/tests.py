@@ -10,6 +10,7 @@ from urllib.parse import parse_qs, urlsplit
 
 from django.contrib.auth import get_user_model
 from django.db import connection
+from django.db.models import F
 from django.test import Client, TestCase
 from django.test.utils import CaptureQueriesContext
 from django.urls import resolve, reverse
@@ -18,6 +19,8 @@ from georiva.core.models import Asset, Catalog, Collection, Item, Unit, Variable
 from georiva.core.testing import ANALYST_STOPS, make_style
 from georiva.organisations.testing import dial_org, join_org, make_org_tree, make_organisation
 from georiva.stac.ids import stac_item_path
+from georiva.stac.paging import paginate
+from georiva.stac.views import FEATURE_KEY
 
 
 class STACVisibilityTests(TestCase):
@@ -823,6 +826,18 @@ class STACPagingTests(TestCase):
                 self.assertEqual([page["numberMatched"] for page in pages], [self.HELD] * 4)
                 self.assertEqual([page["context"]["matched"] for page in pages], [self.HELD] * 4)
 
+    def test_only_the_first_page_counts(self):
+        for link in ({"href": f"{self.items_url}?limit=5"}, {"href": f"{self.search_url}?limit=5"}):
+            with self.subTest(link):
+                counts = []
+                while link:
+                    with CaptureQueriesContext(connection) as queries:
+                        page = self._ask(link).json()
+                    counts.append(sum("COUNT(" in query["sql"] for query in queries))
+                    link = self._next(page)
+                self.assertGreater(len(counts), 2)
+                self.assertEqual(counts, [1] + [0] * (len(counts) - 1))
+
     def test_a_blank_token_is_the_first_page(self):
         for url in (self.items_url, self.search_url):
             with self.subTest(url):
@@ -841,18 +856,20 @@ class STACPagingTests(TestCase):
             "2026-03-01T06:00:00+00:00",
             token("text"),
             token("2026-03-01T06:00:00+00:00"),
-            token("2026-13-01T06:00:00+00:00,1"),
-            token("2026-03-01T06:00:00,1"),
-            token("0001-01-01T00:00:00+23:00,1"),
-            token("2026-03-01T06:00:00+00:00,one"),
-            token("2026-03-01T06:00:00+00:00,1,1,1"),
+            token("2026-03-01T06:00:00+00:00,1"),
+            token("2026-13-01T06:00:00+00:00,1,16"),
+            token("2026-03-01T06:00:00,1,16"),
+            token("0001-01-01T00:00:00+23:00,1,16"),
+            token("2026-03-01T06:00:00+00:00,one,16"),
+            token("2026-03-01T06:00:00+00:00,1,many"),
+            token("2026-03-01T06:00:00+00:00,1,1,1,16"),
         )
         # A search's names a variable too, and neither is read as the other's.
         self.assertEqual(
-            self.client.get(self.items_url, {"token": token("2026-03-01T06:00:00+00:00,1,1")}).status_code, 400
+            self.client.get(self.items_url, {"token": token("2026-03-01T06:00:00+00:00,1,1,16")}).status_code, 400
         )
         self.assertEqual(
-            self.client.get(self.search_url, {"token": token("2026-03-01T06:00:00+00:00,1")}).status_code, 400
+            self.client.get(self.search_url, {"token": token("2026-03-01T06:00:00+00:00,1,16")}).status_code, 400
         )
         for value in unreadable:
             with self.subTest(value):
@@ -1260,6 +1277,25 @@ class STACLinksTests(TestCase):
                     features += [(feature["collection"], feature["id"]) for feature in page["features"]]
                     url = next((link["href"] for link in page["links"] if link["rel"] == "next"), None)
                 self.assertEqual(sorted(features), self.ALL)
+
+    def test_items_that_lose_their_rows_while_a_page_is_read_do_not_end_the_walk(self):
+        # The two newest Items have no row, as if their assets went after the page's Items were chosen.
+        collection = Collection.objects.get(catalog__slug="gfs")
+        for days in (1, 2):
+            Item.objects.create(collection=collection, time=self.RUN + timedelta(days=days), reference_time=self.RUN)
+        # One row to each other Item, so that these leave the page short.
+        rows = Item.objects.filter(assets__variable__slug="wind").annotate(variable_pk=F("assets__variable"))
+        self.assertEqual(rows.count(), 4)
+
+        found, token = [], None
+        while True:
+            page = paginate(rows, limit=1, token=token, key=FEATURE_KEY, items=Item.objects.all())
+            found += [(row.pk, row.variable_pk) for row in page.rows]
+            token = page.next_token
+            if token is None:
+                break
+
+        self.assertCountEqual(found, rows.values_list("pk", "variable_pk"))
 
     def test_more_features_and_variables_make_no_more_queries(self):
         def queries(url):

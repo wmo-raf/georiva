@@ -270,6 +270,8 @@ class Item(AbstractSpatialItem, HarvestProvenance, TimeStampedModel, Clusterable
             # Also serves ``collection = …`` alone, and ``-time`` by a backward scan.
             models.Index(fields=["collection", "time"]),
             models.Index(fields=["collection", "reference_time", "time"]),
+            # A STAC search over several collections pages newest first, by a backward scan (#1082).
+            models.Index(fields=["time", "id"], name="item_time_id"),
         ]
 
     def __str__(self):

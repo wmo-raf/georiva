@@ -488,14 +488,11 @@ class STACSearchView(STACGeoAPIView):
         parameters = read_parameters(request)
         limit = read_limit(parameters.get("limit"))
 
+        searched = self._variables_searched(request, read_ids(parameters, "collections"))
+        items = _org_items(request).filter(items_asked_for(parameters))
         queryset = (
-            _org_items(request)
-            .filter(items_asked_for(parameters))
-            .annotate(variable_pk=F("collection__variables__pk"))
-            .filter(
-                _holds(OuterRef("variable_pk")),
-                variable_pk__in=self._variables_searched(request, read_ids(parameters, "collections")),
-            )
+            items.annotate(variable_pk=F("collection__variables__pk"))
+            .filter(_holds(OuterRef("variable_pk")), variable_pk__in=searched)
             .select_related(
                 # ``organisation`` for the thumbnail hrefs: every Titiler URL opens
                 # with the owning org, read off the item itself.
@@ -505,7 +502,16 @@ class STACSearchView(STACGeoAPIView):
             .prefetch_related("assets", "assets__variable")
         )
 
-        page = paginate(queryset, limit=limit, token=parameters.get("token"), key=FEATURE_KEY)
+        # The Items with a Feature, each once.
+        items = items.filter(
+            Exists(
+                Asset.objects.filter(
+                    item=OuterRef("pk"), variable__in=searched, variable__collection=OuterRef("collection")
+                )
+            ),
+            collection__in=Variable.objects.filter(pk__in=searched).values("collection"),
+        )
+        page = paginate(queryset, limit=limit, token=parameters.get("token"), key=FEATURE_KEY, items=items)
         variables = _with_all_served(_org_variables(request)).in_bulk({row.variable_pk for row in page.rows})
 
         data = STACItemCollectionSerializer(

@@ -98,7 +98,7 @@ Tell those who read your APIs from their own code. A client that follows links a
   ([ADR-0072](adr/0072-a-stac-collection-id-names-its-catalog.md)).
 - **A search gives one Feature for each variable an item holds**, each in its own Collection and with that variable's assets only.
   The same item `id` can occur several times: a Feature is told apart by its `collection` and `id` together. `limit` and
-  `numberMatched` count Features. `numberMatched` no longer shrinks from page to page.
+  `numberMatched` count Features. `numberMatched` is counted at the first page and stays the same on the others.
 - **A variable's items are those that hold it.** A run's total no longer lists a step 0 with no assets.
 - **Page tokens are opaque.** They were a time, which some clients built themselves: that is a 400 now. Follow the `next` link as
   it is given. After a search by POST it carries `method` and `body`, to be sent as they are.

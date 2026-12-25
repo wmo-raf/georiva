@@ -38,7 +38,7 @@ ITEM_KEY: PageKey = (("time", _time), ("pk", int))
 @dataclass(frozen=True)
 class Page:
     rows: list
-    #: How many rows match over all the pages.
+    #: How many rows match over all the pages, counted when the first was read.
     matched: int
     #: The token of the next page, or None on the last.
     next_token: str | None
@@ -54,17 +54,39 @@ def read_limit(value) -> int:
         raise ParseError(f"`limit` is a whole number, from 1 to {MAX_LIMIT}.") from None
 
 
-def paginate(queryset: QuerySet, *, limit: int, token: str | None, key: PageKey = ITEM_KEY) -> Page:
+def paginate(
+    queryset: QuerySet, *, limit: int, token: str | None, key: PageKey = ITEM_KEY, items: QuerySet | None = None
+) -> Page:
     """The page of ``queryset`` that ``token`` names, the first when it is blank. A token that cannot be read is a 400:
-    read as no token, it would answer the first page for ever."""
-    after = None if token is None or token == "" else _read_token(token, key)
-    matched = queryset.count()
+    read as no token, it would answer the first page for ever.
+
+    Only the first page counts the rows. Its token carries the count to the others, as counting is most of the work.
+
+    Where a row is an Item and something further, ``items`` are the Items of ``queryset``, each once: every one of them
+    must have a row. The page is then looked for among its first few Items, not by sorting every row there is.
+    """
+    after, matched = (None, None) if token is None or token == "" else _read_token(token, key)
+    if matched is None:
+        matched = queryset.count()
+    items_left = False
+    if items is not None:
+        # One row more than the page, and the Item the last page ended in, which may have no more.
+        enough = limit + 2
+        items = _first(items.filter(_beyond(after[: len(ITEM_KEY)], inclusive=True)) if after else items, ITEM_KEY)
+        pks = list(items.values_list("pk", flat=True)[:enough])
+        queryset = queryset.filter(pk__in=pks)
+        items_left = len(pks) == enough
     if after is not None:
         queryset = queryset.filter(_beyond(after))
-    rows = list(queryset.order_by(*(f"-{name}" for name, _ in key))[: limit + 1])
-    more = len(rows) > limit
+    rows = list(_first(queryset, key)[: limit + 1])
+    # An Item that lost its rows since its pk was read leaves the page short, and is not the end.
+    more = len(rows) > limit or (items_left and bool(rows))
     rows = rows[:limit]
-    return Page(rows=rows, matched=matched, next_token=_write_token(rows[-1], key) if more else None)
+    return Page(rows=rows, matched=matched, next_token=_write_token(rows[-1], key, matched) if more else None)
+
+
+def _first(queryset: QuerySet, key: PageKey) -> QuerySet:
+    return queryset.order_by(*(f"-{name}" for name, _ in key))
 
 
 def next_link(request: Request, token: str) -> dict:
@@ -82,23 +104,25 @@ def next_link(request: Request, token: str) -> dict:
     return {**link, "href": get_full_url_by_request(request, f"{request.path}?{query.urlencode()}")}
 
 
-def _beyond(after: list[tuple[str, object]]) -> Q:
-    """The rows ordered after the one with these values."""
+def _beyond(after: list[tuple[str, object]], *, inclusive: bool = False) -> Q:
+    """The rows ordered after the one with these values, with that one too when ``inclusive``."""
     (name, value), *rest = after
     if not rest:
-        return Q(**{f"{name}__lt": value})
+        return Q(**{f"{name}__lte" if inclusive else f"{name}__lt": value})
     # The bound on the first column alone is what an index can use.
-    return Q(**{f"{name}__lte": value}) & (Q(**{f"{name}__lt": value}) | _beyond(rest))
+    return Q(**{f"{name}__lte": value}) & (Q(**{f"{name}__lt": value}) | _beyond(rest, inclusive=inclusive))
 
 
-def _write_token(row, key: PageKey) -> str:
+def _write_token(row, key: PageKey, matched: int) -> str:
+    """The page key of ``row``, the last of its page, then how many rows match over all the pages."""
+    values = [*(getattr(row, name) for name, _ in key), matched]
     # Base64, so that nothing in it needs escaping in an address and nobody builds one by hand.
-    return urlsafe_b64encode(",".join(str(getattr(row, name)) for name, _ in key).encode()).decode()
+    return urlsafe_b64encode(",".join(map(str, values)).encode()).decode()
 
 
-def _read_token(token: str, key: PageKey) -> list[tuple[str, object]]:
+def _read_token(token: str, key: PageKey) -> tuple[list[tuple[str, object]], int]:
     try:
-        texts = urlsafe_b64decode(token).decode().split(",")
-        return [(name, read(text)) for (name, read), text in zip(key, texts, strict=True)]
+        *texts, matched = urlsafe_b64decode(token).decode().split(",")
+        return [(name, read(text)) for (name, read), text in zip(key, texts, strict=True)], int(matched)
     except (ValueError, TypeError, OverflowError) as exc:
         raise ParseError("Unreadable token: follow the `next` link as it was given.") from exc
