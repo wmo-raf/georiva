@@ -583,12 +583,14 @@ _Avoid_: hybrid collection, partially hydrated collection
 **Mirror**:
 What a completed Harvest is to its feed's window: authoritative. Items gone upstream lose their rows here; items
 whose upstream `updated` changed are re-synced. Acts only after the whole window was listed. Under a Rolling window
-it also removes the rows of runs that have aged out.
+it also removes the rows of runs that have aged out. Last, it removes what the collection's forecast settings (*Keep
+past forecasts*, *Keep the latest run only*) do not keep, which core's own cleanup never does here (ADR 0042 §14).
 _Avoid_: sync (as a noun), reconcile
 
 **Rolling window**:
 A Harvest feed's window over a forecast Upstream store: runs initialised in the last *N* days, moving forward on its
-own. It is on run time, so a run inside it keeps all its steps however far ahead their valid times reach.
+own. It is on run time, so a run inside it keeps all its steps however far ahead their valid times reach. It is the
+most a harvested forecast holds: the collection's forecast settings may keep less, never more.
 _Avoid_: retention, keep-runs, sliding window
 
 **Jurisdiction**:

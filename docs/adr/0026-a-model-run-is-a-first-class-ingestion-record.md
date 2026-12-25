@@ -362,8 +362,9 @@ step or two until the new run arrived, or for good if it did not. Retention (`co
   *Keep the latest run only* whether an older run does. With both, the latest run is held whole, its past steps
   included, and STAC serves them. Before, the first setting switched the second off.
 - **Area statistics follow the Items**: their sweeps ask the same rule (`retention.retained_items_q`), so what
-  retention keeps keeps its statistics. They apply it only where retention prunes (`retention.is_pruned`): a harvested
+  retention keeps keeps its statistics. They apply it only where retention prunes (`retention.is_prunable`): a harvested
   collection's Items keep their statistics, and have missing ones computed again, until the harvest deletes the Item,
-  which takes its statistics with it. That its settings are still shown on it is issue #817, open.
+  which takes its statistics with it.
 
-A harvested collection is still pruned only by its harvest (ADR 0042 §14).
+A harvested collection is still pruned only by its harvest (ADR 0042 §14), which carries both settings out by this same
+rule since #817: "the latest run" is the newest complete one there too, and must be one the harvest holds whole itself.

@@ -207,6 +207,33 @@ never copied.**
     forecast store's window rolls and an analysis store's does not (ADR 0044 §7), the wizard sets one exactly when
     the survey finds runs, and the edit form can neither empty it nor add one.
 
+    *Amended (#817): the harvest carries the collection's forecast settings out.* They were shown on a harvested
+    collection and did nothing there. The collection says what it keeps, and whatever fills it does the deleting:
+    core retention for an ingested or derived collection, the harvest for a harvested one. Core still deletes none
+    of its rows. `core/retention.py` stays the one rule, and answers two questions: what the settings keep (`Kept`),
+    and whether core is to delete the rest (`is_prunable`). A harvest asks the first.
+
+    - **The feed's window is the outer limit.** The settings only keep less than it does.
+    - **Within the Jurisdiction, last, and only after a whole window was listed.** The harvest removes its own, still
+      Remote rows, once the runs are brought up to date, so an older run goes in the very harvest that completes the
+      newer one. A harvest cancelled or stopped before then drops nothing. The settings are read again just before.
+    - **What they drop is not indexed again**, and of runs dropped for a newer one the store is not asked, on a
+      re-check either. Turning a setting off brings back, at the next harvest, what the window still holds.
+    - **Items of COGs have no runs.** Where such a collection is a forecast (it was one before the feed was given
+      it), *Keep past forecasts* off drops items whose valid time has passed, and *Keep the latest run only* drops
+      nothing. Where it is no forecast, neither setting acts. Nor do they on an inactive collection.
+    - **Several feeds on one collection share its settings**, and each harvest removes only its own rows. It drops an
+      older run only for a newer one that it holds whole for its own Variables: another feed may have closed a run
+      this one has half of. An Item goes with the harvest of the feed that made it, once it is empty.
+    - **A local copy stays.** A Materialized asset is out of the Jurisdiction (§8), and the local window is an explicit
+      choice. It is still a past item of a collection that does not keep them, so STAC hides it as any other.
+    - **Past forecasts are kept unless somebody says otherwise.** *Keep past forecasts* is off by default and had no
+      effect here, so the upgrade turns it on for every harvested collection, and a newly harvested forecast starts
+      with it on, an existing collection given to a feed included. *Keep the latest run only* is left as it was set.
+    - **Without a feed, core takes over.** Deleting a feed in the admin deletes its catalog and all its data. One
+      removed any other way leaves its collection to core retention, by the same settings, and core removes any
+      row: local copies too.
+
 ## Consequences
 
 - An upstream that honestly answers "this window is empty" empties the window here, and the zonal statistics computed
@@ -219,7 +246,7 @@ never copied.**
 - An upstream that reprocesses an item without changing `updated` is not re-synced. An operator's own change of mapping
   is followed (§3).
 - Deleting a harvest feed leaves its rows with provenance pointing nowhere: they are then nobody's, and only an
-  operator removes them.
+  operator removes them, or core retention where the settings of a forecast say so (§14, #817).
 - An Upstream that moves its files to another bucket or host has every asset rejected from then on, until an
   operator re-checks the Upstream on the feed and confirms the new location. The run's rejected count is the signal.
 - The wizard makes an outbound raster read from the web process, once per sampled asset. It is bounded by a short

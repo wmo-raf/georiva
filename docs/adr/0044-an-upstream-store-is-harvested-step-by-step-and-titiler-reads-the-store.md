@@ -184,6 +184,20 @@ the store, and Titiler draws maps by reading the store itself.**
    harvest lists one, and never overwritten after that, whether a harvest or a person set it (#851). It is in whole
    hours, a part of one counted as one, so that no step is past it (#1079).
 
+   *Amended (#817):* the window is the outer limit, and the collection's forecast settings may keep less (ADR 0042
+   §14). What that means for a run:
+
+   - **A step dropped for its age is not missing.** With *Keep past forecasts* off, a run is judged on its steps still
+     to come: it neither reopens nor has a Shortfall for a past one, is not asked about again for it, and one first
+     indexed when some of its steps are past can be complete. A step to come that is missing still holds it open. A
+     hole upstream so stops counting once its time has passed. A Variable the store holds none of is short whatever
+     the time. A run whose every step is past keeps its closed record until it leaves the window.
+   - **A run dropped for a newer one loses its record with its rows**, as one that aged out does. The newer one must be
+     complete at the end of that harvest. If it opens again it drops nothing, and what it replaced is not indexed
+     again; a run still here is kept, and goes on being mirrored.
+   - **A per-run product keeps its outputs.** It takes what its forecast's harvest dropped for aged out, not for lost.
+   - A Fixed field (§6) is held at a run's first step alone, so with *Keep past forecasts* off it goes once that is past.
+
 8. **Only plain fields on a latitude/longitude grid can be mapped.** An array is offered when its dimensions are
    exactly run, step, latitude and longitude — or time, latitude and longitude. Arrays with levels, ensemble members
    or statistics, and projected grids, are listed by the wizard as not yet supported, each with its reason. The
