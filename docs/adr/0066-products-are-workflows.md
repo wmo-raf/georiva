@@ -248,6 +248,10 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     coordinate; any cube but a forecast run's carries the collection's `time_resolution`, by which a later step
     tells a missing period. Two fields are combined on one grid only: coordinates a rounding apart (a tenth of a
     cell at most) are taken as the same cells, and any other grid is refused, never matched on what they share.
+    A ratio of two units has its divisor in brackets unless it is a single term: K over kg m-2 is `K/(kg m-2)`. An
+    output Variable labelled before that (`K/kg m-2`, which reads as another unit; #1079) keeps its label: its
+    product keeps running, with a warning in the log, and what reads it in that unit is combined with the ratio as
+    before. A product made anew gets the right label.
     openEO's dimension names are used throughout; wrappers around xclim and earthkit rename `t` to `time`
     at their boundary. Tasks run on `georiva-processing` with dask's synchronous scheduler.
 

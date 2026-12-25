@@ -29,8 +29,9 @@ which makes them local and so takes them out of the Jurisdiction (§8).
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, replace
-from datetime import UTC
+from datetime import UTC, timedelta
 from functools import partial
 
 from django.db import transaction
@@ -1080,10 +1081,11 @@ def _fill_horizon(collection, reaches: set) -> None:
     """Give a forecast collection with no horizon the furthest lead time its
     runs are expected at, as the store lists them (#851): of `reaches`, the furthest of each
     run over every mapped array, held yet or not. One already set —
-    by an earlier harvest or by hand — is left as it stands."""
+    by an earlier harvest or by hand — is left as it stands. In whole hours, a
+    part of one counted as one: a run reaching 2h20 has a horizon of 3 (#1079)."""
     if not collection.is_forecast or collection.forecast_horizon_hours is not None:
         return
     if not reaches:
         return
-    collection.forecast_horizon_hours = round(max(reaches).total_seconds() / 3600)
+    collection.forecast_horizon_hours = math.ceil(max(reaches) / timedelta(hours=1))
     collection.save(update_fields=["forecast_horizon_hours"])
