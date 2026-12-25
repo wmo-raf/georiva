@@ -6,7 +6,9 @@ in row order, either way up), in degrees of longitude and latitude.
 
 :func:`contour` follows the continuous field along the level, interpolating between
 cell centres (marching squares), not cell by cell, so an area's edge is not a
-staircase. :func:`clean` then makes the polygons fit to hand to a person: close
+staircase. :func:`whole_cells` is for classes and counts, which have nothing between
+one value and the next for a line to follow: the area is the cells themselves.
+:func:`clean` then makes the polygons fit to hand to a person: close
 narrow gaps, drop specks, remove holes, simplify, clip, make valid.
 """
 
@@ -22,6 +24,9 @@ from shapely.ops import unary_union
 ABOVE, BELOW = "above", "below"
 DIRECTIONS = (ABOVE, BELOW)
 
+SMOOTH, CELLS = "smooth", "cells"
+OUTLINES = (SMOOTH, CELLS)
+
 #: The mean Earth radius, km (IUGG): areas are on the sphere, close enough for warning areas.
 EARTH_RADIUS_KM = 6371.0088
 
@@ -34,12 +39,7 @@ def contour(field, x, y, level: float, direction: str = ABOVE) -> MultiPolygon:
     level is inside: the line is drawn a millionth of the field's spread short of it
     (:func:`_just_under`), so it passes just outside that cell's centre.
     """
-    if direction not in DIRECTIONS:
-        raise ValueError(f"A direction is {' or '.join(DIRECTIONS)}, not {direction!r}")
-    values = np.asarray(field, dtype="float64")
-    if direction == BELOW:
-        values, level = -values, -float(level)
-    level = float(level)
+    values, level = _upwards(field, level, direction)
     finite = np.isfinite(values)
     if not finite.any():
         return MultiPolygon()
@@ -68,6 +68,46 @@ def contour(field, x, y, level: float, direction: str = ABOVE) -> MultiPolygon:
     return _nest(rings)
 
 
+def whole_cells(field, x, y, level: float, direction: str = ABOVE) -> MultiPolygon:
+    """The cells of ``field`` at or above ``level`` (``above``), or at or below it (``below``), whole.
+
+    Takes what :func:`contour` does. A cell reaches half way to its neighbours' centres,
+    and as far out at the grid's edge; a missing value (NaN) is outside. Cells sharing a
+    side are one polygon, cells touching only at a corner are two.
+    """
+    values, level = _upwards(field, level, direction)
+    # Compared as the 32-bit values fields are stored as: 0.7 is stored as 0.69999999, and is at 0.7.
+    inside = np.isfinite(values) & (values.astype("float32") >= np.float32(level))
+    if not inside.any():
+        return MultiPolygon()
+
+    from rasterio.features import shapes
+
+    xs = _cell_edges(np.asarray(x, dtype="float64"))
+    ys = _cell_edges(np.asarray(y, dtype="float64"))
+
+    def placed(ring):
+        # Outlined in columns and rows of cell corners, then put where those corners are.
+        corners = np.asarray(ring).astype(int)
+        return np.column_stack([xs[corners[:, 0]], ys[corners[:, 1]]])
+
+    polygons = []
+    for outline, _value in shapes(inside.astype("uint8"), mask=inside, connectivity=4):
+        shell, *holes = outline["coordinates"]
+        # A ring may touch itself at a corner, which is not valid as it stands.
+        polygons.append(make_valid(Polygon(placed(shell), [placed(hole) for hole in holes])))
+    return _polygonal(unary_union(polygons))
+
+
+def _upwards(field, level: float, direction: str) -> tuple[np.ndarray, float]:
+    """``field`` and ``level`` such that the area is where the field is at or above the level: both negated
+    for ``below``."""
+    if direction not in DIRECTIONS:
+        raise ValueError(f"A direction is {' or '.join(DIRECTIONS)}, not {direction!r}")
+    values = np.asarray(field, dtype="float64")
+    return (-values, -float(level)) if direction == BELOW else (values, float(level))
+
+
 def _just_under(level: float, spread: float) -> float:
     """``level`` lowered by a millionth of the field's ``spread``, and by no less than what a 32-bit value
     of it may be rounded by (0.7 is stored as 0.69999999): a contour at the level itself leaves out the
@@ -78,6 +118,12 @@ def _just_under(level: float, spread: float) -> float:
 def _padded_axis(axis: np.ndarray) -> np.ndarray:
     step = axis[1] - axis[0] if len(axis) > 1 else 1.0
     return np.concatenate([[axis[0] - step], axis, [axis[-1] + step]])
+
+
+def _cell_edges(axis: np.ndarray) -> np.ndarray:
+    """The edges of the cells centred on ``axis``, one more than there are cells."""
+    padded = _padded_axis(axis)
+    return (padded[:-1] + padded[1:]) / 2
 
 
 def _nest(rings: list[Polygon]) -> MultiPolygon:

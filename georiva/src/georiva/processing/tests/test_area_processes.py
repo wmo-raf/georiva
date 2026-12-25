@@ -178,6 +178,28 @@ class ContourAreasTests(SimpleTestCase):
         self.assertFalse(summary["empty"])
         self.assertEqual((summary["levels"][0]["polygons"], summary["levels"][0]["max"]), (1, 3.0))
 
+    def test_whole_cells_are_drawn_when_asked_for(self):
+        classes = np.full((20, 20), 2.0)
+        classes[5:8, 5:8] = classes[15, 15] = 3
+        drawn = areas.contour_areas(field(classes, units="1"), levels=[3], outline="cells")
+        self.assertAlmostEqual(drawn.levels[0].shape.area / 0.05**2, 10, places=5)
+        level = drawn.summary()["levels"][0]
+        self.assertEqual((level["polygons"], level["max"], level["min"]), (2, 3.0, 3.0))
+
+    def test_the_outline_is_smooth_unless_asked_otherwise(self):
+        data = field(disc(30.5, 0.5, 0.4, 120))
+        unsaid = areas.contour_areas(data, levels=[50]).feature_collection()
+        self.assertEqual(unsaid, areas.contour_areas(data, levels=[50], outline="smooth").feature_collection())
+        self.assertNotEqual(unsaid, areas.contour_areas(data, levels=[50], outline="cells").feature_collection())
+
+    def test_an_outline_it_does_not_know_is_refused(self):
+        with self.assertRaisesMessage(ValueError, "The outline is"):
+            areas.contour_areas(field(np.zeros((20, 20))), levels=[1], outline="round")
+
+    def test_products_made_before_the_outline_was_a_choice_are_not_rebuilt(self):
+        """What it computes without the argument is unchanged, so its version is too: a version is in every digest."""
+        self.assertEqual(process_registry.get("contour_areas").version, "2")
+
     def test_nothing_above_any_level_is_empty(self):
         summary = areas.contour_areas(field(np.zeros((20, 20))), levels=[30, 50], direction="above").summary()
         self.assertTrue(summary["empty"])

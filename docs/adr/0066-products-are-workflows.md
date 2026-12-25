@@ -296,6 +296,19 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     cells of the input's grid when a product is made (`ProductTemplate.per_cell`: about 2 cells, 4 cells², half a
     cell), still editable; where the grid cannot be told, the template's own values stand.
 
+    *Amended (#1097):* contours suit a continuous field only. Classes and counts have nothing between one value and
+    the next for a line to follow, and their areas came out too small: a 3×3 block of an alert class measured about 4
+    cells, a single cell almost nothing. `contour_areas` takes an `outline`: `smooth` (the default, as above) or
+    `cells`, the union of the cells at or beyond the level. The person chooses. It is not told from the data, since a
+    rainfall field may hold only whole numbers one day, and its outline would then change style between runs. The
+    templates do not name it: it is asked at the areas step, in Steps, `smooth` until changed. `clean_polygons` is the
+    same for both, and its default sizes suit a smooth outline: closing gaps of 2 cells also fills cells below the
+    level, or with no value, between or inside an area, whether or not holes are kept; a smallest part of 4 cells² drops
+    a single cell. All three sizes at 0 keep exactly the cells. The clean-up's card says so when
+    it follows whole cells with any size above 0, and so does the page the wizard's Next leads to. It is advice: it
+    refuses nothing and changes no value, since dropping lone cells of a noisy field may be what is wanted. A process's `version` is not bumped for a new argument whose default
+    computes what it did, and the Steps form leaves an unwritten default unwritten, so no product is rebuilt by either.
+
 ### Admin
 
 21. **Products have their own place in the admin.** "Derived products" is a card listing of the organisation's

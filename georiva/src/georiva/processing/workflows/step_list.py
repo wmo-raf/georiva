@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 
 from django.utils.translation import gettext as _
 
+from georiva.geoprocessing.areas import CELLS
+
 from . import refs
 from . import run as workflow
 from .processes import Field, Group, Kind, ProcessEntry, process_registry
@@ -38,6 +40,9 @@ REDUCE_PREFIX = "reduce:"
 #: The product's argument saying how many periods each output reads (ADR 0066 §9); a step whose window is
 #: that many periods (``Field.LOOKBACK``) is bound to it.
 LOOKBACK = "lookback"
+#: The steps drawing areas and cleaning them up, and the clean-up's sizes: each changes nothing at 0.
+AREAS, CLEAN_UP = "contour_areas", "clean_polygons"
+CLEAN_UP_SIZES = ("close_km", "min_area_km2", "simplify_km")
 
 
 class NotAList(ValueError):
@@ -555,6 +560,32 @@ def problems(steps: list[Step], *, arguments=None, variants=None, inputs=(), run
             previous = step
 
     check(steps)
+    return found
+
+
+def advice(steps: list[Step], arguments=None) -> list[Problem]:
+    """What a step does that may not be expected of it, in words. It refuses nothing, unlike :func:`problems`:
+    a clean-up whose sizes change areas drawn as whole cells may be just what is wanted."""
+
+    def given(step, name) -> list:
+        """The values of a step's argument, written in it or in the product's ``arguments``: one, or a variant's."""
+        value = step.arguments.get(name)
+        parameter = refs.parameter_of(value)
+        value = value if parameter is None else (arguments or {}).get(parameter)
+        return value if isinstance(value, list) else [value]
+
+    found, whole_cells = [], False
+    for step in steps:
+        found += advice(step.lane, arguments)
+        if step.process_id == AREAS:
+            whole_cells = CELLS in given(step, "outline")
+        elif step.process_id == CLEAN_UP and whole_cells and any(any(given(step, size)) for size in CLEAN_UP_SIZES):
+            message = _(
+                "These areas are whole cells. Closing gaps adds cells that are not at the level, and dropping small "
+                "parts or simplifying can lose the smallest areas, such as an alert of a single cell. Set them to 0 "
+                "to keep exactly the cells."
+            )
+            found.append(Problem(message, step.node_id))
     return found
 
 

@@ -36,7 +36,7 @@ class Areas:
 
     levels: tuple
     direction: str
-    #: The ``y, x`` field contoured, computed: what is inside the polygons is read from it.
+    #: The ``y, x`` field they were drawn on, computed: what is inside the polygons is read from it.
     source: object = field(repr=False, compare=False)
     attrs: dict = field(default_factory=dict)
 
@@ -112,15 +112,35 @@ def _numbers(levels) -> list[float]:
     units=UnitRule.SAME,
     version="2",
     fields={"levels": Field.LEVELS},
-    choices={"direction": {"above": "Above (at or above the level)", "below": "Below (at or below the level)"}},
+    choices={
+        "direction": {"above": "Above (at or above the level)", "below": "Below (at or below the level)"},
+        "outline": {"smooth": "Smooth (between cell centres)", "cells": "Whole cells"},
+    },
+    help_texts={
+        "outline": (
+            "Smooth suits continuous data, such as rainfall or temperature. Choose whole cells for classes and "
+            "counts, such as alert classes. If a clean-up step follows, set its gaps, smallest part and simplifying "
+            "to 0 to keep exactly those cells: closing gaps adds cells that are not at the level, and the other two "
+            "lose the smallest areas."
+        )
+    },
 )
-def contour_areas(data, levels: list, direction: Literal["above", "below"] = "above"):
+def contour_areas(
+    data,
+    levels: list,
+    direction: Literal["above", "below"] = "above",
+    outline: Literal["smooth", "cells"] = "smooth",
+):
     """The areas where one field is above (or below) each of the levels chosen.
 
-    ``levels`` are the thresholds, one area each. The field is contoured along each
-    level, between cell centres, so an area's edge follows the values rather than the
-    cells. ``direction`` is ``above`` (at or above the level) or ``below`` (at or below
-    it). A missing value is outside every area.
+    ``levels`` are the thresholds, one area each. ``direction`` is ``above`` (at or above
+    the level) or ``below`` (at or below it). A missing value is outside every area.
+
+    ``outline`` is how an area's edge is drawn. ``smooth``: the field is contoured along
+    the level, between cell centres, so the edge follows the values rather than the cells.
+    ``cells``: the area is the cells at or above (or below) the level, whole, for classes
+    and counts, which have nothing between one value and the next. It is chosen, never told
+    from the data: a rainfall field may hold only whole numbers one day.
     """
     if "t" in data.dims and data.sizes["t"] == 1:
         # One period, as a product run for each arriving period reads it: that period's field.
@@ -129,10 +149,13 @@ def contour_areas(data, levels: list, direction: Literal["above", "below"] = "ab
         raise ValueError(f"Areas are drawn on one field (y, x), not {tuple(data.dims)}: reduce over time first")
     if direction not in geometry.DIRECTIONS:
         raise ValueError(f"The direction is above or below, not {direction!r}")
+    if outline not in geometry.OUTLINES:
+        raise ValueError(f"The outline is {' or '.join(geometry.OUTLINES)}, not {outline!r}")
+    draw = geometry.whole_cells if outline == geometry.CELLS else geometry.contour
     source = data.transpose("y", "x").compute()
     x, y = source["x"].values, source["y"].values
     values = np.asarray(source.values, dtype="float64")
-    levels = tuple(Level(lv, geometry.contour(values, x, y, lv, direction)) for lv in _numbers(levels))
+    levels = tuple(Level(lv, draw(values, x, y, lv, direction)) for lv in _numbers(levels))
     return Areas(levels=levels, direction=direction, source=source, attrs=dict(data.attrs))
 
 

@@ -128,7 +128,14 @@ def page_context(editing: Editing, form: StepsForm | None = None) -> dict:
     )
     context.update(
         {
-            "steps": list_cards(steps, editing.arguments, inputs, form=form, problems=found),
+            "steps": list_cards(
+                steps,
+                editing.arguments,
+                inputs,
+                form=form,
+                problems=found,
+                advice=step_list.advice(steps, editing.arguments),
+            ),
             "problems": found,
             "list_problems": [p.message for p in found if not p.node_id],
             "main_needs_data": not (
@@ -226,6 +233,13 @@ def post(request, editing: Editing, *, next_url: str | None = None):
         if found:
             messages.error(request, _("Some steps do not fit yet: see what each says."))
             return _redirect(editing.page_url)
+        # Said on the page Next goes to: the step's card, which says it too, is left behind.
+        steps = _parsed(graph)[0] or []
+        numbers = step_list.numbers(steps)
+        labels = {step.node_id: step.label for step in step_list.every_step(steps)}
+        for advised in step_list.advice(steps, arguments):
+            said = {"n": numbers[advised.node_id], "label": labels[advised.node_id], "advice": advised.message}
+            messages.warning(request, _("Step %(n)s, %(label)s: %(advice)s") % said)
         return HttpResponseRedirect(next_url)
     if kind == "save" and editing.editable:
         messages.success(request, _("The steps are saved."))

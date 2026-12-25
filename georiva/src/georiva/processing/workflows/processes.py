@@ -178,6 +178,8 @@ class ProcessEntry:
     bands: dict = field(default_factory=dict, compare=False)
     #: A choice's values in words, by parameter name then value: ``{"method": {"ML": "Maximum likelihood"}}``.
     choices: dict = field(default_factory=dict, compare=False)
+    #: What the step list says under a parameter's field, where its label is not enough to choose by, by name.
+    help_texts: dict = field(default_factory=dict, compare=False)
     #: How its result is drawn by default, by band (``""`` for a result of one field): ``{"stops": [[value,
     #: colour], …]}`` fixed, ``{"colours": […]}`` laid over the first field written, or ``{"diverging": […]}``
     #: laid about zero over it (an anomaly, a trend). A product's output
@@ -388,6 +390,7 @@ def process(
     effects: Iterable[str] = (),
     bands: dict | None = None,
     choices: dict | None = None,
+    help_texts: dict | None = None,
     display: dict | None = None,
 ):
     """Mark ``func`` as a process. It is registered where it is discovered, not here.
@@ -399,7 +402,8 @@ def process(
     ``effects`` is anything the process would do besides compute — and declaring one
     refuses it (ADR 0066 §3). ``bands`` names the fields of a result of several, along
     its ``bands`` dimension, each with its unit rule. ``choices`` says a choice's values in
-    words, by parameter name then value. ``display`` says how its result is drawn by default,
+    words, by parameter name then value; ``help_texts`` what is said under a parameter's
+    field, by name. ``display`` says how its result is drawn by default,
     by band (``""`` for one field). ``statistic`` says how its result's time statistic follows
     its input's (:class:`StatisticRule`).
     """
@@ -445,6 +449,7 @@ def process(
             labels=dict(labels or {}),
             bands=band_rules,
             choices={str(name): dict(words) for name, words in (choices or {}).items()},
+            help_texts=dict(help_texts or {}),
             display={str(band): dict(hint) for band, hint in (display or {}).items()},
         )
         return function

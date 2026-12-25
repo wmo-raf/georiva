@@ -607,6 +607,8 @@ class StepsForm(forms.Form):
                     context=context,
                 )
                 made = asker.fields(current)
+                if name in entry.help_texts:
+                    next(iter(made.values())).help_text = entry.help_texts[name]
                 varying = None
                 if kind in VARYING and name in may_vary:
                     varying = VariantAsker(key, kind, parameter.get("schema"), context.get("slot_resolutions"))
@@ -732,8 +734,13 @@ class StepsForm(forms.Form):
             elif isinstance(asked.asker, DatasetAsker):
                 if value is not None:
                     graph = products.read_variable(graph, asked.node_id, organisation, value)
-            elif empty:
-                workflow.nodes(graph)[asked.node_id].get("arguments", {}).pop(asked.name, None)
             else:
-                workflow.nodes(graph)[asked.node_id].setdefault("arguments", {})[asked.name] = value
+                node = workflow.nodes(graph)[asked.node_id]
+                written = asked.name in node.get("arguments", {})
+                if empty:
+                    node.get("arguments", {}).pop(asked.name, None)
+                elif written or asked.default is None or value != asked.default:
+                    # A default the step does not write stays unwritten: writing it would be a change to the
+                    # graph, and rebuild a product saved as it was (a process may gain a parameter).
+                    node.setdefault("arguments", {})[asked.name] = value
         return graph, arguments, variants

@@ -107,6 +107,28 @@ class WizardTests(ThresholdAdminTestCase):
         )
         self.assertIsNone(self.soup(steps).select_one(".gr-running-total"))
 
+    def test_a_clean_up_that_changes_whole_cells_is_said_and_refuses_nothing(self):
+        self.begin()
+        steps = reverse("products_wizard", args=["steps"])
+        self.assertIsNone(self.soup(steps).select_one(".gr-product-step__advice"))
+        answers = {
+            "levels": "3",
+            "direction": "above",
+            "statistic": "sum",
+            "areas__outline": "cells",
+            "close_km": "10",
+            "min_area_km2": "100",
+            "simplify_km": "2",
+        }
+        # Next goes on, and says it on the page it goes to: the card is no longer in view.
+        response = self.client.post(steps, answers, follow=True)
+        self.assertRedirects(response, reverse("products_wizard", args=["schedule"]))
+        self.assertContains(response, "Step 5, Clean up polygons: These areas are whole cells")
+        self.assertIn("These areas are whole cells", self.text(self.soup(steps), "#step-clean"))
+        exact = {**answers, "close_km": "0", "min_area_km2": "0", "simplify_km": "0"}
+        self.assertNotContains(self.client.post(steps, exact, follow=True), "These areas are whole cells")
+        self.assertIsNone(self.soup(steps).select_one(".gr-product-step__advice"))
+
     def test_the_levels_and_direction_are_asked_and_days_of_each_run(self):
         self.begin()
         steps = reverse("products_wizard", args=["steps"])
