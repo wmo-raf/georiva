@@ -57,6 +57,13 @@ def unit_with_symbol(symbol: str):
     return exact or _of_the_same_size(Unit.objects.filter(symbol__iexact=symbol), symbol)
 
 
+def _unit_with_name(symbol: str):
+    """The Unit whose display name is ``symbol``, in any case but one that is another size, or ``None``."""
+    from georiva.core.models import Unit
+
+    return _of_the_same_size(Unit.objects.filter(name__iexact=symbol), symbol)
+
+
 def _of_the_same_size(units, symbol):
     from georiva.core.unit_utils import differ_in_size
 
@@ -76,11 +83,7 @@ def resolve_unit(symbol: str):
 
     from georiva.core.models import Unit
 
-    unit = unit_with_symbol(symbol)
-    if unit:
-        return unit
-
-    unit = _of_the_same_size(Unit.objects.filter(name__iexact=symbol), symbol)
+    unit = unit_with_symbol(symbol) or _unit_with_name(symbol)
     if unit:
         return unit
 
@@ -90,7 +93,7 @@ def resolve_unit(symbol: str):
         return unit
     except IntegrityError:
         # Concurrent worker created the same unit; re-fetch it.
-        return unit_with_symbol(symbol) or _of_the_same_size(Unit.objects.filter(name__iexact=symbol), symbol)
+        return unit_with_symbol(symbol) or _unit_with_name(symbol)
 
 
 def build_source_block(block_type: str, source_name: str, vertical_dimension: str = "", vertical_value=None) -> dict:

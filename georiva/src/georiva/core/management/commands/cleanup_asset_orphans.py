@@ -14,7 +14,9 @@ Safe by default:
   * an object written in the last 24 hours (``SWEEP_MARGIN``) is left alone: the
     transaction recording it may still be open (ADR 0032);
   * each object is checked again just before it goes, and only the write that was
-    checked is deleted: a key written again meanwhile is kept.
+    checked is deleted: a key written again meanwhile is kept;
+  * a folder storage would not list is not taken for an empty one: the rest is swept,
+    and the command ends with an error naming it.
 
 ``--all`` also looks in the bucket itself for the folders of collections that were
 deleted, under each organisation. There, and under ``--prefix``, only files laid out
@@ -56,6 +58,9 @@ from georiva.organisations.models import Organisation
 
 #: Objects re-checked by one query of the live hrefs, just before they go.
 BATCH_SIZE = 100
+
+#: Folders that could not be listed the closing error names; each is written out as it is met.
+NAMED_AT_MOST = 5
 
 
 class Command(BaseCommand):
@@ -99,6 +104,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         apply = options["apply"]
+        self.unlisted = []
         if options["prefix"] is not None:
             owned, unowned = [], [self._prefix_without_a_collection(options)]
         else:
@@ -126,8 +132,21 @@ class Command(BaseCommand):
                 f"Kept {totals[SKIP_RECENT]} unreferenced object(s) written in the last {hours} hours: "
                 "the rows naming them may still be on their way. Run this again later."
             )
+        failures = [self._unlisted_in_words()] if self.unlisted else []
         if totals["failed"]:
-            raise CommandError(f"{totals['failed']} object(s) could not be checked or deleted; run this again.")
+            failures.append(f"{totals['failed']} object(s) could not be checked or deleted")
+        if failures:
+            raise CommandError(f"{'; '.join(failures)}; run this again.")
+
+    def _not_listed(self, path: str, error: Exception) -> None:
+        """A folder storage would not list: what it holds is not known, which is not that it holds nothing."""
+        self.unlisted.append(path or "the bucket's root")
+        self.stderr.write(f"  could not list {self.unlisted[-1]}: {error}")
+
+    def _unlisted_in_words(self) -> str:
+        more = len(self.unlisted) - NAMED_AT_MOST
+        named = ", ".join(self.unlisted[:NAMED_AT_MOST]) + (f" and {more} more" if more > 0 else "")
+        return f"{len(self.unlisted)} folder(s) could not be listed: {named}"
 
     def _folders(self, options) -> tuple[list[str], list[str]]:
         """The folders in scope: those of collections, and those a deleted collection left."""
@@ -152,7 +171,7 @@ class Command(BaseCommand):
             collections = collections.filter(slug=collection)
         owned = [f"{coll.catalog.storage_prefix}/{coll.slug}" for coll in collections]
         unowned = sorted(set(stored) - set(owned))
-        if not owned and not unowned:
+        if not owned and not unowned and not self.unlisted:
             raise CommandError(
                 "No collections matched the given scope. "
                 "For one that was deleted, pass --prefix ORG/CATALOG/COLLECTION, or --all."
@@ -168,14 +187,15 @@ class Command(BaseCommand):
         assets = storage.assets
         organisations = set(Organisation.objects.values_list("slug", flat=True))
         folders = []
-        for root in assets.list_directories():
+        for root in assets.list_directories(on_error=self._not_listed):
             if org and root != org:
                 continue
             if root not in organisations:
                 self.stdout.write(f"{root}: not an organisation, left alone")
                 continue
-            for catalog in assets.list_directories(root):
-                folders.extend(folder for folder in assets.list_directories(catalog) if is_collection_folder(folder))
+            for catalog in assets.list_directories(root, on_error=self._not_listed):
+                found = assets.list_directories(catalog, on_error=self._not_listed)
+                folders.extend(folder for folder in found if is_collection_folder(folder))
         return folders
 
     def _prefix_without_a_collection(self, options) -> str:
@@ -210,7 +230,7 @@ class Command(BaseCommand):
         # Remote hrefs are upstream URLs, never keys here: neither live nor
         # orphaned (ADR 0043 §8).
         live = set(Asset.objects.filter(local_q(), href__startswith=f"{prefix}/").values_list("href", flat=True))
-        objects = storage.assets.list_keys(prefix)
+        objects = storage.assets.list_keys(prefix, on_error=self._not_listed)
         # Only a first cut, from what the listing saw: each is asked about again before it goes.
         candidates = sorted(select_orphan_objects(objects, live, DELETABLE_EXTENSIONS))
         if not owned:

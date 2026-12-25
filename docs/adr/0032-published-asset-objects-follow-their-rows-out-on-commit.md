@@ -63,7 +63,8 @@ transaction.
    60s (`SWEEP_MARGIN`). A delete on commit was told that a row went; the sweep
    only sees none, and a derived unit writes its objects inside the transaction
    that records them, so the row of an object some minutes old may still be on
-   its way. After deploying, run it once with `--all --apply` to clear the
+   its way. A folder storage would not list is not taken for an empty one: the
+   rest is swept, and the command ends with an error naming it. After deploying, run it once with `--all --apply` to clear the
    backlog from before this change.
 
    It also reclaims what a deleted collection left, whose folder no row leads
@@ -116,7 +117,9 @@ transaction.
 
 ## Alternatives considered
 
-- **ETag compare** captured at write or delete time. It closes the same window,
+- **ETag compare** for the delete on commit, captured at write or delete time.
+  (The sweep does compare one: it reads it itself, moments before it deletes;
+  decision 6.) It closes the same window,
   but `Asset.checksum` is a provenance hash rather than one of the stored bytes
   and is blank for ingested assets. It would need a new field stamped by every
   writer plus a backfill, or a synchronous HEAD per asset inside the delete
