@@ -129,6 +129,10 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    policy; a change either way that would push it past its ceiling is refused on the Active field. This
    decision covers collections and catalogs: an inactive *variable* in an active collection is not denied._
 
+   _Several nodes set at once are one change of the policy: it is measured once, for how it would end, and rewritten
+   once. Measured one node at a time, opening a Restricted collection and the Restricted variables in it could be
+   refused for a state in between ([#1083](https://github.com/wmo-raf/georiva/issues/1083))._
+
    _The policy is one document for the whole instance, so its writers (a change's rewrite, container start) take
    turns: each holds one database lock from reading the settings until its put has ended, so the newest settings are the
    ones in place._
@@ -165,6 +169,12 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    - **Access groups**.
    - **All grants**.
    - **Download log**.
+
+   _A vector whose u or v is Restricted is shown Restricted wherever a node's access is shown to be changed (the tree,
+   its "restricted only" filter, the detail pane, a feed's Download access step), naming the u or v that restricts it,
+   and the pane says that whoever takes its files needs access to those too. The confirmation gives a vector restricted
+   this way a row of its own when nothing selected holds it
+   ([#1083](https://github.com/wmo-raf/georiva/issues/1083))._
 
    Before anything is restricted, a confirmation lists what it affects: file counts, direct links that will stop
    working, and grants already in place. Catalog and Collection edit pages get an **Access** tab that summarises

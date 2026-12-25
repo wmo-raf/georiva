@@ -610,7 +610,8 @@ def download_access(request, kind, feed_pk):
             "depth": depth,
             "own": node.download_access or "inherit",
             "choices": [(choice, SETTING_LABELS[choice]) for choice in choices_for(node)],
-            "restricted": effective.is_restricted,
+            "restricted": tree.is_restricted(node),
+            "restricted_by": [part.name for part in tree.restricted_only_by(node)],
             "source": effective.source.name if effective.source is not None and effective.source is not node else "",
         }
 

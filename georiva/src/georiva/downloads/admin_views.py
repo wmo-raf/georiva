@@ -150,6 +150,7 @@ def datasets(request):
             "restricted": _("Restricted"),
             "setHere": _("Restricted — set here"),
             "inheritedFrom": _("Restricted — inherited from %(name)s"),
+            "restrictedBy": _("Restricted — because its u or v is restricted: %(names)s"),
             "openHere": _("Open — set here, whatever is above it"),
             "grantsOne": _("1 grant set here"),
             "grantsMany": _("%(count)s grants set here"),
@@ -188,16 +189,19 @@ def live_grant_counts(nodes) -> dict[str, int]:
 def node_json(tree: DatasetTree, node, *, with_path: bool = False, grants: int | None = None) -> dict:
     """A node as the tree draws it: its own setting, its effective lock and the live grants set on it."""
     effective = effective_download_access(node)
+    restricted_by = tree.restricted_only_by(node)
+    source = None if restricted_by else effective.source
     kind = kind_of(node)
     data = {
         "ref": ref_of(node),
         "kind": kind,
         "name": node.name,
         "own": node.download_access or None,
-        "effective": effective.setting.value,
-        "restricted": effective.is_restricted,
-        "source": ref_of(effective.source) if effective.source is not None else None,
-        "source_name": effective.source.name if effective.source is not None else None,
+        "effective": (DownloadAccess.RESTRICTED if restricted_by else effective.setting).value,
+        "restricted": tree.is_restricted(node),
+        "restricted_by": [part.name for part in restricted_by],
+        "source": ref_of(source) if source is not None else None,
+        "source_name": source.name if source is not None else None,
         "grants": live_grant_counts([node])[ref_of(node)] if grants is None else grants,
         "detail_url": reverse(f"data_access_{kind}", args=[node.pk]),
         "children_url": None,
@@ -269,6 +273,8 @@ def _detail(request, kind, pk):
             "own": node.download_access or INHERIT,
             "choices": [(choice, SETTING_LABELS[choice]) for choice in choices_for(node)],
             "effective": effective,
+            "restricted_only_by": [part.name for part in tree.restricted_only_by(node)],
+            "restricted_parts": [part.name for part in tree.restricted_parts(node)],
             "not_applied": not_applied(require_active_org(request)).around(node),
             "source_is_self": source is node,
             "source": source,

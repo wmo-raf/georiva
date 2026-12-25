@@ -319,14 +319,18 @@ def _may_move_a_prefix(node, update_fields=None) -> bool:
     return stored is None or any(stored[field] != getattr(node, field) for field in fields)
 
 
-def refuse_unless_they_fit(nodes) -> None:
-    """Raise ``ValidationError`` when saving ``nodes`` together, as they stand,
-    would push the policy past its ceiling.
+def measure_together(nodes) -> bool:
+    """Whether saving ``nodes`` together, as they stand, moves a denied prefix;
+    raises ``ValidationError`` when it would push the policy past its ceiling.
 
-    Measured as one change, because each node may fit alone and not with the
-    others: what a change of several nodes asks before it saves any of them.
+    Measured as one change: each node may fit alone and not with the others, or
+    the other way round, when opening a collection alone would list each of its
+    Restricted variables. What a change of several nodes asks before it saves any
+    of them, and again as it does (``signals.saved_together``).
     """
-    refuse_if_too_large(restricted_prefixes(), restricted_prefixes(nodes))
+    before, after = restricted_prefixes(), restricted_prefixes(nodes)
+    refuse_if_too_large(before, after)
+    return before != after
 
 
 def measure_change(node, update_fields=None) -> bool:
