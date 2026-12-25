@@ -1,4 +1,4 @@
-from datetime import UTC, datetime
+from datetime import UTC, date, datetime, time
 from urllib.parse import urlsplit
 
 from django.utils.encoding import force_str
@@ -33,6 +33,18 @@ def iso_utc_z(dt) -> str:
     ``time_iso`` properties and the WMTS capabilities document both write
     through this, so the spelling cannot drift between them."""
     return dt.strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def whole_day_end(end) -> datetime | None:
+    """The last moment, in UTC, of the day ``end`` names, when it is a day with no time ("2024-12-31"): where a
+    range ends, that is the whole of the day (#1077, #1082). None for anything else, a midnight written out
+    included, which the caller reads as it reads any time."""
+    if not isinstance(end, str):
+        return None
+    try:
+        return datetime.combine(date.fromisoformat(end), time.max, tzinfo=UTC)
+    except ValueError:
+        return None
 
 
 def utc_label(moment: datetime) -> str:

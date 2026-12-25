@@ -6,6 +6,8 @@ from __future__ import annotations
 
 from rest_framework import serializers
 
+from georiva.core.utils import whole_day_end
+
 # ---------------------------------------------------------------------------
 # Shared fields
 # ---------------------------------------------------------------------------
@@ -72,9 +74,18 @@ class VariablePathField(serializers.CharField):
             raise serializers.ValidationError(f"Variable not found or inactive: {value!r}") from None
 
 
+class RangeEndField(serializers.DateTimeField):
+    """Where a time range ends: a day with no time is the whole of that day, in UTC (#1082)."""
+
+    def to_internal_value(self, value):
+        return whole_day_end(value) or super().to_internal_value(value)
+
+
 # ---------------------------------------------------------------------------
 # Request serializers
 # ---------------------------------------------------------------------------
+
+TIME_END_HELP = "The last valid time to read, included (ISO 8601). A day with no time is the whole of that day, in UTC."
 
 REFERENCE_TIME_HELP = (
     "The forecast run to read: its reference time (ISO 8601), or 'latest' for the Collection's newest "
@@ -98,8 +109,8 @@ class RunSelectionMixin(serializers.Serializer):
         attrs = super().validate(attrs)
         start = attrs.get("time_start")
         end = attrs.get("time_end")
-        if start and end and start >= end:
-            raise serializers.ValidationError("time_start must be before time_end.")
+        if start and end and start > end:
+            raise serializers.ValidationError("time_start must not be after time_end.")
 
         from .service import RunNotSelectable, selected_run
 
@@ -119,7 +130,7 @@ class PointRequestSerializer(RunSelectionMixin, serializers.Serializer):
     lat = serializers.FloatField(min_value=-90.0, max_value=90.0)
     lon = serializers.FloatField(min_value=-180.0, max_value=180.0)
     time_start = serializers.DateTimeField(required=False, default=None)
-    time_end = serializers.DateTimeField(required=False, default=None)
+    time_end = RangeEndField(required=False, default=None, help_text=TIME_END_HELP)
 
 
 class AreaRequestSerializer(RunSelectionMixin, serializers.Serializer):
@@ -132,7 +143,7 @@ class AreaRequestSerializer(RunSelectionMixin, serializers.Serializer):
         default="mean",
     )
     time_start = serializers.DateTimeField(required=False, default=None)
-    time_end = serializers.DateTimeField(required=False, default=None)
+    time_end = RangeEndField(required=False, default=None, help_text=TIME_END_HELP)
 
     def validate_geometry(self, value):
         """Check geometry is a valid GeoJSON Polygon or MultiPolygon."""

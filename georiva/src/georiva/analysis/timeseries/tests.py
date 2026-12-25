@@ -176,6 +176,40 @@ class PointTimeseriesOverLocalCogsTests(LocalCollectionMixin, TestCase):
         self.assertEqual(self.values(response), [("2026-03-02T00", 23.0)])
         self.assertEqual(self.opened, [inside.href])
 
+    def test_an_end_day_is_the_whole_of_that_day(self):
+        self.add_step(at(1, 23), 10.0)
+        self.add_step(at(2), 20.0)
+        self.add_step(at(2, 23), 30.0)
+        self.add_step(at(3), 40.0)
+        whole_day = [("2026-03-02T00", 23.0), ("2026-03-02T23", 33.0)]
+
+        for ask in (self.point, self.area):
+            with self.subTest(ask.__name__):
+                response = ask(time_start="2026-03-02", time_end="2026-03-02")
+                self.assertEqual([time for time, _ in self.values(response)], [time for time, _ in whole_day])
+        self.assertEqual(self.values(self.point(time_start="2026-03-02", time_end="2026-03-02")), whole_day)
+
+    def test_an_end_with_a_time_is_kept_midnight_too(self):
+        self.add_step(at(2), 20.0)
+        self.add_step(at(2, 1), 30.0)
+
+        for end in ("2026-03-02T00:00:00Z", "2026-03-02T00:00", "2026-03-02T03:00:00+03:00"):
+            with self.subTest(end):
+                self.assertEqual(self.values(self.point(time_end=end)), [("2026-03-02T00", 23.0)])
+
+    def test_one_valid_time_is_asked_for_by_starting_and_ending_with_it(self):
+        self.add_step(at(2), 20.0)
+        self.add_step(at(2, 1), 30.0)
+
+        response = self.point(time_start="2026-03-02T01:00:00Z", time_end="2026-03-02T01:00:00Z")
+
+        self.assertEqual(self.values(response), [("2026-03-02T01", 33.0)])
+
+    def test_a_range_that_ends_before_it_starts_or_at_no_date_is_refused(self):
+        for start, end in (("2026-03-03", "2026-03-02"), ("2026-03-02", "2026-02-30"), ("2026-03-02", "soon")):
+            with self.subTest(end):
+                self.assertEqual(self.point(time_start=start, time_end=end).status_code, 400)
+
     def test_a_point_on_a_nodata_cell_has_no_value_at_that_timestep(self):
         holed = self.add_step(at(1), 10.0)
         self.add_step(at(2), 20.0)
