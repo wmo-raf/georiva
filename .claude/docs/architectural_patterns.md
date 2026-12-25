@@ -126,6 +126,9 @@ Access via import: `from georiva.core.storage import storage`
   an `Asset` save publishes on commit; code that writes Asset rows with `update` calls `data_versions.publish_variable`.
   A picture's `v=` is `{render token}-{data version}`, spelled by `addresses.py` and checked by
   `titiler-app/app/middleware.py`: change both together
+- **A switched-off Variable is told to Titiler by silence** (#1080): `warm_variable` and `publish_variable` read
+  `is_active` from the row and drop its palette keys and its hash when it is off, and the callback answers 404. Publish
+  through those two, never by writing a key yourself
 - **Titiler reads a store itself** (`titiler-app/app/store.py`, ADR 0044 §9, §11): it discards the repository's own
   virtual chunk containers and builds anonymous ones for the pinned `s3://`/`gs://` prefixes only. This restates
   core across the process boundary — `store.open_repository` ↔ `harvest/upstream.open_repository`,

@@ -90,6 +90,100 @@ class TestAProjectedRastersTexture:
         assert_rows_hold_their_latitude(*decoded(response), transform_bounds(AFRICA, "EPSG:4326", *AFRICA_BOUNDS))
 
 
+#: Cairo, far enough from the equator for a projection to matter, and grids of 10 km cells it is on: Africa in Web
+#: Mercator, and a UTM one whose edges follow no meridian.
+CAIRO = (31.24, 30.04)
+AROUND_CAIRO = [
+    ("EPSG:3857", (-2_000_000.0, -4_200_000.0, 6_000_000.0, 4_600_000.0)),
+    ("EPSG:32636", (-400_000.0, 0.0, 1_400_000.0, 4_500_000.0)),
+]
+CELL = 10_000
+
+
+@pytest.mark.parametrize(("crs", "bounds"), AROUND_CAIRO)
+@pytest.mark.parametrize("texture", ["encoded", "vector"])
+@pytest.mark.parametrize("max_size", [4096, 100])
+class TestALandmarkOnAProjectedRaster:
+    """A square of 110 km around Cairo holds 30 and everywhere else 0 (#1080)."""
+
+    @pytest.fixture
+    def drawn(self, client, ranged, seed_cog, crs, bounds, texture, max_size):
+        width, height = (int((bounds[i + 2] - bounds[i]) / CELL) for i in (0, 1))
+        (x,), (y,) = transform("EPSG:4326", crs, [CAIRO[0]], [CAIRO[1]])
+        column, row = int((x - bounds[0]) / CELL), int((bounds[3] - y) / CELL)
+        data = np.zeros((height, width), dtype="float32")
+        data[row - 5 : row + 6, column - 5 : column + 6] = 30.0
+        for variable in (VARIABLE,) if texture == "encoded" else ("u10", "v10"):
+            seed_cog(variable=variable, data=data, bounds=bounds, crs=crs)
+
+        params = {"time": TIME, "max_size": max_size}
+        if texture == "encoded":
+            response = client.get(f"{ROUTE}/encoded-preview.png", params=params)
+        else:
+            response = client.get(
+                f"/{ORG}/{CATALOG}/{COLLECTION}/vector-preview.png",
+                params={**params, "u_variable": "u10", "v_variable": "v10"},
+            )
+        values, alpha = decoded(response)
+        # Where a page lays it: over the extent the catalog records.
+        west, south, east, north = transform_bounds(crs, "EPSG:4326", *bounds)
+        rows, columns = values.shape
+        lons = west + (np.arange(columns) + 0.5) * (east - west) / columns
+        lats = north - (np.arange(rows) + 0.5) * (north - south) / rows
+        return values, alpha > 0, *np.meshgrid(lons, lats)
+
+    def test_it_is_drawn_at_its_longitude_and_latitude(self, drawn):
+        values, _held, lons, lats = drawn
+
+        there = values > 15
+        assert there.any()
+        pixel = max(lons[0, 1] - lons[0, 0], lats[0, 0] - lats[1, 0])
+        # A cell is at most 0.11 degrees, and the square's centre up to half of one from Cairo.
+        assert abs(lons[there].mean() - CAIRO[0]) < 0.06 + pixel / 2
+        assert abs(lats[there].mean() - CAIRO[1]) < 0.06 + pixel / 2
+
+    def test_no_value_is_blended_with_its_neighbours(self, drawn):
+        values, held, _lons, _lats = drawn
+
+        steps = np.unique(values[held])
+        assert len(steps) == 2
+        np.testing.assert_allclose(steps, [0, 30], atol=0.2)
+
+    def test_only_places_on_the_raster_are_drawn(self, drawn, crs, bounds):
+        _values, held, lons, lats = drawn
+
+        x, y = (np.reshape(axis, held.shape) for axis in transform("EPSG:4326", crs, lons.ravel(), lats.ravel()))
+        # How far inside the raster's edges, in metres; a pixel the edge runs through is either.
+        inside = np.minimum.reduce([x - bounds[0], bounds[2] - x, y - bounds[1], bounds[3] - y])
+        pixel = max(CELL, 1.3 * 111_320 * max(lons[0, 1] - lons[0, 0], lats[0, 0] - lats[1, 0]))
+        assert held[inside > pixel].all()
+        assert not held[inside < -pixel].any()
+        if crs == "EPSG:32636":
+            assert (inside < -pixel).any()  # the extent holds places the raster does not
+
+
+def test_a_boundary_crops_a_projected_rasters_texture_in_place(client, fake_redis, seed_cog):
+    crs, bounds = AROUND_CAIRO[1]
+    seed_cog(data=np.full((450, 180), 30.0, dtype="float32"), bounds=bounds, crs=crs)
+    ring = [[30.0, 28.0], [33.0, 28.0], [33.0, 31.0], [30.0, 31.0], [30.0, 28.0]]
+    fake_redis.store[f"georiva:palette:{ORG}:{CATALOG}:{COLLECTION}:{VARIABLE}"] = json.dumps(
+        {**TILE_CONFIG, "vmin": LO, "vmax": HI, "boundary": {"type": "Polygon", "coordinates": [ring]}}
+    )
+
+    _, alpha = decoded(client.get(f"{ROUTE}/encoded-preview.png", params={"time": TIME}))
+
+    west, south, east, north = transform_bounds(crs, "EPSG:4326", *bounds)
+    rows, columns = np.nonzero(alpha)
+    height, width = alpha.shape
+    edges = [
+        west + columns.min() * (east - west) / width,
+        north - (rows.max() + 1) * (north - south) / height,
+        west + (columns.max() + 1) * (east - west) / width,
+        north - rows.min() * (north - south) / height,
+    ]
+    np.testing.assert_allclose(edges, [30.0, 28.0, 33.0, 31.0], atol=0.12)
+
+
 @pytest.mark.parametrize(
     ("crs", "bounds", "width", "height", "tile"),
     [

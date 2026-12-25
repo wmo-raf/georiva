@@ -161,3 +161,15 @@ Django by a gate that has just approved it.
   anonymous read policy, so encoded PNGs remain a public side door. It is a
   different mechanism with a different fix (bucket policy, not `auth_request`)
   and is out of this decision's scope; only Titiler and Martin were gated.
+
+## Amendment: a variable switched off (#1080)
+
+The gate decides by collection, so it lets a switched-off Variable's address through while its Collection is served.
+What stops its tiles is that Titiler is told nothing of it. As the change commits, its palette keys and its
+remote-assets hash are dropped, no later save, harvest or warming writes them again while it is off, and the
+tile-config callback answers 404 for it. Every raster route needs that config, the point read and the vector texture
+included. Switching it back on writes the keys and the whole hash again.
+
+A picture that nginx or a browser had already stored under its exact address may still be answered from there: a
+decision per Variable would need the Variable in the gate's cache key, and no page or service hands that address out
+any more. Martin's area tiles are likewise still decided by collection alone.

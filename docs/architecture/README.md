@@ -507,6 +507,9 @@ stack:
   advertised layers exactly as their login would.
 - **`GetTile`** — the KVP shim in `titiler-app` at `/titiler/{org}/wmts?REQUEST=GetTile`, which translates WMTS
   parameters onto the same tile machinery every other raster request uses.
+- **Outside the data** — a tile the data does not reach is an empty picture (`200`, `Cache-Control: no-cache`) on the
+  XYZ, REST and KVP addresses alike, and a point there has no value: a map is panned past a regional layer all the time.
+  A tile the grid does not have is an error: `404`, or `TileOutOfRange` on the KVP endpoint.
 
 The organisation appears both in the dialled host and in the path, and the host is the authority — the path may only
 agree with it ([ADR-0013](../adr/0013-org-in-the-path-on-the-machine-plane.md)). A mismatch is reported as *absent*,

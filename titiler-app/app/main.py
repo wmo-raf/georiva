@@ -10,6 +10,7 @@ from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Respo
 from fastapi.responses import JSONResponse
 from rasterio.errors import RasterioIOError
 from rio_tiler.constants import WGS84_CRS
+from rio_tiler.errors import TileOutsideBounds
 from rio_tiler.models import ImageData
 from starlette.middleware.cors import CORSMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
@@ -27,6 +28,7 @@ from app.dependencies import (
     resolve_tile_config,
 )
 from app.middleware import PreviewCacheMiddleware, RequestLoggingMiddleware
+from app.outside import outside_the_data
 from app.reader import ResilientReader, is_not_found
 from app.served import ServedTilerFactory, conversion, served
 from app.store import StoreError
@@ -129,6 +131,8 @@ async def store_error_handler(request: Request, exc: StoreError) -> JSONResponse
     logger.warning("Store read failed (%d): %s | path: %s", exc.status_code, exc.detail, request.url)
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=_NEVER_CACHED)
 
+
+app.add_exception_handler(TileOutsideBounds, outside_the_data)
 
 app.include_router(
     cog.router,

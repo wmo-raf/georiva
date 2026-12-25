@@ -115,7 +115,8 @@ and a client refusing over one is a finding, not a bug in your setup:
 - **Format:** `image/png` only.
 - **InfoFormat:** `application/json` only ← **the biggest known risk, see §6.**
 - **Dimensions:** `Time`, and `Reftime` on forecast layers only.
-- **Style:** an empty `STYLE=` or `STYLE=default` both mean the layer's real default.
+- **Style:** an empty `STYLE=` means the layer's real default. `STYLE=default` does too, unless the layer lists a
+  style whose identifier is `default`: then it means that one.
 
 ---
 

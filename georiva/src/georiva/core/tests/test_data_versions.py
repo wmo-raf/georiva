@@ -193,7 +193,8 @@ class TheVersionIsPublishedTests(DataVersionCase):
     def test_a_renamed_variable_takes_its_versions_to_its_new_key(self):
         expected = self.published()
         self.variable.slug = "renamed"
-        self.variable.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.variable.save()
         self.assertEqual(self.published(key=KEY.rpartition(":")[0] + ":renamed"), expected)
 
     def test_a_deleted_variable_leaves_no_versions(self):

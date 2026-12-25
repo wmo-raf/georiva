@@ -1139,6 +1139,14 @@ class PreviewPanelTests(StylingSurfaceTestCase):
         self.assertEqual(response.context["preview"]["unavailable"], "no-data")
         self.assertContains(response, "no data has been ingested")
 
+    def test_a_switched_off_variable_says_its_map_is_not_drawn(self):
+        self._cog_item()
+        self.variable.is_active = False
+        self.variable.save()
+        response = self.client.get(self.form_url)
+        self.assertEqual(response.context["preview"], {"unavailable": "switched-off", "config": None})
+        self.assertContains(response, "This variable is switched off")
+
     def test_an_item_without_an_extent_says_so_differently(self):
         self._cog_item(bounds=None)
         response = self.client.get(self.form_url)

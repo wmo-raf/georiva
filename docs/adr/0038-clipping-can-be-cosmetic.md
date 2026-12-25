@@ -59,7 +59,7 @@ publisher's own area follows the data extent instead.
 ## Consequences
 
 - A migration alters `Catalog.clip_mode`'s choices; no data changes.
-- Titiler gains `app/boundary.py` (the tile mask and a point-in-polygon test) and reads `boundary` from the tile config.
+- Titiler gains `app/boundary.py` (the tile mask) and reads `boundary` from the tile config.
 - The outline is simplified to 0.002° before it is cached, which is far finer than any grid a map is drawn from and
   keeps a country outline from being hundreds of kilobytes in every Redis value. A geometry edited in place is not seen
   until the next palette warm; a boundary deleted or loaded again is (see the amendment below).
@@ -95,3 +95,10 @@ from ever taking a newer boundary file with redrawn districts.
 
 A newer shape can have another bounding box, and so another grid, than the data already stored. Nothing stored is cut
 again; reingest it where one footprint matters.
+
+## Amendment (#1080): a click is answered from the tile's own mask
+
+A pixel the outline crosses is drawn whole, but a click on it was decided by whether the pixel's centre lies inside, so
+along the whole outline `GetFeatureInfo` said "no data" where the map showed a colour. A click now asks the mask its
+tile is drawn with, and the point-in-polygon test is gone. What is drawn has not changed. Drawing only the pixels whose
+centre is inside was rejected: an area smaller than a pixel would vanish from the map.

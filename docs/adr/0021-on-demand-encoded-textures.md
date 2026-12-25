@@ -129,6 +129,21 @@ A particle layer needs u and v together, so the same on-demand rule serves a
 - **The `v=` token** hashes both variables' render-range bases in order, so
   an edit to either component's range is a new URL and `immutable` stays honest.
 
+## Amendment (#1074, #1080): a projected raster's texture is drawn on longitude and latitude
+
+*2026-12-25.* A page lays a texture over an area in longitude and latitude (`Asset.extent`, the STAC `bbox`), and
+stretches it evenly between the edges. The rows and columns of a raster in a projected CRS (UTM, Web Mercator) are
+even in metres, so its own grid would be drawn in the wrong place.
+
+- **Both textures are warped to EPSG:4326** where the source's CRS is projected (`_whole_extent` in
+  `titiler-app/app/main.py`). `X-Image-Bounds` is then that same area in longitude and latitude.
+- **The warp takes the nearest cell**, so every pixel is a value the data holds. A pixel off the raster has alpha 0.
+- **A raster in longitude and latitude is not warped**: its texture is its own grid, as before.
+- **The vector texture's 422 stays** for components on different grids. Two on one projected grid are warped alike.
+  The warp moves the arrows and does not turn them: components measured along a projected grid's own axes, not
+  east and north, still point off by the angle between grid north and true north, as they do wherever they are read.
+- **`preview.webp` keeps the raster's own grid.** It is a thumbnail, and nothing lays it over a map.
+
 ## Amendment: the token names the data too, and is checked (#1080, 2026-12-25)
 
 Two things were left out above. A range is not all that is baked into a texture: the data is, and a COG keeps its key
