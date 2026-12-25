@@ -45,11 +45,13 @@ class Page:
 
 
 def read_limit(value) -> int:
-    """How many rows a page holds, from what the caller asked for."""
+    """How many rows a page holds, from what the caller asked for: at least one, and at most ``MAX_LIMIT``."""
+    if value is None or value == "":
+        return DEFAULT_LIMIT
     try:
         return min(max(1, int(value)), MAX_LIMIT)
-    except (ValueError, TypeError):
-        return DEFAULT_LIMIT
+    except (ValueError, TypeError, OverflowError):
+        raise ParseError(f"`limit` is a whole number, from 1 to {MAX_LIMIT}.") from None
 
 
 def paginate(queryset: QuerySet, *, limit: int, token: str | None, key: PageKey = ITEM_KEY) -> Page:

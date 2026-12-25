@@ -11,6 +11,8 @@ from rest_framework.response import Response
 
 from georiva.core.utils import get_base_stac_api_url
 
+from .filters import GEOMETRY_TYPES
+
 
 def get_openapi_schema(request: Request) -> dict:
     """Generate OpenAPI 3.0 schema for STAC API."""
@@ -118,7 +120,7 @@ def get_openapi_schema(request: Request) -> dict:
                                 "application/geo+json": {"schema": {"$ref": "#/components/schemas/ItemCollection"}}
                             },
                         },
-                        "400": {"description": "The token cannot be read"},
+                        "400": {"description": "A parameter cannot be read or is not supported"},
                     },
                 }
             },
@@ -149,9 +151,11 @@ def get_openapi_schema(request: Request) -> dict:
                     "operationId": "searchItemsGet",
                     "parameters": [
                         {"$ref": "#/components/parameters/collections"},
+                        {"$ref": "#/components/parameters/ids"},
                         {"$ref": "#/components/parameters/limit"},
                         {"$ref": "#/components/parameters/datetime"},
                         {"$ref": "#/components/parameters/bbox"},
+                        {"$ref": "#/components/parameters/intersects"},
                         {"$ref": "#/components/parameters/token"},
                     ],
                     "responses": {
@@ -161,7 +165,7 @@ def get_openapi_schema(request: Request) -> dict:
                                 "application/geo+json": {"schema": {"$ref": "#/components/schemas/ItemCollection"}}
                             },
                         },
-                        "400": {"description": "The token cannot be read"},
+                        "400": {"description": "A parameter cannot be read or is not supported"},
                     },
                 },
                 "post": {
@@ -179,7 +183,7 @@ def get_openapi_schema(request: Request) -> dict:
                                 "application/geo+json": {"schema": {"$ref": "#/components/schemas/ItemCollection"}}
                             },
                         },
-                        "400": {"description": "The token cannot be read"},
+                        "400": {"description": "A parameter cannot be read or is not supported"},
                     },
                 },
             },
@@ -234,7 +238,10 @@ def get_openapi_schema(request: Request) -> dict:
                     "in": "query",
                     "required": False,
                     "schema": {"type": "string"},
-                    "description": "Bounding box filter: west,south,east,north",
+                    "description": (
+                        "Bounding box filter: west,south,east,north, or six numbers with heights, which are not used. "
+                        "A west past the east crosses 180 degrees"
+                    ),
                     "example": "-10,35,5,45",
                 },
                 "token": {
@@ -251,7 +258,23 @@ def get_openapi_schema(request: Request) -> dict:
                     "schema": {"type": "array", "items": {"type": "string"}},
                     "description": "Collection IDs to search",
                     "style": "form",
-                    "explode": True,
+                    "explode": False,
+                },
+                "ids": {
+                    "name": "ids",
+                    "in": "query",
+                    "required": False,
+                    "schema": {"type": "array", "items": {"type": "string"}},
+                    "description": "Item IDs to find; one that names no item finds nothing",
+                    "style": "form",
+                    "explode": False,
+                },
+                "intersects": {
+                    "name": "intersects",
+                    "in": "query",
+                    "required": False,
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Intersects"}}},
+                    "description": "GeoJSON geometry, matched by its bounding box",
                 },
             },
             "schemas": {
@@ -384,6 +407,15 @@ def get_openapi_schema(request: Request) -> dict:
                         "roles": {"type": "array", "items": {"type": "string"}},
                     },
                 },
+                "Intersects": {
+                    "type": "object",
+                    "description": "GeoJSON geometry, matched by its bounding box",
+                    "required": ["type", "coordinates"],
+                    "properties": {
+                        "type": {"type": "string", "enum": list(GEOMETRY_TYPES)},
+                        "coordinates": {"type": "array", "items": {}},
+                    },
+                },
                 "SearchBody": {
                     "type": "object",
                     "properties": {
@@ -392,7 +424,7 @@ def get_openapi_schema(request: Request) -> dict:
                         "bbox": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 6},
                         "datetime": {"type": "string"},
                         "limit": {"type": "integer", "default": 100, "maximum": 1000},
-                        "intersects": {"type": "object", "description": "GeoJSON Geometry"},
+                        "intersects": {"$ref": "#/components/schemas/Intersects"},
                         "token": {
                             "type": "string",
                             "description": "Which page, taken from the body of the `next` link",
