@@ -10,7 +10,7 @@ from unittest import mock
 
 from django.test import TestCase
 
-from georiva.core.models import Collection
+from georiva.core.models import Collection, Item
 from georiva.timeseries_store.models import TimeseriesStore
 from georiva.timeseries_store.tasks import sweep_timeseries_stores
 
@@ -188,3 +188,53 @@ class PeriodStoreThatKeepsFailingTests(PeriodCollectionMixin, TestCase):
         store = TimeseriesStore.objects.get(collection=self.collection)
         self.assertEqual((store.status, store.attempts), (TimeseriesStore.Status.FAILED, 2))
         self.assertEqual(store.build_logs.count(), 2, "at once, then after its five minutes")
+
+
+class PeriodStoreOfAnotherTimeResolutionTests(PeriodCollectionMixin, TestCase):
+    """The Collection's time resolution is corrected before anything was committed."""
+
+    NOW = datetime(2026, 1, 10, tzinfo=UTC)
+
+    def resolve(self, time_resolution):
+        Collection.objects.filter(pk=self.collection.pk).update(time_resolution=time_resolution)
+
+    def test_a_store_that_failed_for_it_is_laid_out_afresh(self):
+        Item.objects.filter(collection=self.collection, time__year=2025).delete()  # it alone would fit
+        self.resolve(Collection.TimeResolution.ANNUAL)
+        self.sweep(self.NOW)
+        store = TimeseriesStore.objects.get(collection=self.collection)
+        self.assertIn("time resolution", store.error)
+
+        self.resolve(Collection.TimeResolution.DAILY)
+        self.sweep(self.NOW + timedelta(hours=1))
+
+        store.refresh_from_db()
+        self.assertEqual((store.status, store.error), (TimeseriesStore.Status.READY, ""))
+        self.assertEqual(store.chunk_shape, [366, 10, 10])
+        self.assertEqual(self.values(self.point()), [*EVERY_VALUE[:2], EVERY_VALUE[3]])
+        self.assertEqual(sorted(self.opened), self.cogs(2026))
+
+    def test_a_store_waiting_for_its_first_period_to_end_is_laid_out_afresh(self):
+        Item.objects.filter(collection=self.collection, time__year__lt=2026).delete()
+        self.sweep(self.NOW)
+        self.assertEqual(TimeseriesStore.objects.get(collection=self.collection).period, "year")
+
+        self.resolve(Collection.TimeResolution.SUB_HOURLY)
+        self.sweep(self.NOW)
+
+        store = TimeseriesStore.objects.get(collection=self.collection)
+        self.assertEqual((store.period, store.chunk_shape), ("day", [1440, 10, 10]))
+        self.assertEqual(sorted(store.committed_periods), ["2026-01-05T00:00:00+00:00"])
+
+    def test_what_a_dead_build_left_in_the_store_does_not_hold_it_to_its_layout(self):
+        """The commit landed; the worker died before the record said so."""
+        with mock.patch("georiva.timeseries_store.periods._record", side_effect=OSError("database gone")):
+            self.sweep(self.NOW)
+        self.resolve(Collection.TimeResolution.SUB_HOURLY)
+
+        self.sweep(self.NOW + timedelta(hours=1))
+
+        store = TimeseriesStore.objects.get(collection=self.collection)
+        self.assertEqual((store.status, store.error, store.period), (TimeseriesStore.Status.READY, "", "day"))
+        self.assertEqual(self.values(self.point()), EVERY_VALUE)
+        self.assertEqual(self.opened, [])

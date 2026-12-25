@@ -36,7 +36,7 @@ from georiva.core import values
 from georiva.core.values.timeseries_store import LAYOUT, NO_TIME, PERIOD, TIME, epoch_seconds, repository
 
 from . import refusals
-from .layout import NoPeriod, period_end, period_has_ended, period_layout
+from .layout import SLOTS, NoPeriod, period_end, period_has_ended, period_layout
 from .shared import (
     NO_ASSETS,
     coordinate,
@@ -187,9 +187,13 @@ def next_period(store, now: datetime | None = None) -> datetime | None:
 
 
 def choose_layout(store) -> bool:
-    """Choose the store's period and chunk from the Collection's cadence and grid,
-    if not chosen yet; whether the store has them. The grid is the newest asset's."""
-    if store.period:
+    """Choose the store's period and chunk from the Collection's cadence and grid;
+    whether the store has them. The grid is the newest asset's.
+
+    Chosen again by each build until something is committed: the cadence, the
+    override or the grid may have been corrected since (#1081). What is
+    committed is laid out anew by a rewrite only (``writer.needs_rewrite``)."""
+    if store.period and store.committed_snapshot_id:
         return True
     newest = assets(store.collection).order_by("-item__time").first()
     if newest is None:
@@ -219,10 +223,18 @@ def wanted_layout(collection, *, height: int, width: int):
 
 
 def needs_update(store, now: datetime | None = None) -> bool:
-    """Whether a build would write anything: an ended period uncommitted, or a layout not yet chosen over assets."""
-    if not store.period:
+    """Whether a build would write anything: an ended period uncommitted, or a layout to choose over assets."""
+    if not store.period or _chosen_for_another_cadence(store):
         return assets(store.collection).exists()
     return next_period(store, now) is not None
+
+
+def _chosen_for_another_cadence(store) -> bool:
+    """Whether the store, nothing committed yet, has a period or slots its Collection's time resolution no longer gives."""
+    if store.committed_snapshot_id:
+        return False
+    slots = SLOTS.get(store.collection.time_resolution or "", {})
+    return slots.get(store.period) != store.chunk_shape[0]
 
 
 def notice_ended_periods(now: datetime | None = None) -> int:
@@ -276,7 +288,8 @@ def write_period(store, start: datetime, *, only: str | None = None) -> str | No
         return None if only else _drop_period(store, start)
 
     session = repository(store.repo_path, create=True).writable_session("main")
-    root = zarr.open_group(session.store, mode="a")
+    # Nothing is committed to a store whose record says so: what a build that died left there may be laid out otherwise.
+    root = zarr.open_group(session.store, mode="a" if store.committed_snapshot_id else "w")
     slot_of = None
     if only:
         slot_of = _held_slots(root, start, int(store.chunk_shape[0]))
