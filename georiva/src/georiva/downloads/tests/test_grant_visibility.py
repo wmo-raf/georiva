@@ -56,7 +56,7 @@ class GrantVisibilityTestCase(PrivateTierTestCase):
     def stac_ids(self):
         response = self.client.get(reverse("stac:collection-list", args=["forecast"]))
         self.assertEqual(response.status_code, 200)
-        return {c["id"].split("/")[0] for c in response.json()["collections"]}
+        return {c["id"].split("/")[1] for c in response.json()["collections"]}
 
     def stac_detail_status(self, slug):
         return self.client.get(reverse("stac:collection-detail", args=["forecast", slug, slug])).status_code

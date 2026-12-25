@@ -21,7 +21,7 @@ exactly as STAC's is (#271): the organisation never appears in an id, and
 `?catalog=` names a catalog inside *this* organisation or matches nothing.
 
 Cross-API relationships:
-    EDR collection detail  → links to STAC collection via canonical rel
+    EDR collection detail  → links to the STAC collection of each variable via related rels
     STAC collection        → can link to EDR collection detail
 
 Future additions:
@@ -311,7 +311,7 @@ class EDRCollectionDetailView(EDRAPIView):
                                      → WeatherLayers palette, value range,
                                         scale type, rendering hints
         - data_queries               → advertised query endpoints
-        - links[rel=canonical]       → cross-link to STAC collection
+        - links[rel=related]         → the STAC collection of each variable, and the model runs
     """
 
     def get(self, request: Request, collection_id: str) -> Response:

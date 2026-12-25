@@ -112,7 +112,7 @@ class PrivateCollectionsOnTheStacPlaneTests(PrivateTierTestCase):
 
     @staticmethod
     def stac_id(slug):
-        return f"{slug}/{slug}"
+        return f"forecast/{slug}/{slug}"
 
     def collection_slugs(self):
         response = self.client.get(reverse("stac:collection-list", args=["forecast"]))

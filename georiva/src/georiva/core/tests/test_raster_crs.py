@@ -141,7 +141,11 @@ class CollectionCrsTests(TestCase):
 
         self.assertEqual(
             {c["id"]: c["summaries"]["proj:epsg"] for c in response.json()["collections"]},
-            {f"{self.collection.slug}/{self.variable.slug}": [32737], "other/a": [4326], "other/b": [4326]},
+            {
+                "forecast/forecast/forecast": [32737],
+                "forecast/other/a": [4326],
+                "forecast/other/b": [4326],
+            },
         )
         asked = [q for q in queries if 'DISTINCT "georivacore_item"' in q["sql"] and '"crs"' in q["sql"]]
         self.assertEqual(len(asked), 1)

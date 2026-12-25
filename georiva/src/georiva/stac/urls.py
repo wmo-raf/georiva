@@ -1,6 +1,7 @@
 from django.urls import path
 
 from . import views
+from .openapi import openapi_view
 
 app_name = "stac"
 
@@ -8,6 +9,7 @@ urlpatterns = [
     # Root
     path("", views.STACLandingPageView.as_view(), name="landing"),
     path("conformance/", views.STACConformanceView.as_view(), name="conformance"),
+    path("openapi/", openapi_view, name="openapi"),
     # Search
     path("search/", views.STACSearchView.as_view(), name="search"),
     # Global queryables

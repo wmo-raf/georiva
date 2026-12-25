@@ -431,6 +431,10 @@ GeoRiva exposes a standards-compliant STAC API (`/api/stac/`) for data discovery
 (including the bundled STAC Browser) to search, filter, and browse the data catalog. The API is generated from the
 internal data model with minimal translation since the models are STAC-aligned by design.
 
+Each Variable is a STAC Collection, with the id `{catalog}/{collection}/{variable}`. Its Items are those that hold an
+asset for it. A search returns a Feature for each Variable searched that an Item holds, so one Item can appear several
+times, each under its own Collection ([ADR-0072](../adr/0072-a-stac-collection-id-names-its-catalog.md)).
+
 ### 5.1a EDR API
 
 Alongside STAC, GeoRiva exposes an **Environmental Data Retrieval (EDR) API** (`/api/edr/`, OGC API – EDR 1.1). EDR is
@@ -442,8 +446,8 @@ exposes the status of long-running loader and processing jobs.
 > (core, collections, oas30, html, geojson), collection list, and collection detail. The detail
 > document is the GetCapabilities equivalent — it advertises spatial/temporal extents, the explicit
 > timestep list, `parameter_names` with units and WeatherLayers palette hints (under an `x-georiva`
-> extension), the advertised `data_queries`, and a canonical cross-link to the matching STAC
-> collection. Collection ID = `{catalog}.{collection}`; a bare slug redirects to it while it names one
+> extension), the advertised `data_queries`, and a `related` link to the STAC Collection of each
+> variable. Collection ID = `{catalog}.{collection}`; a bare slug redirects to it while it names one
 > collection, and is a 404 listing the ids when it names several
 > ([ADR-0045](../adr/0045-an-edr-collection-id-is-catalog-dot-collection.md)).
 >

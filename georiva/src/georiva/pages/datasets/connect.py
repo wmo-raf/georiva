@@ -21,6 +21,7 @@ from georiva.core.models import Collection
 from georiva.core.utils import get_full_url_by_request
 from georiva.downloads.access import download_asks_who
 from georiva.edr.ids import edr_collection_path
+from georiva.stac.ids import stac_collection_id
 
 #: What a non-public collection's URLs carry where the caller's own key goes.
 #: Keys are stored hashed, so the server has no real one to write here.
@@ -52,7 +53,7 @@ def connect_rows(catalog, collection, variable, has_runs, *, shapes=False):
     stac = ConnectRow(
         key="stac",
         label="STAC",
-        url=f"/api/stac/collections/{catalog.slug}/{collection.slug}/{variable.slug}/",
+        url=f"/api/stac/collections/{stac_collection_id(variable)}/",
         howto="stac",
     )
     if shapes:
@@ -110,7 +111,7 @@ def connect_context(request, catalog, collection, variable, *, shapes=False):
         "edr_url": edr_collection_path(collection),
         "stac_root_url": "/api/stac/",
         "stac_browser_url": "/stac-browser/",
-        "stac_collection_id": f"{catalog.slug}/{collection.slug}/{variable.slug}",
+        "stac_collection_id": stac_collection_id(variable),
         "private": private,
         # A private dataset's catalogue and files need a key: its files are served only
         # by the Download gate (#1038). A public one's need one only where the gate asks who.

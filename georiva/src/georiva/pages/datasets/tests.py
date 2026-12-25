@@ -1685,8 +1685,6 @@ class ItemMetadataTableTests(ForecastRunsFixture):
     def test_the_rows_in_order(self):
         pk = self.items[self.R2][2]
         Item.objects.filter(pk=pk).update(bounds=[20.0, -12.0, 52.0, 23.0], width=360, height=180)
-        # Kept past, so STAC serves it and the STAC Item row shows (#855).
-        Collection.objects.filter(pk=self.collection.pk).update(retain_past_forecasts=True)
         rows = dict(self._table(pk))
         self.assertEqual(
             [k for k, _ in self._table(pk)],
@@ -1719,12 +1717,6 @@ class ItemStacLinkTests(ForecastRunsFixture):
     """The item page's STAC Item link opens the item's STAC document for the
     Variable on the map: STAC's Collection is the Variable, and the Item is
     named by its times (#855)."""
-
-    def setUp(self):
-        super().setUp()
-        # The fixture's items are past, which STAC hides on a collection retention
-        # prunes; these tests keep them, and the one about pruning drops them.
-        Collection.objects.filter(pk=self.collection.pk).update(retain_past_forecasts=True)
 
     def _page(self, pk, **params):
         url = f"{self.index.url}{self.catalog.slug}/{self.collection.slug}/items/{pk}/"
@@ -1776,11 +1768,13 @@ class ItemStacLinkTests(ForecastRunsFixture):
 
         self.assertEqual(self._stac_href(self._page(item.pk)), self._path("rain", "20260305T000000Z"))
 
-    def test_a_past_item_of_a_pruned_collection_has_no_stac_link(self):
-        # STAC already hides it; the page shows it only until retention deletes it.
+    def test_a_past_item_links_its_document_until_retention_deletes_it(self):
+        """STAC's lists hide it, and its own document is served while it exists (#1082)."""
         Collection.objects.filter(pk=self.collection.pk).update(retain_past_forecasts=False)
 
-        self.assertNotIn('id="grStacItemLink"', self._page(self.items[self.R1][0]))
+        href = self._stac_href(self._page(self.items[self.R1][0]))
+
+        self.assertEqual(self.client.get(href).status_code, 200)
 
     def test_an_item_with_no_assets_has_no_stac_link(self):
         item = Item.objects.create(collection=self.collection, time=datetime(2026, 3, 5, tzinfo=UTC))
