@@ -823,6 +823,14 @@ class STACPagingTests(TestCase):
                 self.assertEqual([page["numberMatched"] for page in pages], [self.HELD] * 4)
                 self.assertEqual([page["context"]["matched"] for page in pages], [self.HELD] * 4)
 
+    def test_a_blank_token_is_the_first_page(self):
+        for url in (self.items_url, self.search_url):
+            with self.subTest(url):
+                self.assertEqual(
+                    self.client.get(url, {"limit": 5, "token": ""}).json()["features"],
+                    self.client.get(url, {"limit": 5}).json()["features"],
+                )
+
     def test_a_token_that_cannot_be_read_is_refused(self):
         def token(value):
             return urlsafe_b64encode(value.encode()).decode()
@@ -830,7 +838,6 @@ class STACPagingTests(TestCase):
         unreadable = (
             "garbage",
             "é",
-            "",
             "2026-03-01T06:00:00+00:00",
             token("text"),
             token("2026-03-01T06:00:00+00:00"),
@@ -893,6 +900,10 @@ class STACFilterTests(TestCase):
     def _get(self, **params):
         return self.client.get(self.search_url, params)
 
+    def _items(self, **params):
+        """The items of Kenya's variable."""
+        return self.client.get(self.items_url, params)
+
     def _post(self, body):
         return self.client.post(self.search_url, json.dumps(body), content_type="application/json")
 
@@ -914,15 +925,21 @@ class STACFilterTests(TestCase):
         self.assertEqual(self._found(self._get(ids=two)), ["fiji", "kenya"])
 
     def test_ids_naming_no_item_find_nothing(self):
-        for value in ("garbage", "20260402T000000Z", "20261301T000000Z", "garbage,rubbish"):
+        for value in ("garbage", "20260402T000000Z", "20261301T000000Z", "garbage,rubbish", ","):
             with self.subTest(value):
                 self.assertEqual(self._found(self._get(ids=value)), [])
+                self.assertEqual(self._found(self._items(ids=value)), [])
                 self.assertEqual(self._found(self._post({"ids": value.split(",")})), [])
 
-    def test_an_empty_list_of_ids_in_an_address_names_nothing(self):
+    def test_a_blank_list_of_ids_in_an_address_is_not_asked(self):
         for name in ("ids", "collections"):
             with self.subTest(name):
-                self.assertEqual(self._found(self._get(**{name: ""})), [])
+                self.assertEqual(self._found(self._get(**{name: ""})), self.ALL)
+                self.assertEqual(self._found(self._items(**{name: ""})), ["kenya"])
+
+    def test_a_variables_items_are_narrowed_by_ids(self):
+        self.assertEqual(self._found(self._items(ids=f"{self.IDS['kenya']},garbage")), ["kenya"])
+        self.assertEqual(self._found(self._items(ids=self.IDS["fiji"])), [])
 
     def test_collections_by_get_are_separated_by_commas_or_repeated(self):
         two = ["rain/kenya/total", "rain/fiji/total"]
@@ -946,6 +963,27 @@ class STACFilterTests(TestCase):
             with self.subTest(value):
                 self.assertEqual(self._found(self._get(datetime=value)), expected)
                 self.assertEqual(self._found(self._post({"datetime": value})), expected)
+
+    def test_a_day_with_no_time_is_the_whole_of_that_day(self):
+        kenya = Item.objects.get(collection__slug="kenya")
+        Item.objects.filter(pk=kenya.pk).update(time=datetime(2026, 4, 1, 23, 59, 59, tzinfo=UTC))
+        for value, expected in (
+            ("2026-04-01", ["kenya"]),
+            ("2026-04-01/2026-04-01", ["kenya"]),
+            ("../2026-04-01", ["kenya"]),
+            ("2026-04-01/..", self.ALL),
+            ("2026-03-31", []),
+            ("2026-04-02", []),
+            ("../2026-03-31", []),
+            ("2026-04-02/..", ["fiji", "samoa"]),
+            ("2026-04-01T00:00:00Z", []),
+            ("../2026-04-01T00:00:00Z", []),
+            ("../2026-04-01T23:59:59Z", ["kenya"]),
+        ):
+            with self.subTest(value):
+                self.assertEqual(self._found(self._get(datetime=value)), expected)
+                self.assertEqual(self._found(self._post({"datetime": value})), expected)
+                self.assertEqual(self._found(self._items(datetime=value)), [c for c in expected if c == "kenya"])
 
     def test_a_datetime_that_cannot_be_read_is_refused(self):
         unreadable = (
@@ -1017,6 +1055,7 @@ class STACFilterTests(TestCase):
             with self.subTest(geometry):
                 self.assertEqual(self._found(self._get(intersects=json.dumps(geometry))), expected)
                 self.assertEqual(self._found(self._post({"intersects": geometry})), expected)
+                self.assertEqual(self._found(self._items(intersects=json.dumps(geometry))), expected)
 
     def test_an_intersects_that_cannot_be_read_or_is_not_supported_is_refused(self):
         for geometry in (
@@ -1040,6 +1079,7 @@ class STACFilterTests(TestCase):
             with self.subTest(geometry):
                 self._assert_refused(self._get(intersects=json.dumps(geometry)), "intersects")
                 self._assert_refused(self._post({"intersects": geometry}), "intersects")
+                self._assert_refused(self._items(intersects=json.dumps(geometry)), "intersects")
         self._assert_refused(self._get(intersects="POINT(37 1)"), "intersects")
         endless = '{"intersects": {"type": "Point", "coordinates": [1e999, 0]}}'
         self._assert_refused(self.client.post(self.search_url, endless, content_type="application/json"), "intersects")
@@ -1076,6 +1116,11 @@ class STACFilterTests(TestCase):
         expression = {"op": "=", "args": [{"property": "id"}, "nope"]}
         self._assert_refused(self._post({"filter": expression, "filter-lang": "cql2-json"}), "filter")
 
+    def test_a_query_is_refused(self):
+        self._assert_refused(self._get(query='{"id": {"eq": "nope"}}'), "query")
+        self._assert_refused(self._items(query='{"id": {"eq": "nope"}}'), "query")
+        self._assert_refused(self._post({"query": {"id": {"eq": "nope"}}}), "query")
+
     def test_no_document_claims_the_filter_extension(self):
         for name in ("stac:conformance", "stac:landing"):
             with self.subTest(name):
@@ -1084,19 +1129,20 @@ class STACFilterTests(TestCase):
                 self.assertEqual([uri for uri in classes if "filter" in uri], [])
 
     def test_what_clients_send_unasked_is_not_refused(self):
-        """Parameters left empty, and those of extensions other than Filter, narrow nothing."""
+        """Parameters left empty, and those of extensions that would not narrow the answer, change nothing."""
         for params in (
-            {"datetime": "", "bbox": "", "intersects": "", "limit": "", "filter": ""},
+            {"datetime": "", "bbox": "", "intersects": "", "limit": "", "token": "", "filter": "", "query": ""},
             {"filter-lang": "cql2-text", "sortby": "-properties.datetime", "fields": "id", "limit": "100"},
             {"limit": "5000"},
         ):
             with self.subTest(params):
                 self.assertEqual(self._found(self._get(**params)), self.ALL)
                 self.assertEqual(self._found(self.client.get(self.items_url, params)), ["kenya"])
-        names = ("collections", "ids", "bbox", "datetime", "intersects", "limit", "token", "filter", "sortby", "fields")
+        names = ("collections", "ids", "bbox", "datetime", "intersects", "limit", "token", "filter", "query")
         for body in (
             {},
             dict.fromkeys(names),
+            dict.fromkeys(names, ""),
             {"collections": [], "ids": [], "bbox": [], "filter": {}},
             {"filter-lang": "cql2-json", "sortby": [{"field": "id", "direction": "asc"}], "fields": {}, "query": {}},
         ):
@@ -1365,6 +1411,16 @@ class STACLinksTests(TestCase):
             with self.subTest(path):
                 resolve("/api/stac" + path.replace("{", "").replace("}", ""))
 
+    def test_the_api_description_is_json_to_whoever_asks(self):
+        browser = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        described = "application/vnd.oai.openapi+json;version=3.0"
+        for accept in (described, "application/vnd.oai.openapi+json", "application/json", browser, "*/*"):
+            with self.subTest(accept):
+                response = self.client.get(reverse("stac:openapi"), headers={"accept": accept})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response["Content-Type"], described)
+                self.assertEqual(json.loads(response.content)["openapi"], "3.0.3")
+
     def test_an_edr_collection_links_the_stac_collection_of_each_active_variable(self):
         self._make_variable(Collection.objects.get(catalog__slug="gfs"), "off", is_active=False)
         links = self.client.get(reverse("edr:collection-detail", args=["gfs.forecast"])).json()["links"]
@@ -1376,7 +1432,7 @@ class STACLinksTests(TestCase):
         )
 
     def test_no_link_is_a_404(self):
-        """Every link to this API, followed from the two landing pages for as long as they lead on."""
+        """Every link to this API, asked for in the type it states and followed for as long as they lead on."""
         Collection.objects.filter(catalog__slug="gfs").update(retain_past_forecasts=False)
         self._make_forecast("ecmwf", visibility=Collection.Visibility.PRIVATE)
         self._make_variable(Collection.objects.get(catalog__slug="gfs"), "off", is_active=False)
@@ -1392,15 +1448,16 @@ class STACLinksTests(TestCase):
             link = waiting.pop()
             method, href, body = link.get("method", "GET"), link["href"], link.get("body", {})
             path = urlsplit(href).path
-            key = (method, href, json.dumps(body, sort_keys=True))
+            accept = {"headers": {"accept": link["type"]}} if "type" in link else {}
+            key = (method, href, link.get("type"), json.dumps(body, sort_keys=True))
             if key in followed or not path.startswith("/api/"):
                 continue
             followed.add(key)
             with self.subTest(method, href=href, rel=link.get("rel")):
                 response = (
-                    self.client.post(href, body, content_type="application/json")
+                    self.client.post(href, body, content_type="application/json", **accept)
                     if method == "POST"
-                    else self.client.get(href)
+                    else self.client.get(href, **accept)
                 )
                 self.assertEqual(response.status_code, 200)
             if response.status_code != 200:

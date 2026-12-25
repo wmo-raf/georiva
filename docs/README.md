@@ -64,6 +64,10 @@ reading order. If you're new, start at the top and work down.
     After an upgrade to the release holding #1081, if any collection is on Full Zarr:
     **[After the timeseries store corrections](upgrade-timeseries-store-corrections.md)**.
 
+    After an upgrade to the release holding #1082,
+    **[After the statistics and STAC corrections](upgrade-statistics-and-stac-corrections.md)**: which area statistics are
+    missing and how to compute them, and what clients of the APIs will notice.
+
     With harvest feeds, before upgrading to the release holding #817:
     **[After harvested collections follow their forecast settings](upgrade-harvested-retention.md)**.
 

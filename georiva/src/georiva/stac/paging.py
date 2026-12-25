@@ -55,9 +55,9 @@ def read_limit(value) -> int:
 
 
 def paginate(queryset: QuerySet, *, limit: int, token: str | None, key: PageKey = ITEM_KEY) -> Page:
-    """The page of ``queryset`` that ``token`` names, the first when it is None. A token that cannot be read is a 400:
+    """The page of ``queryset`` that ``token`` names, the first when it is blank. A token that cannot be read is a 400:
     read as no token, it would answer the first page for ever."""
-    after = None if token is None else _read_token(token, key)
+    after = None if token is None or token == "" else _read_token(token, key)
     matched = queryset.count()
     if after is not None:
         queryset = queryset.filter(_beyond(after))

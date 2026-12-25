@@ -53,7 +53,7 @@ from georiva.organisations.access import (
 )
 from georiva.stac.ids import parse_stac_item_id, stac_collection_id
 
-from .filters import items_asked_for, items_searched_for, read_ids, read_parameters
+from .filters import items_asked_for, read_ids, read_parameters
 from .paging import ITEM_KEY, PageKey, paginate, read_limit
 from .renderers import GeoJSONRenderer, STACJSONRenderer
 from .serializers import (
@@ -332,11 +332,14 @@ class STACItemsView(STACGeoAPIView):
 
     Query Parameters:
         - limit: Max items to return (default 100, max 1000)
-        - datetime: Temporal filter (single datetime or range)
+        - ids: Item IDs, separated by commas
+        - datetime: Temporal filter (single datetime or range); a day with no time is the whole of that day, in UTC
         - bbox: Bounding box filter [west,south,east,north]; west past east crosses 180 degrees
+        - intersects: GeoJSON Point or Polygon, matched by its bounding box
         - token: Which page, as the `next` link gives it
 
-    One that cannot be read is a 400 naming it, and so is `filter`, which is not supported.
+    One left blank is not asked. One that cannot be read is a 400 naming it, and so are `filter` and `query`, which
+    are not supported.
     """
 
     def get(
@@ -462,13 +465,14 @@ class STACSearchView(STACGeoAPIView):
         - collections: List of collection IDs ({catalog}/{collection}/{variable}, or a catalog's: all its variables)
         - ids: List of item IDs
         - bbox: Bounding box [west, south, east, north]; west past east crosses 180 degrees
-        - datetime: Temporal filter
+        - datetime: Temporal filter; a day with no time is the whole of that day, in UTC
         - limit: Max results (default 100)
         - intersects: GeoJSON Point or Polygon, matched by its bounding box
         - token: Which page, as the `next` link gives it
 
-    A GET separates the ids of a list by commas and writes `intersects` as JSON. A filter that cannot be read is a 400
-    naming it, and so is `filter`, which is not supported; ids that name nothing find nothing.
+    A GET separates the ids of a list by commas and writes `intersects` as JSON. A filter left blank is not asked. One
+    that cannot be read is a 400 naming it, and so are `filter` and `query`, which are not supported; ids that name
+    nothing find nothing.
     """
 
     # The POST only reads, and a signed-in STAC Browser sends it without a CSRF token (#998).
@@ -486,7 +490,7 @@ class STACSearchView(STACGeoAPIView):
 
         queryset = (
             _org_items(request)
-            .filter(items_searched_for(parameters))
+            .filter(items_asked_for(parameters))
             .annotate(variable_pk=F("collection__variables__pk"))
             .filter(
                 _holds(OuterRef("variable_pk")),
@@ -561,7 +565,7 @@ class STACQueryablesView(STACAPIView):
     """
     What the items say of themselves, as a JSON Schema.
 
-    The search does not take `filter`, so nothing here can be filtered on by CQL2 (#1082).
+    The search takes neither `filter` nor `query`, so nothing here can be filtered on (#1082).
 
     GET /stac/queryables
     GET /stac/collections/{catalog_slug}/queryables
@@ -583,7 +587,7 @@ class STACQueryablesView(STACAPIView):
             "type": "object",
             "title": "GeoRiva item properties",
             "description": (
-                "What the items say of themselves. The `filter` parameter is not supported: search by `collections`, "
+                "What the items say of themselves. `filter` and `query` are not supported: search by `collections`, "
                 "`ids`, `datetime`, `bbox` and `intersects`."
             ),
             "properties": {

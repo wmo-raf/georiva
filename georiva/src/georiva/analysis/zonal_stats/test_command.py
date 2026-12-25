@@ -3,6 +3,7 @@
 import threading
 from datetime import UTC, datetime, timedelta
 from io import StringIO
+from pathlib import Path
 from unittest import mock
 
 from django.core.management import CommandError, call_command
@@ -18,6 +19,22 @@ from georiva.organisations.testing import make_org_tree, make_organisation
 from .test_on_view import band, computing_on_view, forget_locks, load_boundary
 
 COMMAND = "compute_boundary_stats"
+
+#: The snippet docs/upgrade-statistics-and-stac-corrections.md has pasted to find missing statistics: word for word.
+FIND_THE_GAPS = """\
+from georiva.analysis.zonal_stats.tasks import _missing_a_level, loaded_levels
+from georiva.core.models import Asset, Collection
+
+for c in Collection.objects.filter(is_active=True).exclude(boundary_stats_timing="off"):
+    found, levels = {}, loaded_levels(c)
+    if levels:
+        files = Asset.objects.filter(item__collection=c, format=Asset.Format.COG, variable__has_area_map=True)
+        for variable, time in _missing_a_level(files, levels).values_list("variable__slug", "item__time"):
+            found.setdefault(variable, []).append(time)
+    for variable, times in sorted(found.items()):
+        name = f"{c.catalog.organisation.slug}/{c.catalog.slug}/{c.slug}"
+        print(len(times), name, variable, min(times), "to", max(times), "|", c.get_boundary_stats_timing_display())
+"""
 
 
 def add_steps(tree, times):
@@ -168,3 +185,42 @@ class TimeRangeTests(TestCase):
     def test_an_end_that_is_no_date_is_refused(self):
         with self.assertRaisesMessage(CommandError, "Invalid date format: '2024-13-31'"):
             self.taken(time_end="2024-13-31")
+
+
+class GuideTests(TestCase):
+    """What the upgrade guide has an operator paste to find missing statistics, and run to compute them."""
+
+    def setUp(self):
+        self.addCleanup(load_boundary().delete)
+        service._shapes_held.clear()
+        self.addCleanup(service._shapes_held.clear)
+        self.tree = make_org_tree(make_organisation("kenya"))
+        computing_on_view(self.tree)
+        Item.objects.filter(collection=self.tree["collection"]).delete()
+        self.times = [datetime(2024, 12, day, tzinfo=UTC) for day in (29, 30, 31)]
+        add_steps(self.tree, self.times)
+
+    def gaps(self):
+        with mock.patch("builtins.print") as printed:
+            exec(FIND_THE_GAPS, {})  # noqa: S102 -- as an operator pastes it
+        return [call.args for call in printed.call_args_list]
+
+    def compute(self, **options):
+        with mock.patch.object(service, "read_band", side_effect=lambda asset: band()):
+            call_command(COMMAND, "--sync", collection=named(self.tree), stdout=StringIO(), **options)
+
+    def test_the_gaps_are_found_and_the_command_closes_them(self):
+        variable, timing = self.tree["variable"].slug, "When someone views it"
+        self.compute(time_end="2024-12-29")
+
+        first, last = self.times[1:]
+        self.assertEqual(self.gaps(), [(2, named(self.tree), variable, first, "to", last, "|", timing)])
+
+        self.compute()
+        self.assertEqual(self.gaps(), [])
+
+    def test_the_guide_gives_that_snippet(self):
+        guide = Path(__file__).resolve().parents[5] / "docs" / "upgrade-statistics-and-stac-corrections.md"
+        if not guide.exists():
+            self.skipTest("only the code is mounted here, not the docs")
+        self.assertIn(f"```python\n{FIND_THE_GAPS}```", guide.read_text())

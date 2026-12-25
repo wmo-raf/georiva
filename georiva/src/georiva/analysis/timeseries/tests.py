@@ -272,6 +272,7 @@ class AreaTimeseriesOverLocalCogsTests(LocalCollectionMixin, TestCase):
             ("Polygon", 5),
             ("Polygon", [[["a", "b"], ["c", "d"], ["e", "f"], ["a", "b"]]]),
             ("Polygon", [[[None, None]] * 4]),
+            ("Polygon", [[[10**400, 0]] * 4]),
             ("Polygon", [[[34.0]] * 4]),
             ("Polygon", None),
             ("Polygon", []),

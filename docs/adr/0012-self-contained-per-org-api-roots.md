@@ -117,9 +117,10 @@ them to an organisation would buy nothing (PRD #265, story 26).
   "collection you may not see" with "here is everything", which reads as success.
   Its other filters follow the same rule (#1082): item ids that name nothing find
   nothing, and a `datetime`, `bbox` or `intersects` that cannot be read is a 400
-  naming it, never dropped. So is `filter`: the Filter extension is not
-  implemented and no longer declared. The parameters of other extensions
-  (`sortby`, `fields`) are ignored, since leaving them out widens nothing.
+  naming it, never dropped. So are `filter` and `query`: the Filter and Query
+  extensions are not implemented, and Filter is no longer declared. A parameter
+  left blank asks for nothing. `sortby` and `fields`, of other extensions, are
+  ignored, since leaving them out widens nothing.
 - The portal template tags (`get_latest_catalogs`, `get_landing_stats`, …) take
   the template context so they can scope. A tag rendered without a request now
   raises instead of listing the instance.

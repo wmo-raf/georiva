@@ -5,13 +5,14 @@ Generates OpenAPI 3.0 specification for the STAC API.
 Access via: GET /stac/openapi/, the landing page's `service-desc` link
 """
 
-from rest_framework.decorators import api_view
+from rest_framework.decorators import api_view, renderer_classes
 from rest_framework.request import Request
 from rest_framework.response import Response
 
 from georiva.core.utils import get_base_stac_api_url
 
 from .filters import GEOMETRY_TYPES
+from .renderers import OpenAPIRenderer, STACJSONRenderer
 
 
 def get_openapi_schema(request: Request) -> dict:
@@ -108,9 +109,11 @@ def get_openapi_schema(request: Request) -> dict:
                         {"$ref": "#/components/parameters/catalogId"},
                         {"$ref": "#/components/parameters/collectionId"},
                         {"$ref": "#/components/parameters/variableId"},
+                        {"$ref": "#/components/parameters/ids"},
                         {"$ref": "#/components/parameters/limit"},
                         {"$ref": "#/components/parameters/datetime"},
                         {"$ref": "#/components/parameters/bbox"},
+                        {"$ref": "#/components/parameters/intersects"},
                         {"$ref": "#/components/parameters/token"},
                     ],
                     "responses": {
@@ -230,7 +233,10 @@ def get_openapi_schema(request: Request) -> dict:
                     "in": "query",
                     "required": False,
                     "schema": {"type": "string"},
-                    "description": "Datetime filter (RFC 3339). Single datetime or range: start/end",
+                    "description": (
+                        "Datetime filter (RFC 3339). Single datetime or range: start/end. A day with no time "
+                        "(2024-01-31) is the whole of that day, in UTC"
+                    ),
                     "example": "2024-01-01T00:00:00Z/2024-01-31T23:59:59Z",
                 },
                 "bbox": {
@@ -440,6 +446,7 @@ def get_openapi_schema(request: Request) -> dict:
 
 
 @api_view(["GET"])
+@renderer_classes([OpenAPIRenderer, STACJSONRenderer])
 def openapi_view(request: Request) -> Response:
     """Serve OpenAPI schema."""
     schema = get_openapi_schema(request)

@@ -18,10 +18,10 @@ from datetime import UTC, datetime
 
 from django.db.models import Exists, OuterRef
 from django.utils import timezone
-from django.utils.dateparse import parse_datetime
 
 from georiva.core.models import Asset, Item
 from georiva.core.storage.asset_location import showable_q
+from georiva.core.utils import parse_time
 
 #: How many runs the run select offers, newest first.
 RUN_CHOICES = 50
@@ -152,10 +152,7 @@ def _newest(collection, runs):
 def parse_run(value: str) -> datetime | None:
     """The reference time a ``run`` parameter names, UTC unless it says otherwise,
     or None when it names none: not a time, or one no date has (2026-13-45)."""
-    try:
-        parsed = parse_datetime(value)
-    except ValueError:
-        return None
+    parsed = parse_time(value)
     if parsed is not None and timezone.is_naive(parsed):
         parsed = parsed.replace(tzinfo=UTC)
     return parsed
