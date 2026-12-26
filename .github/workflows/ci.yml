@@ -172,6 +172,11 @@ jobs:
           cache-from: type=gha
           cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,ignore-error=true' || '' }}
 
+      # The suite runs from the source, so it cannot see a file the install left out.
+      - name: Check the prod image holds every file
+        if: matrix.shard == 0
+        run: .github/scripts/check-image-files.sh georiva:prod
+
       - name: Write container environment
         run: |
           cat > "$RUNNER_TEMP/ci.env" <<'EOF'
