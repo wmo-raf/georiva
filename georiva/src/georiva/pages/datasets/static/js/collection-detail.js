@@ -15,12 +15,17 @@
     // Variable and run selects submit on change. The run select's default
     // option submits an empty run, so a new Variable opens its own latest run.
     // Date picker selects are excluded — handled by Apply button below.
+    // The date filter goes along with a new variable, but not with a new run,
+    // which may not hold that date.
 
     const form = document.getElementById('grItemsFilterForm');
     if (form) {
         const pickerSelectIds = ['grPickerYear', 'grPickerMonth', 'grPickerDay', 'grPickerHour'];
         form.addEventListener('change', e => {
             if (!pickerSelectIds.includes(e.target.id)) {
+                // Set both ways: going back restores the form as it was left.
+                const carriedDate = document.getElementById('grDateCarried');
+                if (carriedDate) carriedDate.disabled = e.target.name === 'run';
                 form.submit();
             }
         });
@@ -55,11 +60,19 @@
 
     // ── Helpers ───────────────────────────────────────────────────────────────
 
-    function fetchValues(params) {
+    // Counts what was asked and picked, so that an answer coming after a newer
+    // pick can be told and dropped: it would list another year's months.
+    let latest = 0;
+
+    /** Hands `use` the values, unless something else was picked meanwhile. */
+    function fetchValues(params, use) {
+        const asked = ++latest;
         const url = endpoint + '?' + new URLSearchParams(
             {variable, ...params}
         ).toString();
-        return fetch(url).then(r => r.json());
+        fetch(url).then(r => r.json()).then(({values}) => {
+            if (asked === latest) use(values);
+        });
     }
 
     function populate(select, values, labelFn, selectedValue) {
@@ -77,6 +90,7 @@
     }
 
     function resetDownstream(fromSelect) {
+        latest++;
         const idx = SELECT_ORDER.indexOf(fromSelect);
         SELECT_ORDER.slice(idx + 1).forEach(s => {
             s.selectedIndex = 0;
@@ -108,7 +122,7 @@
     // ── Cascade loaders ───────────────────────────────────────────────────────
 
     function loadYears(preselect) {
-        fetchValues({level: 'years'}).then(({values}) => {
+        fetchValues({level: 'years'}, values => {
             populate(selYear, values, String, preselect);
             if (preselect && selYear.value === String(preselect)) {
                 loadMonths(preselect, defaultMonth);
@@ -122,7 +136,7 @@
             updateApply();
             return;
         }
-        fetchValues({level: 'months', year}).then(({values}) => {
+        fetchValues({level: 'months', year}, values => {
             populate(selMonth, values, m => MONTH_NAMES[m - 1], preselect);
             if (preselect && selMonth.value === String(preselect)) {
                 loadDays(year, preselect, defaultDay);
@@ -136,7 +150,7 @@
             updateApply();
             return;
         }
-        fetchValues({level: 'days', year, month}).then(({values}) => {
+        fetchValues({level: 'days', year, month}, values => {
             populate(selDay, values, String, preselect);
             if (preselect && selDay.value === String(preselect)) {
                 loadHours(year, month, preselect, null);
@@ -150,7 +164,7 @@
             updateApply();
             return;
         }
-        fetchValues({level: 'hours', year, month, day}).then(({values}) => {
+        fetchValues({level: 'hours', year, month, day}, values => {
             populate(selHour, values, h => `${String(h).padStart(2, '0')}:00 UTC`, preselect);
             updateApply();
         });

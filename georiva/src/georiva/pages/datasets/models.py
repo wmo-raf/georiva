@@ -543,11 +543,18 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         item_times = slice_values(item)
         item_updated = iso_utc(item.modified) if item.modified else ""
 
-        # Previous / next item by time
-        prev_item = (
-            Item.objects.filter(collection=collection, time__lt=item.time).order_by("-time").values("pk").first()
-        )
-        next_item = Item.objects.filter(collection=collection, time__gt=item.time).order_by("time").values("pk").first()
+        # Previous / next item by time, held to this item's own run: a forecast
+        # repeats a valid time once per run, so stepping across runs would jump
+        # between forecasts (as `Item.objects.neighbour_for_variable`). Any
+        # variable's asset will do, as the map switches variable in place. A run
+        # holds each time once, so time alone orders them.
+        steps = Item.objects.filter(
+            Exists(Asset.objects.filter(showable_q(), item=OuterRef("pk"), variable__is_active=True)),
+            collection=collection,
+            **({"reference_time": item.reference_time} if item.reference_time else {"reference_time__isnull": True}),
+        ).values("pk")
+        prev_item = steps.filter(time__lt=item.time).order_by("-time").first()
+        next_item = steps.filter(time__gt=item.time).order_by("time").first()
 
         # Map layer config for WeatherLayers — serialised as JSON in the template
         map_layers = [
