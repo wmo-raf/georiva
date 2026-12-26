@@ -162,6 +162,13 @@ class PointTimeseriesOverRemoteAssetsTests(RemoteTimeseriesMixin, TestCase):
         self.assertIn("time range", response.json()["detail"])
         self.assertEqual(self.upstream_bytes.opened, [])
 
+    @override_settings(GEORIVA_TIMESERIES_MAX_REMOTE_ASSETS=1)
+    def test_a_range_over_the_cap_is_narrowed_around_a_time_where_one_is_named(self):
+        response = self.point(around="2026-03-02T00:00:00Z")
+
+        self.assertEqual(self.values(response), [("2026-03-02", 23.0)])
+        self.assertEqual(self.upstream_bytes.opened, [rain_href(2)])
+
 
 class AreaTimeseriesOverRemoteAssetsTests(RemoteTimeseriesMixin, TestCase):
     def test_it_aggregates_the_cells_inside_the_polygon_at_each_remote_timestep(self):

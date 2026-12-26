@@ -181,6 +181,11 @@ is dropped. (D) stays what it is: boundary statistics.
     500, to be revisited once the session fix was measured. Measured on KMSA (#906), a warm Direct read costs about
     17 ms per step, so 500 steps took about 8.5 s; at 200 steps a request stays near 3–4 s warm. The part of a window
     answered by a Timeseries store is not capped.
+    *Since #1084* a point request may name a time to stay `around`. A range over a cap (this one, the Remote one or the
+    Upstream store one) is then answered by the unbroken stretch of steps nearest that time that fits, and
+    `narrowed_to` in the answer says which period that is. The item page always sends its item's time, and says which
+    period its chart covers when it was narrowed. The server chooses the stretch, as only it knows the caps and which
+    steps a Timeseries store answers.
 
 14. **Zarr v3 sharding is deferred.** It is the route for grids so large that a run-long chunk cannot fit the size
     target with a reasonable spatial tile.

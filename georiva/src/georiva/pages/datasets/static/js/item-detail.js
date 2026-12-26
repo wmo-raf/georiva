@@ -5,6 +5,8 @@ class ItemDetailMap {
     // ── Constants ──────────────────────────────────────────────────────────
 
     static LIGHT_BASEMAPS = new Set(['light']);
+    static MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+    static DAY_MS = 24 * 60 * 60 * 1000;
 
     // ── Constructor ────────────────────────────────────────────────────────
 
@@ -623,6 +625,8 @@ class ItemDetailMap {
                 history.replaceState(null, '', url.toString());
 
                 this._syncBoundaryControls();
+                // Shapes have no value at a point: no chart, and no popup offering one.
+                if (this._shapesUrl()) this._closeTsPanel();
                 await this._applyLayerMode();
 
                 if (this.tsPoint) await this._fetchAndRenderTimeseries(this.tsPoint.lat, this.tsPoint.lng);
@@ -768,7 +772,7 @@ class ItemDetailMap {
     _setupMapClickAnalysis() {
         this.map.on('click', e => {
             // Shapes have no value at a point to read.
-            if (this.layerMode !== 'raster' || this.shapes) return;
+            if (this.layerMode !== 'raster' || this._shapesUrl()) return;
 
             const lat = e.lngLat.lat;
             const lng = e.lngLat.lng;
@@ -786,6 +790,11 @@ class ItemDetailMap {
         });
     }
 
+    // Past the antimeridian the map repeats and its longitudes run on beyond 180.
+    _wrapLongitude(lng) {
+        return lng - 360 * Math.round(lng / 360);
+    }
+
     _showClickPopup(lat, lng, value, units) {
         if (this.currentPopup) this.currentPopup.remove();
 
@@ -801,7 +810,7 @@ class ItemDetailMap {
                 </div>
                 <div class="gr-ts-popup-row">
                     <span class="gr-ts-popup-label">Lon</span>
-                    <span class="gr-ts-popup-val">${lng.toFixed(4)}</span>
+                    <span class="gr-ts-popup-val">${this._wrapLongitude(lng).toFixed(4)}</span>
                 </div>
                 <div class="gr-ts-popup-row">
                     <span class="gr-ts-popup-label">Value</span>
@@ -865,9 +874,8 @@ class ItemDetailMap {
         const el = document.getElementById('grTsRunCharted');
         if (referenceTime) {
             const d = new Date(referenceTime);
-            const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
             const pad = n => String(n).padStart(2, '0');
-            el.textContent = `Run: ${pad(d.getUTCDate())} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()} `
+            el.textContent = `Run: ${pad(d.getUTCDate())} ${ItemDetailMap.MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()} `
                 + `${pad(d.getUTCHours())}:${pad(d.getUTCMinutes())} UTC`;
             el.hidden = false;
         } else if (this.tsRunToggle) {
@@ -876,6 +884,44 @@ class ItemDetailMap {
         } else {
             el.hidden = true;
         }
+    }
+
+    // Which period the chart covers, where the whole series was more than one request may read.
+    _showNarrowedPeriod(period, data) {
+        document.getElementById('grTsPeriod').hidden = !period;
+        if (!period) return;
+        const hours = this._isSubDaily(data);
+        document.getElementById('grTsPeriodDates').textContent =
+            `${this._timeLabel(period.time_start, hours)} – ${this._timeLabel(period.time_end, hours)}`;
+    }
+
+    // Whether the day alone does not tell the values apart. A single value has no
+    // step to go by, so its own hour is what says.
+    _isSubDaily(data) {
+        const times = data.map(d => Date.parse(d.time));
+        if (times.length === 1) return times[0] % ItemDetailMap.DAY_MS !== 0;
+        return times.some((time, i) => i > 0 && time - times[i - 1] < ItemDetailMap.DAY_MS);
+    }
+
+    _hourLabel(d) {
+        return `${String(d.getUTCHours()).padStart(2, '0')}:${String(d.getUTCMinutes()).padStart(2, '0')}`;
+    }
+
+    _timeLabel(time, hours) {
+        const d = new Date(time);
+        const day = `${d.getUTCDate()} ${ItemDetailMap.MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+        return hours ? `${day} ${this._hourLabel(d)} UTC` : day;
+    }
+
+    // As much of a tick's time as tells it from the ticks beside it. In a long
+    // series the first of a month names the month and year.
+    _axisLabel(time, spanMs) {
+        const d = new Date(time);
+        const month = ItemDetailMap.MONTHS[d.getUTCMonth()];
+        const day = `${d.getUTCDate()} ${month}`;
+        if (time % ItemDetailMap.DAY_MS !== 0) return `${day} ${this._hourLabel(d)}`;
+        if (d.getUTCDate() === 1 && spanMs > 60 * ItemDetailMap.DAY_MS) return `${month} ${d.getUTCFullYear()}`;
+        return day;
     }
 
     // The API's own reason: `detail`, or the first message of a 400's field errors.
@@ -889,7 +935,11 @@ class ItemDetailMap {
         loading.style.display = 'flex';
         chartEl.style.visibility = 'hidden';
         errEl.style.display = 'none';
+        chartEl.style.display = '';
+        document.getElementById('grTsEmpty').style.display = 'none';
         document.getElementById('grTsRunCharted').hidden = true;
+        document.getElementById('grTsPeriod').hidden = true;
+        lng = this._wrapLongitude(lng);
         // A toggle pressed while a request is in flight: only the newest answers.
         const request = ++this.tsRequest;
 
@@ -903,6 +953,8 @@ class ItemDetailMap {
         url.searchParams.set('lat', lat);
         url.searchParams.set('lon', lng);
         if (this.tsRun) url.searchParams.set('reference_time', this.tsRun);
+        // A series of more steps than one request may read is narrowed to those nearest the item, not refused.
+        url.searchParams.set('around', this.config.itemTime);
 
         let detail = null;
         try {
@@ -915,9 +967,16 @@ class ItemDetailMap {
             if (request !== this.tsRequest) return;
 
             loading.style.display = 'none';
-            chartEl.style.visibility = 'visible';
-            this._renderTimeseriesChart(data);
+            if (data.data?.length) {
+                chartEl.style.visibility = 'visible';
+                this._renderTimeseriesChart(data);
+            } else {
+                this._disposeChart();
+                chartEl.style.display = 'none';
+                document.getElementById('grTsEmpty').style.display = 'flex';
+            }
             this._showChartedRun(data.reference_time);
+            this._showNarrowedPeriod(data.narrowed_to, data.data || []);
 
             panel.scrollIntoView({behavior: 'smooth', block: 'start'});
         } catch (err) {
@@ -962,10 +1021,14 @@ class ItemDetailMap {
         const c = this._chartColours();
 
         const units = responseData.units || '';
-        const seriesData = (responseData.data || []).map(d => [d.time, d.value]);
-        const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+        const values = responseData.data || [];
+        const seriesData = values.map(d => [d.time, d.value]);
+        const subDaily = this._isSubDaily(values);
+        const spanMs = values.length ? Date.parse(values.at(-1).time) - Date.parse(values[0].time) : 0;
 
         this.tsChart.setOption({
+            // Ticks at UTC midnights and months, as the labels are written: not the visitor's own.
+            useUTC: true,
             backgroundColor: 'transparent',
             grid: {left: '72px', right: '24px', top: '36px', bottom: '48px'},
             tooltip: {
@@ -976,8 +1039,7 @@ class ItemDetailMap {
                 formatter: params => {
                     const p = params[0];
                     if (!p) return '';
-                    const d = new Date(p.axisValue);
-                    const label = `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
+                    const label = this._timeLabel(p.axisValue, subDaily);
                     const val = p.value[1] != null
                         ? `${Number(p.value[1]).toFixed(2)}${units ? ' ' + units : ''}`
                         : '—';
@@ -991,10 +1053,8 @@ class ItemDetailMap {
                 axisLabel: {
                     fontSize: 11,
                     color: c.label,
-                    formatter: value => {
-                        const d = new Date(value);
-                        return `${MONTHS[d.getUTCMonth()]} ${d.getUTCFullYear()}`;
-                    },
+                    hideOverlap: true,
+                    formatter: value => this._axisLabel(value, spanMs),
                 },
             },
             yAxis: {
@@ -1010,7 +1070,10 @@ class ItemDetailMap {
                 type: 'line',
                 data: seriesData,
                 connectNulls: true,
-                symbol: 'none',
+                // A line needs two values: one alone is a point.
+                symbol: values.length === 1 ? 'circle' : 'none',
+                symbolSize: 8,
+                itemStyle: {color: '#00c9b1'},
                 lineStyle: {color: '#00c9b1', width: 2},
                 markLine: {
                     silent: true,
@@ -1026,17 +1089,21 @@ class ItemDetailMap {
         }, true);
     }
 
+    _disposeChart() {
+        if (this.tsChart) {
+            this.tsChart.dispose();
+            this.tsChart = null;
+        }
+        this._tsData = null;
+    }
+
     _closeTsPanel() {
         document.getElementById('grTimeseriesPanel').style.display = 'none';
         if (this.tsMarker) {
             this.tsMarker.remove();
             this.tsMarker = null;
         }
-        if (this.tsChart) {
-            this.tsChart.dispose();
-            this.tsChart = null;
-        }
-        this._tsData = null;
+        this._disposeChart();
         this.tsRequest++;  // an answer still in flight no longer draws
         if (this.currentPopup) {
             this.currentPopup.remove();

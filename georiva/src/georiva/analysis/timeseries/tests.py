@@ -427,6 +427,8 @@ class OpenApiSchemaTests(TestCase):
 
         point_parameters = {parameter["name"] for parameter in paths["point"]["get"]["parameters"]}
         self.assertIn("reference_time", point_parameters)
+        self.assertIn("around", point_parameters)
+        self.assertIn("narrowed_to", components["PointResponse"]["properties"])
         self.assertIn("reference_time", components["AreaRequest"]["properties"])
         for answer in ("PointResponse", "AreaResponse"):
             with self.subTest(answer):

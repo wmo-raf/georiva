@@ -655,7 +655,8 @@ These are the building blocks that all higher-level analysis modules can rely on
 >
 > **Time-series (`analysis/timeseries/`)** — reads each asset in the window through `core.values` (Direct read,
 > §7.4). Two endpoints:
-> - `GET /api/analysis/timeseries/point/` — nearest-grid-cell series for a lat/lon (synchronous).
+> - `GET /api/analysis/timeseries/point/` — nearest-grid-cell series for a lat/lon (synchronous). With
+>   `around=<time>`, a range over a step cap is answered by the steps nearest that time that fit (ADR 0058 §13).
 > - `POST /api/analysis/timeseries/area/` — zonal series over an arbitrary GeoJSON polygon: `core.values`
     > reads the window under the polygon and masks it with `rasterio.features.rasterize`, then
     > `mean`/`sum`/`min`/`max`/`std` aggregation (synchronous).
