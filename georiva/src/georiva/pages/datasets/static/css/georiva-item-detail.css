@@ -319,6 +319,10 @@
     font-size: 0.85rem;
 }
 
+.gr-timeseries-error[hidden] {
+    display: none;
+}
+
 .gr-timeseries-error .bi {
     color: #e53e3e;
 }

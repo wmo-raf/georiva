@@ -600,14 +600,16 @@ GEORIVA_WMTS_CAPABILITIES_CACHE_SECONDS = env.int("GEORIVA_WMTS_CAPABILITIES_CAC
 # The most Remote assets one timeseries request may read (ADR 0043). Each
 # remote timestep is its own upstream range read, made while the caller waits,
 # so a request over a deep remote archive is asked to narrow its time range
-# rather than left to hold a web worker for the length of the archive.
+# rather than left to hold a web worker for the length of the archive. One that
+# names a time to stay `around` is narrowed for it, here and at the two caps below:
+# the steps nearest that time that fit are read (#1084).
 GEORIVA_TIMESERIES_MAX_REMOTE_ASSETS = env.int("GEORIVA_TIMESERIES_MAX_REMOTE_ASSETS", default=366)
 
 # The most local timesteps one timeseries request may read by Direct read
 # (ADR 0058, #902), counted after the newest run wins. Each is its own COG
-# read, made while the caller waits; a longer range is asked to narrow, or its
-# Collection switched to Full Zarr by an admin. Separate from, and larger than,
-# the Remote bound above: a local read is cheaper than an upstream one.
+# read, made while the caller waits; a longer range is refused or narrowed as
+# above, unless an admin switches its Collection to Full Zarr. Separate from the
+# Remote bound: a local read is cheaper than an upstream one.
 GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS = env.int("GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS", default=200)
 
 # The most steps of an Upstream store one timeseries request may read (#780),

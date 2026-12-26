@@ -217,13 +217,13 @@ test("a point with no values says so in place of a chart, and the next point's c
   const { page, el } = openPage(answer);
 
   await page._fetchAndRenderTimeseries(0, 36);
-  assert.equal(el("grTsEmpty").style.display, "flex");
+  assert.equal(el("grTsEmpty").hidden, false);
   assert.equal(el("grTsChart").style.display, "none");
   assert.equal(page.tsChart, null);
 
   answer.data = series("2026-12-01T00:00:00Z", 24, 3);
   await page._fetchAndRenderTimeseries(0, 37);
-  assert.equal(el("grTsEmpty").style.display, "none");
+  assert.equal(el("grTsEmpty").hidden, true);
   assert.notEqual(el("grTsChart").style.display, "none");
   assert.ok(page.tsChart);
 });

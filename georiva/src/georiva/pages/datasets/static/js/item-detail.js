@@ -351,7 +351,6 @@ class ItemDetailMap {
             const image = await WeatherLayers.loadTextureData(url);
             // Another layer was asked for meanwhile: this one would be drawn under or over it.
             if (request !== this.layerRequest) return;
-            const opacity = parseInt(document.getElementById('grOpacitySlider').value, 10) / 100;
             const bbox = this._rasterBounds();
 
             this.rasterProps = {
@@ -362,7 +361,7 @@ class ItemDetailMap {
                 imageInterpolation: 'LINEAR',
                 imageUnscale: GeoRivaColourTable.LAYER_UNSCALE,
                 palette: layerPalette,
-                opacity,
+                opacity: this._sliderOpacity(),
                 visible: true,
                 pickable: true,
                 beforeId: this._labelAnchorId(),
@@ -413,8 +412,7 @@ class ItemDetailMap {
         }
         // Another layer was asked for meanwhile.
         if (request !== this.layerRequest) return;
-        const opacity = parseInt(document.getElementById('grOpacitySlider').value, 10) / 100;
-        GeoRivaShapes.draw(this.map, data, {beforeId: this._labelAnchorId(), opacity});
+        GeoRivaShapes.draw(this.map, data, {beforeId: this._labelAnchorId(), opacity: this._sliderOpacity()});
         this.shapes = data;
 
         const button = document.querySelector(`.gr-map-var-btn[data-variable-slug="${this.currentVarSlug}"]`);
@@ -441,7 +439,7 @@ class ItemDetailMap {
 
         this._removeBoundaryLayer();
         this._showNoVisual(false);
-        this.areaLayer.setOpacity(parseInt(document.getElementById('grOpacitySlider').value, 10) / 100);
+        this.areaLayer.setOpacity(this._sliderOpacity());
         this.areaLayer.draw(areaMap, GeoRivaAreaMap.tileUrl(this.config.martinBoundaryStatsUrl, {
             variable: this.currentVarSlug,
             time: this.config.itemTime,
@@ -636,16 +634,21 @@ class ItemDetailMap {
 
     // ── Opacity slider ─────────────────────────────────────────────────────
 
+    _sliderOpacity() {
+        return parseInt(document.getElementById('grOpacitySlider').value, 10) / 100;
+    }
+
     _setupOpacitySlider() {
         const slider = document.getElementById('grOpacitySlider');
         slider.addEventListener('input', () => {
             document.getElementById('grOpacityVal').textContent = `${slider.value}%`;
-            if (this.shapes) GeoRivaShapes.setOpacity(this.map, parseInt(slider.value, 10) / 100);
-            this.areaLayer.setOpacity(parseInt(slider.value, 10) / 100);
+            const opacity = this._sliderOpacity();
+            if (this.shapes) GeoRivaShapes.setOpacity(this.map, opacity);
+            this.areaLayer.setOpacity(opacity);
             // Only drawn again, not loaded again: the slider is in the legend, which
             // goes while there is no raster. One still loading reads the slider itself.
             if (!this.currentRasterLayer) return;
-            this.rasterProps.opacity = parseInt(slider.value, 10) / 100;
+            this.rasterProps.opacity = opacity;
             this._drawRaster();
         });
     }
@@ -936,7 +939,7 @@ class ItemDetailMap {
         chartEl.style.visibility = 'hidden';
         errEl.style.display = 'none';
         chartEl.style.display = '';
-        document.getElementById('grTsEmpty').style.display = 'none';
+        document.getElementById('grTsEmpty').hidden = true;
         document.getElementById('grTsRunCharted').hidden = true;
         document.getElementById('grTsPeriod').hidden = true;
         lng = this._wrapLongitude(lng);
@@ -973,7 +976,7 @@ class ItemDetailMap {
             } else {
                 this._disposeChart();
                 chartEl.style.display = 'none';
-                document.getElementById('grTsEmpty').style.display = 'flex';
+                document.getElementById('grTsEmpty').hidden = false;
             }
             this._showChartedRun(data.reference_time);
             this._showNarrowedPeriod(data.narrowed_to, data.data || []);
