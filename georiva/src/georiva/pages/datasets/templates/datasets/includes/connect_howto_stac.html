@@ -33,7 +33,7 @@ for item in items:
 </div>
 
 <div class="gr-tab-panel" data-tab-panel="curl" role="tabpanel">
-    <pre class="gr-sidepanel-pre"><code>curl "{{ origin }}{{ url }}items/?limit=10&amp;datetime=2026-01-01T00:00:00Z/2026-03-31T00:00:00Z{% if private %}&amp;api_key=YOUR_KEY{% endif %}"</code></pre>
+    <pre class="gr-sidepanel-pre"><code>curl "{{ origin }}{{ items_url }}?limit=10&amp;datetime=2026-01-01T00:00:00Z/2026-03-31T00:00:00Z{% if private %}&amp;api_key=YOUR_KEY{% endif %}"</code></pre>
     <p class="gr-sidepanel-links">
         <a href="https://github.com/radiantearth/stac-api-spec" target="_blank" rel="noopener">STAC API specification <i class="bi bi-box-arrow-up-right"></i></a>
     </p>
