@@ -165,6 +165,7 @@ jobs:
         with:
           context: .
           target: prod
+          load: true
           tags: georiva:prod
           build-args: |
             UID=${{ steps.ids.outputs.uid }}
