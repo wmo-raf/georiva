@@ -205,28 +205,28 @@ class ShownEndTests(GrantingTestCase):
         ):
             with self.subTest(url=url):
                 response = self.client.get(url)
-                self.assertContains(response, "06/30/2099")
-                self.assertNotContains(response, "07/01/2099")
+                self.assertContains(response, "2099-06-30")
+                self.assertNotContains(response, "2099-07-01")
 
     def test_a_group_page_shows_it_too(self):
         group = AccessGroup.objects.create(organisation=self.kenya, name="Researchers")
         self.grant(self.licensed, email="", group=group.pk, ends_on=self.END.isoformat())
 
-        self.assertContains(self.client.get(reverse("data_access_group", args=[group.pk])), "06/30/2099")
+        self.assertContains(self.client.get(reverse("data_access_group", args=[group.pk])), "2099-06-30")
 
     def test_a_day_that_ends_at_a_clock_change_is_still_that_day(self):
         # Cairo's clocks go from 00:00 to 01:00 on Friday 24 April 2026: that day has no midnight.
         self.read_in("Africa/Cairo")
         grant_row(self.partner, self.licensed, ends_at=datetime(2026, 4, 23, 22, tzinfo=UTC))
 
-        self.assertContains(self.client.get(reverse("data_access_grants")), "04/23/2026")
+        self.assertContains(self.client.get(reverse("data_access_grants")), "2026-04-23")
 
     def test_a_reader_whose_day_ends_at_another_moment_is_told_the_moment(self):
         self.read_in("Africa/Nairobi")
         self.grant(self.licensed, ends_on=self.END.isoformat())
         self.read_in("UTC")
 
-        self.assertContains(self.client.get(reverse("data_access_grants")), "06/30/2099 9 p.m. UTC")
+        self.assertContains(self.client.get(reverse("data_access_grants")), "2099-06-30 21:00 UTC")
 
 
 class DuplicateGrantsTests(GrantingTestCase):

@@ -29,7 +29,7 @@
     <td>
         {% if row.grant.ends_at %}
             {% if row.has_ended %}{% trans "Ended" %}{% else %}{% trans "Until" %}{% endif %}
-            {% if row.grant.last_day %}{{ row.grant.last_day|date:"SHORT_DATE_FORMAT" }}{% else %}{{ row.grant.ends_at|date:"SHORT_DATETIME_FORMAT" }} {{ row.grant.ends_at|date:"e" }}{% endif %}
+            {% if row.grant.last_day %}{{ row.grant.last_day|date:"Y-m-d" }}{% else %}{{ row.grant.ends_at|date:"Y-m-d H:i e" }}{% endif %}
         {% else %}
             {% trans "No end" %}
         {% endif %}
