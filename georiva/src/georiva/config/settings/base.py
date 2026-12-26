@@ -5,7 +5,7 @@ from pathlib import Path
 import dj_database_url
 from corsheaders.defaults import default_headers
 
-from georiva.config.env import Env, warn
+from georiva.config.env import Env, as_looked_up, warn
 from georiva.version import VERSION
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -446,7 +446,7 @@ DATA_UPLOAD_MAX_NUMBER_FIELDS = 10_000
 # sits on the apex itself. One login covers the whole instance, so the session and
 # CSRF cookies are scoped to the parent domain — except on a single-label base
 # domain such as "localhost", where browsers reject a dotted cookie domain.
-GEORIVA_BASE_DOMAIN = env.str("GEORIVA_BASE_DOMAIN", default="localhost")
+GEORIVA_BASE_DOMAIN = as_looked_up(env.str("GEORIVA_BASE_DOMAIN", default="localhost"))
 GEORIVA_SITE_PORT = env.int("GEORIVA_SITE_PORT", default=80)
 
 # Where the Wagtail admin is mounted (see config/urls.py). Every URL under it is

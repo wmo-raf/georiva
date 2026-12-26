@@ -22,6 +22,9 @@
         stays where it is.
     {% endblocktrans %}
 </p>
+<div class="gr-member-warning">
+    {% include "organisations/_waiting_access.html" %}
+</div>
 
 <form method="post" action="">
     {% csrf_token %}

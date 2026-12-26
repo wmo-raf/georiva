@@ -21,6 +21,11 @@ def warn(message):
     print(f"settings: {message}", file=sys.stderr)
 
 
+def as_looked_up(domain):
+    """``domain`` as a request's hostname is looked up: in lower case, no trailing dot, as browsers send it."""
+    return domain.strip().lower().rstrip(".")
+
+
 class Env(environ.Env):
     def get_value(self, var, cast=None, default=environ.Env.NOTSET, parse_default=False):
         if self.ENVIRON.get(var) == "":

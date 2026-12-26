@@ -1,17 +1,19 @@
 """Granting access and looking after Data users (ADR 0057 §2, §4).
 
-What the Download access page does when an org admin grants, revokes, finds or
+What the Download access page does when an org admin grants, revokes or
 creates a person, or resets a Data user's password. The views decide who may;
 this module decides what happens, so another surface (a shell, a later API)
 does the same.
 
-A person is found by their exact email and nothing else: an admin never browses
+A person is found by their exact email and nothing else (``accounts/emails.py``): an admin never browses
 or searches another organisation's people. There is one account per person
 across the instance, so a grant to someone who already has an account, whoever
 created it, lands on that account.
 """
 
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
@@ -21,26 +23,13 @@ from django.utils.translation import gettext as _
 from .models import AccessGroup, AccessGroupMembership, DataUserLink, DownloadGrant
 
 
-def find_account(email: str):
-    """The account whose email is exactly ``email`` (case aside), or ``None``.
-
-    Never a partial match, and ``None`` when the address is ambiguous, so the
-    answer reveals nothing beyond whether that one address has an account.
-    """
-    email = (email or "").strip()
-    if not email:
-        return None
-    matches = list(get_user_model().objects.filter(email__iexact=email, is_active=True)[:2])
-    return matches[0] if len(matches) == 1 else None
-
-
-def data_users(organisation):
-    """The people ``organisation`` looks after without their belonging to it.
+def people(organisation):
+    """Everyone with something of ``organisation``'s to their name, its own members included.
 
     Everyone it has granted to, everyone in one of its Access groups, and everyone
-    it created or added as a data user, less its own members (they need no grant). Someone
-    who belongs to *another* organisation and holds this one's grant is listed:
-    here they are a data user.
+    it created or added as a data user. What a member holds gives them nothing
+    more, but it is there again the day their membership ends, so an admin must
+    be able to see it and take it away.
     """
     return (
         get_user_model()
@@ -49,9 +38,44 @@ def data_users(organisation):
             | models.Q(access_group_memberships__group__organisation=organisation)
             | models.Q(data_user_links__organisation=organisation)
         )
-        .exclude(organisation_memberships__organisation=organisation)
         .distinct()
         .order_by("email")
+    )
+
+
+def data_users(organisation):
+    """The people ``organisation`` looks after without their belonging to it.
+
+    :func:`people` less its own members and the instance admins (they need no
+    grant). Someone who belongs to *another* organisation and holds this one's
+    grant is listed: here they are a data user.
+    """
+    return people(organisation).exclude(organisation_memberships__organisation=organisation).exclude(is_superuser=True)
+
+
+@dataclass(frozen=True)
+class Waiting:
+    """What a member holds here as a data user, which applies again once their membership ends."""
+
+    #: Their live grants, their Access groups' included, as listings show them.
+    grants: tuple = ()
+    #: Their Access groups, with a grant or without: whatever one is granted later is theirs too.
+    groups: tuple = ()
+
+    def __bool__(self):
+        return bool(self.grants or self.groups)
+
+
+def waiting_behind_membership(organisation, user) -> Waiting:
+    """What ending ``user``'s membership of ``organisation`` gives back to them; nothing for an instance admin,
+    who downloads everything either way."""
+    from .datasets import shown
+
+    if user.is_superuser:
+        return Waiting()
+    return Waiting(
+        grants=tuple(shown(DownloadGrant.objects.filter(organisation=organisation).granted_to(user).live().distinct())),
+        groups=tuple(AccessGroup.objects.filter(organisation=organisation, memberships__user=user).order_by("name")),
     )
 
 

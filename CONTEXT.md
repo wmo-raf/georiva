@@ -820,8 +820,8 @@ _Avoid_: tenant (as a model name), workspace, institution (as a model name)
 
 **Organisation Membership**:
 The row linking a user to an Organisation with a role of Admin or Member. A membership always means the person
-belongs to that institution. Users can belong to multiple Organisations. Members are onboarded by direct account
-creation (an org admin or the instance admin creates the account) — no email invitations.
+belongs to that institution. Users can belong to multiple Organisations. An org admin adds a
+member by exact email: the account that has it joins, or one is created — no email invitations.
 _Avoid_: OrganizationUser, workspace user, invite
 
 **Instance admin**:

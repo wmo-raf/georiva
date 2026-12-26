@@ -1,10 +1,11 @@
 """What the Download gate records (ADR 0057 §5) and the grants it reads (§2)."""
 
-from datetime import timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 from django.conf import settings
 from django.db import connection, models, transaction
 from django.utils import timezone
+from django.utils.translation import gettext as _
 
 from georiva.events.models import DomainEvent, OutcomeClass
 from georiva.organisations.lookups import NOT_ORM_SCOPABLE
@@ -83,13 +84,18 @@ class DownloadLogQuerySet(models.QuerySet):
         return self.filter(downloaded_at__date__lte=day)
 
 
+#: How ``DownloadLog.caller`` names a key's requests, before the key's pk, and everyone anonymous.
+KEY_CALLER = "key:"
+ANONYMOUS = "anonymous"
+
+
 def _caller(user, api_key) -> str:
     """Who a row's requests are grouped by: a key, a person's browsers, or everyone anonymous."""
     if api_key is not None:
-        return f"key:{api_key.pk}"
+        return f"{KEY_CALLER}{api_key.pk}"
     if user is not None:
         return f"user:{user.pk}"
-    return "anonymous"
+    return ANONYMOUS
 
 
 #: How far back "recent downloads" look, on the detail pane.
@@ -167,9 +173,29 @@ class DownloadLog(models.Model):
         ordering = ["-downloaded_at"]
         indexes = [models.Index(fields=["organisation", "-downloaded_at"])]
 
+    @property
+    def who(self) -> str:
+        """The user, or what became of them: a deleted account is not an anonymous caller."""
+        if self.user is not None:
+            return self.user.get_username()
+        if not self.caller:
+            return _("Anonymous or deleted account")
+        return _("Anonymous") if self.caller == ANONYMOUS else _("Deleted account")
+
+    @property
+    def made_with(self) -> str:
+        """The API key's name, or what stands in its place: a deleted key is not a browser."""
+        if self.api_key is not None:
+            return self.api_key.name
+        if self.caller.startswith(KEY_CALLER):
+            return _("Deleted key")
+        # A key goes with its account, so a row that still has its user lost none.
+        if not self.caller and self.user is None:
+            return _("Browser or deleted key")
+        return _("Browser")
+
     def __str__(self):
-        who = self.user or "anonymous"
-        return f"{who} took {self.key} at {self.downloaded_at:%Y-%m-%d %H:%M}"
+        return f"{self.who} took {self.key} at {self.downloaded_at:%Y-%m-%d %H:%M}"
 
 
 class DataUserLink(models.Model):
@@ -289,6 +315,11 @@ class AccessGroupMembership(models.Model):
 
     def __str__(self):
         return f"{self.user} in {self.group}"
+
+
+def end_of(day: date) -> datetime:
+    """The first instant after ``day`` in the current time zone: the ``ends_at`` of a grant that lasts through it."""
+    return timezone.make_aware(datetime.combine(day + timedelta(days=1), time.min)).astimezone(UTC)
 
 
 class DownloadGrantQuerySet(models.QuerySet):
@@ -458,6 +489,19 @@ class DownloadGrant(models.Model):
     def node(self):
         """The catalog, collection or variable it names."""
         return self.catalog or self.collection or self.variable
+
+    @property
+    def last_day(self) -> date | None:
+        """The last day it holds, as the admin typed it, for a page to show.
+
+        ``ends_at`` is the first instant it no longer holds, so its own date is a
+        day late. ``None`` when it has no end, and when the end falls within a day
+        of the reader's time zone: show the instant then, with its zone.
+        """
+        if self.ends_at is None:
+            return None
+        day = timezone.localtime(self.ends_at).date() - timedelta(days=1)
+        return day if end_of(day) == self.ends_at else None
 
     @property
     def grantee(self):

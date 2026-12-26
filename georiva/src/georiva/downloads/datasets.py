@@ -6,13 +6,14 @@ is saved: what a change would newly restrict is the resolver's answer after the
 change compared with its answer before, on the very objects that will be saved.
 
 Nothing here reads a node's effective setting itself; every answer comes from
-:func:`georiva.downloads.access.effective_download_access`.
+:mod:`georiva.downloads.access`.
 """
 
 from __future__ import annotations
 
 from collections import Counter
 from dataclasses import dataclass, field
+from functools import cached_property
 
 from django.core.exceptions import ValidationError
 from django.db import transaction
@@ -25,10 +26,11 @@ from georiva.core.models import Asset, Catalog, Collection, DownloadAccess, Vari
 from georiva.core.storage.asset_location import remote_q
 from georiva.organisations.ownership import scope_rows
 
-from .access import effective_download_access
-from .bucket_policy import refuse_unless_they_fit
+from .access import EffectiveDownloadAccess, effective_download_access, restricted_parts, vector_parts_among
+from .bucket_policy import measure_together
 from .models import DownloadGrant
 from .nodes import lineage
+from .signals import saved_together
 
 CATALOG, COLLECTION, VARIABLE = "catalog", "collection", "variable"
 KINDS = {Catalog: CATALOG, Collection: COLLECTION, Variable: VARIABLE}
@@ -112,6 +114,17 @@ def grants_reaching(node) -> list[GrantShown]:
     return shown(DownloadGrant.objects.reaching(node), at=node)
 
 
+@dataclass(frozen=True)
+class NodeAccess(EffectiveDownloadAccess):
+    """Who may take a node's files, and why: its effective setting, or the u and v that restrict it.
+
+    ``restricted_by`` is a vector's Restricted u and v when its own effective
+    setting is Open; ``setting`` is then Restricted, with no ``source``.
+    """
+
+    restricted_by: tuple = ()
+
+
 class InvalidChange(ValueError):
     """A setting a node cannot take, or one that is not a setting at all."""
 
@@ -170,14 +183,35 @@ class DatasetTree:
     def ancestors(self, node) -> list:
         return lineage(node)[:-1]
 
+    @cached_property
+    def _vector_parts(self) -> dict[int, list]:
+        return vector_parts_among(self.variables)
+
+    @property
+    def vectors(self) -> list:
+        return [v for v in self.variables if v.pk in self._vector_parts]
+
+    def restricted_parts(self, node) -> list:
+        """The Restricted u and v of ``node``, a vector: whoever takes its files needs access to them too."""
+        return restricted_parts(node, self._vector_parts.get(node.pk, [])) if isinstance(node, Variable) else []
+
+    def access(self, node) -> NodeAccess:
+        """Whether taking ``node``'s files depends on who asks (``access.download_asks_who``), and what makes it so."""
+        effective = effective_download_access(node)
+        if not effective.is_restricted and (parts := self.restricted_parts(node)):
+            return NodeAccess(DownloadAccess.RESTRICTED, None, tuple(parts))
+        return NodeAccess(effective.setting, effective.source)
+
+    def is_restricted(self, node) -> bool:
+        return self.access(node).is_restricted
+
     def search(self, query: str = "", *, restricted_only: bool = False) -> list:
         """Nodes at any level whose name holds ``query``, optionally only the restricted ones."""
         query = query.strip().lower()
         return [
             node
             for node in self.all_nodes()
-            if (not query or query in node.name.lower())
-            and (not restricted_only or effective_download_access(node).is_restricted)
+            if (not query or query in node.name.lower()) and (not restricted_only or self.is_restricted(node))
         ]
 
     def file_counts(self, variables) -> Counter:
@@ -216,19 +250,20 @@ class DatasetTree:
         if not nodes:
             raise InvalidChange("Select at least one catalog, collection or variable.")
 
-        affected = list(dict.fromkeys(n for node in nodes for n in self.beneath(node)))
-        before = {ref_of(n): effective_download_access(n).is_restricted for n in affected}
+        # Every vector too: one is restricted with its u or v, wherever the change was made.
+        affected = list(dict.fromkeys([*(n for node in nodes for n in self.beneath(node)), *self.vectors]))
+        before = {ref_of(n): self.is_restricted(n) for n in affected}
         value = None if setting == INHERIT else setting
         previous = {ref_of(node): node.download_access for node in nodes}
         for node in nodes:
             node.download_access = value
         try:
-            refuse_unless_they_fit(nodes)
+            measure_together(nodes)
         except ValidationError as refused:
             for node in nodes:
                 node.download_access = previous[ref_of(node)]
             raise InvalidChange(" ".join(refused.messages)) from None
-        newly_restricted = [n for n in affected if effective_download_access(n).is_restricted and not before[ref_of(n)]]
+        newly_restricted = [n for n in affected if self.is_restricted(n) and not before[ref_of(n)]]
         return AccessChange(
             tree=self, nodes=nodes, setting=setting, previous=previous, newly_restricted=newly_restricted
         )
@@ -249,13 +284,20 @@ class AccessChange:
         return bool(self.newly_restricted)
 
     def summary(self) -> list[dict]:
-        """Per selected node: the files beneath it that become gated, and the grants reaching it."""
+        """Per selected node: the files beneath it that become gated, and the grants reaching it.
+
+        Then a row for each vector beneath none of them that is gated with its u or v
+        (``computed_from``).
+        """
         newly = {ref_of(n) for n in self.newly_restricted}
         variables = [n for n in self.newly_restricted if isinstance(n, Variable)]
         counts = self.tree.file_counts(variables)
         rows = []
+        selected = set()
         for node in self.nodes:
-            gated = [n for n in self.tree.beneath(node) if isinstance(n, Variable) and ref_of(n) in newly]
+            beneath = self.tree.beneath(node)
+            selected.update(ref_of(n) for n in beneath)
+            gated = [n for n in beneath if isinstance(n, Variable) and ref_of(n) in newly]
             rows.append(
                 {
                     "node": node,
@@ -263,19 +305,53 @@ class AccessChange:
                     "becomes_restricted": ref_of(node) in newly,
                     "files": sum(counts[v.pk] for v in gated),
                     "grants": grants_reaching(node),
+                    "computed_from": [],
                 }
             )
+        for vector in variables:
+            if ref_of(vector) not in selected:
+                rows.append(
+                    {
+                        "node": vector,
+                        "kind": VARIABLE,
+                        "becomes_restricted": True,
+                        "files": counts[vector.pk],
+                        "grants": grants_reaching(vector),
+                        "computed_from": [part.name for part in self.tree.restricted_parts(vector)],
+                    }
+                )
         return rows
+
+    def vectors_lost(self) -> list[dict]:
+        """Each vector some people can no longer take, because its u or v becomes Restricted and
+        their grant does not reach that one: the live grants that fall short, and those ``parts``.
+
+        Asked of a vector already Restricted too: nothing of its own changes, so :meth:`summary` has nothing to say.
+        """
+        newly = {ref_of(n) for n in self.newly_restricted}
+        lost = []
+        for vector in self.tree.vectors:
+            parts = [part for part in self.tree.restricted_parts(vector) if ref_of(part) in newly]
+            if not parts:
+                continue
+            grants = DownloadGrant.objects.live().reaching(vector)
+            enough = grants
+            for part in parts:
+                enough = enough.filter(pk__in=DownloadGrant.objects.reaching(part))
+            short = shown(grants.exclude(pk__in=enough))
+            if short:
+                lost.append({"node": vector, "parts": [part.name for part in parts], "grants": short})
+        return lost
 
     def save(self) -> int:
         """Save every node whose setting changed, through the model's own save.
 
         Saving each node, rather than an ``update()``, is what keeps this the same
         path as any other change: whatever reacts to a saved setting (the
-        bucket policy, ADR 0057 §6) sees this one too. Returns how many changed.
+        bucket policy, ADR 0057 §6) sees this one too, as one change. Returns how many changed.
         """
         changed = [n for n in self.nodes if n.download_access != self.previous[ref_of(n)]]
-        with transaction.atomic():
+        with transaction.atomic(), saved_together(changed):
             for node in changed:
                 node.save(update_fields=["download_access"])
         return len(changed)

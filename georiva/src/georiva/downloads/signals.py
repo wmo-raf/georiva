@@ -4,7 +4,8 @@ Any save of a catalog, collection or variable that moves a denied prefix (its
 setting, a collection's visibility, whether it is active, its slug, or where it sits) is measured
 first and refused when the policy would no longer fit, so neither the setting
 nor the policy changes. A save that passes rewrites the policy once its
-transaction commits, on ``georiva-default``.
+transaction commits, on ``georiva-default``. Several nodes saved as one change
+are measured as one, and rewrite it once (:func:`saved_together`).
 
 Deleting one rewrites it too, once the delete commits: a deleted node's prefix
 would otherwise keep its place in the policy's budget, and deny the files of a
@@ -21,14 +22,19 @@ Download access through ``save()``.
 """
 
 import logging
+from contextlib import contextmanager
+from contextvars import ContextVar
 
 from django.conf import settings
 from django.db import connections, transaction
 from django.db.models.signals import post_delete, pre_save
 
-from georiva.downloads.bucket_policy import PREFIX_FIELDS, measure_change
+from georiva.downloads.bucket_policy import PREFIX_FIELDS, measure_change, measure_together
 
 logger = logging.getLogger(__name__)
+
+#: The nodes being saved as one change, already measured, as ``(model, pk)``.
+_measured: ContextVar[frozenset] = ContextVar("georiva_policy_measured_together", default=frozenset())
 
 
 def _dispatch_rewrite():
@@ -41,10 +47,28 @@ def _dispatch_rewrite():
 
 
 def measure_and_schedule_rewrite(sender, instance, raw=False, update_fields=None, **kwargs):
-    if raw:
+    if raw or (sender, instance.pk) in _measured.get():
         return
     if measure_change(instance, update_fields) and settings.GEORIVA_STORAGE_BACKEND == "s3":
         transaction.on_commit(_dispatch_rewrite)
+
+
+@contextmanager
+def saved_together(nodes):
+    """Save ``nodes`` inside this and they are one change of the policy, not one each.
+
+    One at a time, a node could be refused for a state the change only passes
+    through: a collection opened before the Restricted variables in it. Raises
+    ``ValidationError``, before anything is saved, when the whole does not fit.
+    Use it in a transaction, so that no part of the change is seen alone.
+    """
+    if measure_together(nodes) and settings.GEORIVA_STORAGE_BACKEND == "s3":
+        transaction.on_commit(_dispatch_rewrite)
+    token = _measured.set(_measured.get() | {(type(node), node.pk) for node in nodes})
+    try:
+        yield
+    finally:
+        _measured.reset(token)
 
 
 _PENDING_ATTR = "_georiva_pending_policy_rewrite"

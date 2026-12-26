@@ -164,6 +164,66 @@ class DownloadLogFilterTests(DownloadLogTestCase):
         self.assertEqual(len(row_ids(response)), 3)
 
 
+class DeletedCallerTests(DownloadLogTestCase):
+    """A download by an account or key since deleted is not passed off as an anonymous one (#1083)."""
+
+    def setUp(self):
+        super().setUp()
+        DownloadLog.objects.all().delete()
+        self.login(self.member)
+
+    def record(self, **who):
+        return DownloadLog.objects.record(self.rainfall_asset, organisation=self.kenya, **who)
+
+    def test_a_deleted_accounts_download_with_a_key(self):
+        self.record(user=self.partner, api_key=self.key)
+        self.partner.delete()
+
+        response = self.log()
+
+        self.assertContains(response, "Deleted account")
+        self.assertContains(response, "Deleted key")
+        self.assertNotContains(response, "Anonymous")
+        self.assertNotContains(response, "Browser")
+
+    def test_a_deleted_accounts_download_in_a_browser(self):
+        self.record(user=self.partner)
+        self.partner.delete()
+
+        response = self.log()
+
+        self.assertContains(response, "Deleted account")
+        self.assertContains(response, "Browser")
+        self.assertNotContains(response, "Anonymous")
+
+    def test_a_deleted_key_of_an_account_still_here(self):
+        self.record(user=self.partner, api_key=self.key)
+        self.key.delete()
+
+        response = self.log()
+
+        self.assertContains(response, "<td>partner</td>", html=True)
+        self.assertContains(response, "Deleted key")
+
+    def test_an_anonymous_download_is_still_called_one(self):
+        self.record()
+
+        response = self.log()
+
+        self.assertContains(response, "Anonymous")
+        self.assertContains(response, "Browser")
+        self.assertNotContains(response, "Deleted")
+
+    def test_a_row_from_before_callers_were_kept_says_it_could_be_either(self):
+        log_download(self.rainfall_asset, self.partner, api_key=self.key)
+        self.partner.delete()
+
+        response = self.log()
+
+        self.assertContains(response, "Anonymous or deleted account")
+        self.assertContains(response, "Browser or deleted key")
+
+
 class DeletedAssetTests(DownloadLogTestCase):
     def test_a_row_stays_readable_after_its_asset_is_deleted(self):
         self.login(self.member)

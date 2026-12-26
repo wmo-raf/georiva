@@ -81,10 +81,10 @@
                             {% if row.last_requested_at %}{% blocktrans with count=row.request_count time=row.last_requested_at|date:"H:i" %}{{ count }}, last at {{ time }}{% endblocktrans %}{% else %}{{ row.request_count }}{% endif %}
                         </td>
                         <td>
-                            {% if row.user %}{{ row.user.get_username }}{% else %}<span class="gr-log-muted">{% trans "Anonymous" %}</span>{% endif %}
+                            {% if row.user %}{{ row.who }}{% else %}<span class="gr-log-muted">{{ row.who }}</span>{% endif %}
                         </td>
                         <td>
-                            {% if row.api_key %}{{ row.api_key.name }}{% else %}<span class="gr-log-muted">{% trans "Browser" %}</span>{% endif %}
+                            {% if row.api_key %}{{ row.made_with }}{% else %}<span class="gr-log-muted">{{ row.made_with }}</span>{% endif %}
                         </td>
                         <td>{{ row.catalog_slug }} / {{ row.collection_slug }}</td>
                         <td>{{ row.variable_slug }}</td>
