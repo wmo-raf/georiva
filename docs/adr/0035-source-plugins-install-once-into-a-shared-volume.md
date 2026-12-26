@@ -5,6 +5,9 @@
 > `./deploy.sh plugins` now reinstalls and restarts what mounts the volume, and the installer records what it
 > installed in `installed.json`.
 
+> **Amended for [#1085](https://github.com/wmo-raf/georiva/issues/1085).** `deploy.sh` installs a release's plugins
+> before it restarts anything; see "Installed before the restart" below.
+
 ## Status
 
 accepted
@@ -40,6 +43,19 @@ shared and nothing survives `up` recreating a container.
 - A stamp of `sha256(plugins.toml + GEORIVA_TAG)` makes an unchanged run exit at once. An upgrade or rollback changes
   the tag, which reinstalls against that release's constraints. `--force` reinstalls regardless.
 - The install is built beside the live one and swapped in, so a failed run leaves the previous install standing.
+
+**Installed before the restart (#1085).** `docker compose up` replaces the app's containers before it runs
+`georiva-plugins`, so an install that failed there left the old containers gone and the new ones never started.
+`./deploy.sh <version>` now runs the release's installer first, with `--site site-plugins/.prepared`, and puts the
+checkout and `GEORIVA_TAG` back if it fails. The one-shot in `up` finds that install, stamped for the same manifest and
+release, and swaps it in without the network.
+
+- The live `src` and `lib` are not touched before `up`: the services still running import from them, and a container that
+  restarted in between would load the new release's plugins on the old core.
+- `.prepared` is a whole site directory of its own, because `--site` is an option every released installer has. So a
+  rollback to v0.6.0 is checked the same way; that release's installer does not know `.prepared`, and installs again.
+- The live stamp is copied there first, so plugins that are up to date need no network.
+- `--force` ignores `.prepared`, and every install removes it.
 
 Settled alongside:
 

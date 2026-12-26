@@ -1,0 +1,68 @@
+{% extends "core/feeds/page/base.html" %}
+{% load i18n static wagtailadmin_tags %}
+{% comment %}
+    A feed's Collections tab (ADR 0061 §2, amended): a card for each collection it fills, to look
+    at, each opening its Collection page. Changing them is the Settings step's, which the one
+    button leads to. Context from core.views.feed_collections.
+{% endcomment %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'core/css/swatch.css' %}">
+{% endblock %}
+
+{% block tab_content %}
+    {% if manage_url %}
+        <div class="gfeed-collections__manage">
+            <a href="{{ manage_url }}" class="button button-small bicolor button--icon button-secondary">{% icon name="cog" wrapped=1 %}{% trans "Manage collections" %}</a>
+            {% if offered_count %}
+                <span class="gfeed-collections__offered">
+                    {% blocktrans trimmed count counter=offered_count %}{{ counter }} more available from this source{% plural %}{{ counter }} more available from this source{% endblocktrans %}
+                </span>
+            {% endif %}
+        </div>
+    {% endif %}
+
+    {% if cards %}
+        <ul class="gr-object-cards">
+            {% for card in cards %}
+                <li class="gr-object-card{% if card.dimmed %} gfeed-collection--dimmed{% endif %}">
+                    <h3 class="gr-object-card__name"><a href="{{ card.url }}">{{ card.name }}</a></h3>
+                    {% include "core/badges/_badges.html" with badges=card.badges %}
+                    <p class="gr-object-card__meta gfeed-collection__data" title="{{ card.latest_exact }}">
+                        {% if card.item_count %}
+                            {% blocktrans trimmed count count=card.item_count with shown=card.item_count|floatformat:"g" %}
+                                <b>{{ shown }}</b> item
+                            {% plural %}
+                                <b>{{ shown }}</b> items
+                            {% endblocktrans %}{% if card.latest %} · {{ card.latest }}{% endif %}
+                        {% else %}
+                            {% trans "no data yet" %}
+                        {% endif %}
+                    </p>
+                    {% if card.meta %}<p class="gr-object-card__meta">{{ card.meta|join:" · " }}</p>{% endif %}
+                    {% if card.variables %}
+                        <details class="gr-object-card__variables"{% if card.variables_open %} open{% endif %}>
+                            <summary>{% blocktrans count counter=card.variables|length %}{{ counter }} variable{% plural %}{{ counter }} variables{% endblocktrans %}</summary>
+                            <ul class="gfeed-collection__variables">
+                                {% for variable in card.variables %}
+                                    <li{% if not variable.is_active %} class="gfeed-collection--dimmed"{% endif %}>
+                                        <span>{{ variable.name }}{% if not variable.is_active %} <span class="gr-badge gr-badge--dashed">{% trans "inactive" %}</span>{% endif %}</span>
+                                        <span class="gr-swatch gr-swatch--still{% if not variable.swatch %} gr-swatch--none{% endif %}" role="img"
+                                              {% if variable.swatch %}style="background: {{ variable.swatch }}"{% endif %}
+                                              data-controller="w-tooltip" data-w-tooltip-content-value="{{ variable.swatch_label }}"
+                                              aria-label="{{ variable.swatch_label }}"></span>
+                                    </li>
+                                {% endfor %}
+                            </ul>
+                        </details>
+                    {% else %}
+                        <p class="gr-object-card__meta">{% trans "No variables" %}</p>
+                    {% endif %}
+                </li>
+            {% endfor %}
+        </ul>
+    {% else %}
+        <p class="gr-object-empty">{% trans "This feed fills no collection yet. Each one set up in its Settings is shown here, with its data." %}</p>
+    {% endif %}
+{% endblock %}

@@ -13,6 +13,7 @@
 {% block main_content %}
 <form method="post" action="">
     {% csrf_token %}
+    {% block form_intro %}{% endblock %}
     {% for field in form %}
         {% if field.is_hidden %}
             {{ field }}
@@ -22,8 +23,8 @@
     {% endfor %}
     <div class="gr-member-actions">
         <button type="submit" class="button bicolor button--icon">
-            {% icon name="tick" wrapped=1 %}
-            {% trans "Save" %}
+            {% icon name="check" wrapped=1 %}
+            {% block submit_label %}{% trans "Save" %}{% endblock %}
         </button>
         <a href="{{ cancel_url }}" class="button button-secondary">{% trans "Cancel" %}</a>
     </div>

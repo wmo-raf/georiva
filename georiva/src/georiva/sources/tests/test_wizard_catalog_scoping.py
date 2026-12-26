@@ -34,24 +34,7 @@ class WizardStepBase(TestCase):
         )
 
 
-class WizardCatalogScopingTests(WizardStepBase):
-    """The feed wizard never lets an operator claim another organisation's catalog.
-
-    A DataFeed derives its storage prefix from its catalog's organisation, so a
-    catalog picked across the tenant boundary would send every fetched file into
-    the other institution's ``{org}/`` prefix — misfiled server-side, which is
-    exactly what org-scoped storage exists to prevent.
-    """
-
-    def setUp(self):
-        super().setUp()
-        self.other_orgs_catalog = Catalog.objects.create(
-            organisation=make_organisation("uganda"),
-            name="Rain",
-            slug="rain",
-            file_format="geotiff",
-        )
-
+class Step1Base(WizardStepBase):
     def _step1(self, method="get", data=None):
         """Drive step 1, resolving the operator's source type to the base DataFeed.
 
@@ -76,6 +59,25 @@ class WizardCatalogScopingTests(WizardStepBase):
             if method == "post":
                 return self.client.post(url, data)
             return self.client.get(url)
+
+
+class WizardCatalogScopingTests(Step1Base):
+    """The feed wizard never lets an operator claim another organisation's catalog.
+
+    A DataFeed derives its storage prefix from its catalog's organisation, so a
+    catalog picked across the tenant boundary would send every fetched file into
+    the other institution's ``{org}/`` prefix — misfiled server-side, which is
+    exactly what org-scoped storage exists to prevent.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.other_orgs_catalog = Catalog.objects.create(
+            organisation=make_organisation("uganda"),
+            name="Rain",
+            slug="rain",
+            file_format="geotiff",
+        )
 
     def test_another_orgs_catalog_is_not_offered(self):
         response = self._step1()
@@ -105,3 +107,38 @@ class WizardCatalogScopingTests(WizardStepBase):
 
         self.assertEqual(response.status_code, 302)
         self.assertEqual(self.client.session[SESSION_KEY]["catalog_id"], self.catalog.pk)
+
+
+class NewCatalogSlugTests(Step1Base):
+    """A new catalog's slug is a segment of every key under it, so it must be one storage can use (#1075)."""
+
+    def _create(self, **data):
+        return self._step1(
+            "post",
+            {
+                "catalog_mode": "create",
+                "new_catalog_name": "የዝናብ መጠን",
+                "new_catalog_slug": "",
+                "new_catalog_format": "geotiff",
+                **data,
+            },
+        )
+
+    def test_a_name_that_makes_no_slug_is_refused_and_kept_on_the_page(self):
+        response = self._create()
+
+        self.assertContains(response, "The slug must be")
+        self.assertContains(response, 'value="የዝናብ መጠን"')
+        self.assertNotContains(response, 'value="chirps"')
+        self.assertNotIn(SESSION_KEY, self.client.session)
+
+    def test_a_slug_storage_cannot_use_is_refused(self):
+        for slug in ("rain/fall", "rain fall", "ዝናብ", "r" * 101):
+            with self.subTest(slug):
+                self.assertContains(self._create(new_catalog_slug=slug), "The slug must be")
+
+    def test_a_name_in_any_script_is_accepted_with_a_slug(self):
+        response = self._create(new_catalog_slug="rainfall")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.client.session[SESSION_KEY]["new_catalog_slug"], "rainfall")

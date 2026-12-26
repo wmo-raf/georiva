@@ -92,15 +92,20 @@ the same arrangement for timeseries. (C) remains as the `compute_boundary_stats`
    under the same limits and keeping the same rows (#993). Choosing the surface's Area map view is the trigger there,
    for the latest Item, as picking a level is on the item page; so is each press of its arrows to another time, which
    wait until that time is drawn. Its Raster view computes nothing. A fit works whatever the Collection's visibility.
-   The preview map needs the area map's tiles, which an internal or inactive Collection has served to nobody, so it is
-   offered none.
+   The preview map needs the area map's tiles, which an internal or inactive Collection has served to nobody, nor has a
+   Variable switched off (#1080), so it is offered none.
 
 7. **Rows older than their asset do not count.** An asset rewritten since its rows were computed is computed again when
    next viewed, as a harvest's recovery already judges them (#717).
 
 8. **Both ways write the same rows** in `BoundaryZonalStats`, through the same computation. Martin is unchanged.
 
-9. **The sweep for missing statistics and a harvest's recovery act only on *on arrival* Collections.**
+9. **The sweep for missing statistics and a harvest's recovery act only on *on arrival* Collections.** Both ask whether
+   an asset has a row for the boundary loaded last at each level (#1074). Any row at the level used to do, so a country
+   loaded again, whose rows went with its old boundaries, stayed without them beside a country that had its own. A load
+   that replaces boundaries also starts `restore_boundary_stats`, which goes once through the whole archive of those
+   Collections, newest first, a batch at a time: the sweep looks back 7 days only. It computes what was owed before
+   (§4), so it is no backfill.
 
 10. **Switching Off hides the area map and keeps the rows**, so switching back is immediate. Rows still go with their
     Items, and forecast retention still prunes them. Work already queued for a Collection that has left *on arrival*
@@ -141,7 +146,8 @@ the same arrangement for timeseries. (C) remains as the `compute_boundary_stats`
     - The Area statistics tab says how many areas of each level loaded are too small, ticked or not, so that a level can
       be judged before it is chosen. It stops nothing. It counts them on the grid of the Collection's newest Item, each
       time the tab is opened (0.2 s for Kenya's three levels). A harvested Item, virtual ones included, does not record
-      its grid, so there it counts the statistics computed, and says nothing of a level that has none yet.
+      its grid, so there it counts the statistics computed, and says nothing of a level that has none yet. Where that
+      Item's Assets are on several grids, it counts on the coarsest (#1074).
     - Rows computed before this stay blank until they are computed again: the command's `--overwrite` does it for COGs.
       A virtual forecast's are computed again only when its Asset changes; its later times are right from the start.
 

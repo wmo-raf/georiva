@@ -26,7 +26,7 @@
         <h2 class="w-label-1">{% blocktrans with name=selected.name %}Start “{{ name }}” over{% endblocktrans %}</h2>
         <p class="help-text">
             {% trans "Whichever start you pick replaces this style's stops and how it was made. Its name, tab and default status stay." %}
-            <a href="{{ form_url }}?style={{ selected.slug }}">{% trans "Cancel" %}</a>
+            <a href="{{ cancel_url }}">{% trans "Cancel" %}</a>
         </p>
     {% else %}
         <h2 class="w-label-1">{% trans "Start a new style" %}</h2>
@@ -59,12 +59,14 @@
                 {% comment %}
                     This style's editor, empty and custom. A form, not a link, so
                     it asks first like the other starts; submitting it is guarded
-                    like any form, against unsaved range edits.
+                    like any form, against unsaved range edits. Its fields replace
+                    the query of its action, so the way back is one of them.
                 {% endcomment %}
                 <form method="get" action="{{ form_url }}"
                       data-confirm="{% trans 'Start this style over from scratch? Saving the empty table you get replaces its stops, and drops its ramp or template.' %}">
                     <input type="hidden" name="style" value="{{ selected.slug }}">
                     <input type="hidden" name="start" value="{{ start_values.scratch }}">
+                    {% if return_url %}<input type="hidden" name="next" value="{{ return_url }}">{% endif %}
                     <button type="submit" class="button button-secondary">{% trans "Start from scratch" %}</button>
                 </form>
                 <p class="help-text">{% trans "Nothing changes until you save, and a style needs at least one stop." %}</p>

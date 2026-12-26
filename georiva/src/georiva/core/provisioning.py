@@ -32,12 +32,50 @@ def catalog_slug_taken(organisation, slug):
     return Catalog.objects.filter(organisation=organisation, slug=slug).exists()
 
 
+def slug_is_valid(model, slug) -> bool:
+    """Whether ``slug`` can be the slug of a new ``model`` row: not empty, and what its field allows.
+
+    A slug is a segment of every storage key and serving address under it, and creating a
+    row validates nothing, so a wizard asks here first. A name in a script ``slugify`` has
+    no letters for (Amharic, Arabic) makes an empty one.
+    """
+    from django.core.exceptions import ValidationError
+
+    try:
+        model._meta.get_field("slug").clean(slug, None)
+    except ValidationError:
+        return False
+    return True
+
+
+def unit_with_symbol(symbol: str):
+    """The Unit ``symbol`` names, or ``None``: the one with that very symbol, else one with it
+    in another case ("Dimensionless"), unless the case is the unit's size (Mm is not mm)."""
+    from georiva.core.models import Unit
+
+    exact = Unit.objects.filter(symbol=symbol).first()
+    return exact or _of_the_same_size(Unit.objects.filter(symbol__iexact=symbol), symbol)
+
+
+def _unit_with_name(symbol: str):
+    """The Unit whose display name is ``symbol``, in any case but one that is another size, or ``None``."""
+    from georiva.core.models import Unit
+
+    return _of_the_same_size(Unit.objects.filter(name__iexact=symbol), symbol)
+
+
+def _of_the_same_size(units, symbol):
+    from georiva.core.unit_utils import differ_in_size
+
+    return next((unit for unit in units if not differ_in_size(symbol, unit.symbol)), None)
+
+
 def resolve_unit(symbol: str):
     """
     Resolve a Unit from a loose symbol, creating it if necessary.
 
-    Matching is deliberately forgiving: case-insensitive on symbol (plugins may
-    say "Dimensionless" where the DB stores "dimensionless"), then
+    Matching is deliberately forgiving: case-insensitive on symbol
+    (:func:`unit_with_symbol`), then
     case-insensitive on display name (some plugins pass the name rather than
     the pint symbol). Safe under concurrent creation.
     """
@@ -45,11 +83,7 @@ def resolve_unit(symbol: str):
 
     from georiva.core.models import Unit
 
-    unit = Unit.objects.filter(symbol__iexact=symbol).first()
-    if unit:
-        return unit
-
-    unit = Unit.objects.filter(name__iexact=symbol).first()
+    unit = unit_with_symbol(symbol) or _unit_with_name(symbol)
     if unit:
         return unit
 
@@ -59,7 +93,7 @@ def resolve_unit(symbol: str):
         return unit
     except IntegrityError:
         # Concurrent worker created the same unit; re-fetch it.
-        return Unit.objects.filter(symbol__iexact=symbol).first() or Unit.objects.filter(name__iexact=symbol).first()
+        return unit_with_symbol(symbol) or _unit_with_name(symbol)
 
 
 def build_source_block(block_type: str, source_name: str, vertical_dimension: str = "", vertical_value=None) -> dict:

@@ -35,6 +35,7 @@ from itertools import islice
 from urllib.parse import urlsplit
 
 from georiva.core.selection import chooses, split_field_key
+from georiva.core.values.longitudes import CROSSES_180
 
 from .asset_hosts import (
     AssetHostAllowlist,
@@ -107,6 +108,8 @@ class Shape(StrEnum):
     EMPTY = "empty"
     NO_RASTERS = "no-rasters"
     UNTIMED = "untimed"
+    #: Image files read, on a grid places would be missed on.
+    UNPLACED_RASTERS = "unplaced-rasters"
 
 
 #: Why each other shape cannot be harvested, for an operator. No word here is
@@ -152,6 +155,7 @@ _REASONS = {
     Shape.EMPTY: "This collection lists no items.",
     Shape.NO_RASTERS: "This collection's items carry no GeoTIFF image files.",
     Shape.UNTIMED: "This collection's items carry no time GeoRiva can use.",
+    Shape.UNPLACED_RASTERS: "GeoRiva cannot show this collection's image files",
 }
 
 
@@ -363,6 +367,9 @@ class SurveyedArray:
     #: statistic, a level — as `{"name", "values", "unit"}`, in its own order.
     #: A Variable mapped from it names one of `values` for each: its Selection (#830).
     selectable: list[dict] = field(default_factory=list)
+    #: Refused for one thing only: its map crosses the 180° line. A feed set up
+    #: before that was refused reads it as it is stored, and goes on (#1077).
+    crosses_180: bool = False
 
     @property
     def offered(self) -> bool:
@@ -385,12 +392,17 @@ class SurveyedStore:
     #: The region of each of those that needs one to be read, where it could be
     #: found. One that needs a region and has none here cannot be read from.
     chunk_regions: dict[str, str] = field(default_factory=dict)
-    #: Its fields, offered or not; empty unless the store was accepted.
+    #: Its fields, offered or not; empty where the store was refused before they were looked at.
     arrays: list[SurveyedArray] = field(default_factory=list)
 
     @property
     def offered(self) -> list[SurveyedArray]:
         return [array for array in self.arrays if array.offered]
+
+    @property
+    def crossing(self) -> set[str]:
+        """The paths of those refused only for crossing the 180° line."""
+        return {array.path for array in self.arrays if array.crosses_180}
 
     @property
     def has_runs(self) -> bool:
@@ -423,6 +435,13 @@ class CollectionSurvey:
     def accepted(self) -> bool:
         """Whether GeoRiva can show it."""
         return self.harvestable
+
+    @property
+    def reached_by_reading(self) -> bool:
+        """Whether the verdict rests on the files or the store themselves, read.
+        One on a store that did not open may be a brief failure of its host, so
+        it is no reason to stop a feed that reads it (#1077)."""
+        return self.shape is not Shape.NEEDS_ACCOUNT and (self.axes is None or self.axes.access is not Access.NOT_READ)
 
     @property
     def proposed_locations(self) -> list[FileLocation]:
@@ -570,12 +589,16 @@ def survey_collection(
     catalog_url: str,
     collection_id: str,
     *,
+    store_href: str = "",
     progress: Callable[[str], None] = _silent,
 ) -> CollectionSurvey:
     """How `collection_id` is organised and whether it can be harvested.
+    `store_href` is the store of the feed that asks, if one does: it tells the
+    feed's collection from another that has come to share its id (#1077).
 
-    Raises `UpstreamUnreachable` when the catalog's root or the collection's
-    items cannot be listed, and `UpstreamTimedOut` when the Upstream did not
+    Raises `UpstreamUnreachable` when the catalog's root, the collection's
+    items, or its own document where the verdict rests on it, cannot be
+    read, and `UpstreamTimedOut` when the Upstream did not
     answer in time — its store included: a wait is worth trying again, and is
     no verdict. Everything else about its files is reported, not raised.
 
@@ -585,7 +608,7 @@ def survey_collection(
     if not upstream.describe_root().is_api:
         # A catalog of plain files cannot list items by time, so only a store in it can be read at all.
         progress(READING_COLLECTION)
-        described = upstream.describe_collection(collection_id)
+        described = upstream.describe_collection(collection_id, store_href)
         if described is not None and (found := _survey_store(upstream, catalog_url, described, progress=progress)):
             return found
         # Two things are wrong at once with a store that describes nothing, in a
@@ -627,6 +650,9 @@ def survey_collection(
         assets = list(pool.map(lambda found: _survey_asset(*found, upstream), located))
     locations = places.locations(assets)
     if not any(asset.readable for asset in assets):
+        if why := next((asset.problem for asset in assets if asset.misplaced), ""):
+            reason = f"{_REASONS[Shape.UNPLACED_RASTERS]}: {why}."
+            return CollectionSurvey(Shape.UNPLACED_RASTERS, reason, sampled, assets, locations)
         problem = next((asset.problem for asset in assets if asset.problem), "")
         reason = f"{_REASONS[Shape.NEEDS_ACCOUNT]} ({problem})" if problem else _REASONS[Shape.NEEDS_ACCOUNT]
         return CollectionSurvey(Shape.NEEDS_ACCOUNT, reason, sampled, assets, locations)
@@ -732,18 +758,18 @@ def _survey_store(
     # Every store asset's declaration counts: the `s3://` twin often carries what the `https` one leaves out.
     declared = sorted({_as_prefix(place) for other in described.assets.values() for place in other.chunk_locations})
     places = _Places(upstream, catalog_url)
-    location, href = places.of(asset.href)
+    location, href, refusal = places.of(asset.href)
 
     def verdict(shape, reason, axes, *, readable=False, problem="", **store):
-        here = FileLocation(location.host, location.bucket, location.own, readable, location.problem or problem)
+        here = FileLocation(location.host, location.bucket, location.own, readable, refusal or problem)
         said = SurveyedStore(href=href, chunk_locations=declared, **store)
-        error = location.problem or (probe.detail if probe else "")
+        error = refusal or (probe.detail if probe else "")
         details = {"address": href, "error": error, "found": axes.summary()}
         details = {key: value for key, value in details.items() if value}
         return CollectionSurvey(shape, reason, sampled, locations=[here], store=said, axes=axes, details=details)
 
     # Judged as a harvest will judge it, and never opened anywhere that judgement refuses.
-    probe, why_not_read = None, location.problem
+    probe, why_not_read = None, refusal
     if not why_not_read:
         progress(OPENING_STORE)
         probe = upstream.describe_store(href)
@@ -756,7 +782,7 @@ def _survey_store(
             why_not_read = probe.problem or "it could not be opened"
     read = not why_not_read
     if read:
-        cube = _as_the_store_says(cube, probe.chunking, held=probe.codecs.keys())
+        cube = _as_the_store_says(cube, probe.chunking, held=probe.codecs.keys(), why_misplaced=probe.why_misplaced)
 
     shape, fields, shape_said = _store_shape(cube)
     if shape is StoreShape.UNKNOWN and not read:
@@ -776,12 +802,12 @@ def _survey_store(
 
     # Every axis is accepted: what is left is which of its arrays can be shown (ADR 0044 §8).
     arrays = _store_arrays(cube)
+    progress(FINDING_PLACES)
+    store.update(arrays=arrays, chunk_regions=_chunk_regions(upstream, declared))
     if not any(array.offered for array in arrays):
         why = "; ".join(dict.fromkeys(array.reason for array in arrays))
         return verdict(Shape.UNMAPPABLE_STORE, f"{_REASONS[Shape.UNMAPPABLE_STORE]} {why}", axes, **store)
-    progress(FINDING_PLACES)
-    regions = _chunk_regions(upstream, declared)
-    return verdict(Shape.MAP_STORE, "", axes, **store, arrays=arrays, chunk_regions=regions)
+    return verdict(Shape.MAP_STORE, "", axes, **store)
 
 
 def _format_of(probe, named: list[str]) -> dict:
@@ -891,6 +917,8 @@ def _store_arrays(cube: UpstreamCube) -> list[SurveyedArray]:
                 axes=[] if reason else axes,
                 reason=reason,
                 selectable=[] if reason else selectable,
+                # The last thing an array is refused for: there is no other reason beside it.
+                crosses_180=reason == _sentence(CROSSES_180),
             )
         )
     # One store, one window: where a forecast's fields and plain time steps sit together, the forecast's are offered.
@@ -911,14 +939,22 @@ def store_fields(cube: UpstreamCube, keys: Iterable[str]) -> list[StoreField]:
     has one — that is still a field a Variable can be mapped from, with which
     of its axes is which: what a harvest asks a store about. One the cube no
     longer offers is left out: an array it no longer offers, or a Selection
-    that does not choose one of the values it lists for each extra axis (#830)."""
+    that does not choose one of the values it lists for each extra axis (#830).
+
+    `cube` is the collection's, and its word on layout is not taken (ADR 0052):
+    its chunking is left out, and each field says the order the collection gives
+    its axes in, for whoever opens the store to put right. Only the arrays asked
+    for are judged, since the store may hold none of the others (#1077)."""
+    keys = list(keys)
+    asked = {path: cube.arrays[path] for path, _ in map(split_field_key, keys) if path in cube.arrays}
+    cube = replace(cube, arrays={path: replace(array, chunks=None) for path, array in asked.items()})
     offered = {array.path: array for array in _store_arrays(cube) if array.offered}
     fields = []
     for key in keys:
         path, selection = split_field_key(key)
         array = offered.get(path)
         if array is not None and _selects(array, dict(selection)):
-            fields.append(StoreField(path, tuple(array.axes), selection))
+            fields.append(StoreField(path, tuple(array.axes), selection, cube.arrays[path].dimensions))
     return fields
 
 
@@ -959,7 +995,13 @@ def _axes(array: CubeArray, cube: UpstreamCube, horizontal: dict[str, str]) -> t
 
     An extra axis — neither time nor the grid — is read at one of its values
     (#830): it is offered where the collection lists its values and the store
-    keeps one map per value, else refused by what it is."""
+    keeps one map per value, else refused by what it is.
+
+    An array that keeps several steps, or several values of an extra axis, in
+    one file (a shard) is refused: which of them a file holds is not known
+    from its key, which is all a harvest asks (#1077). So is one whose axes the
+    store does not name, or it and its collection do not agree on, and one on a grid that places
+    would be missed on."""
     axes, times, selectable = [], [], []
     for position, name in enumerate(array.dimensions):
         dimension = cube.dimensions.get(name)
@@ -968,12 +1010,17 @@ def _axes(array: CubeArray, cube: UpstreamCube, horizontal: dict[str, str]) -> t
                 return [], "It is on a projected grid.", []
             axes.append(horizontal[name])
         elif (dimension is not None and dimension.kind == "temporal") or name.lower() in _STEP_NAMES:
+            if array.shards and array.shards[position] != 1:
+                return [], "It keeps several time steps in one file, which GeoRiva cannot read yet.", []
             times.append(position)
             axes.append("time")
         elif dimension is not None and dimension.values is not None and name not in _PARTS:
             if array.chunks is not None and len(array.chunks) == len(array.dimensions) and array.chunks[position] != 1:
                 said = name.replace("_", " ")
                 return [], f"It keeps every {said} of a map together, so one cannot be shown alone.", []
+            if array.shards and array.shards[position] != 1:
+                said = name.replace("_", " ")
+                return [], f"It keeps several {said} values in one file, which GeoRiva cannot read yet.", []
             axes.append(name)
             unit = dimension.unit if dimension.unit != "1" else ""
             selectable.append({"name": name, "values": list(dimension.values), "unit": unit})
@@ -989,7 +1036,18 @@ def _axes(array: CubeArray, cube: UpstreamCube, horizontal: dict[str, str]) -> t
         run = _run_axis(array, cube, times)
         for position in times:
             axes[position] = "run" if position == run else "step"
+    if array.unnamed:
+        return [], "The store does not name what it is divided by, so GeoRiva cannot place its maps.", []
+    if array.disputed:
+        said = ", ".join(f"“{name}”" for name in array.disputed)
+        return [], f"Its collection and the store disagree on what it is divided by ({said}).", []
+    if array.why_misplaced:
+        return [], _sentence(array.why_misplaced), []
     return axes, "", selectable
+
+
+def _sentence(why: str) -> str:
+    return f"{why[:1].upper()}{why[1:]}."
 
 
 def _run_axis(array: CubeArray, cube: UpstreamCube, times: list[int]) -> int:
@@ -1007,10 +1065,11 @@ def _run_axis(array: CubeArray, cube: UpstreamCube, times: list[int]) -> int:
     return dated[0] if len(dated) == 1 else times[0]
 
 
-def _as_the_store_says(cube: UpstreamCube, chunking: dict[str, StoreChunking], *, held) -> UpstreamCube:
+def _as_the_store_says(cube: UpstreamCube, chunking: dict[str, StoreChunking], *, held, why_misplaced) -> UpstreamCube:
     """`cube` with what the store itself says in place of what the collection
     published: which of its arrays the store holds (`held`), each one's
-    chunking, and each dimension's size (ADR 0052 §1). What kind each dimension
+    chunking, each dimension's size, and why an array's maps would be
+    `why_misplaced` (ADR 0052 §1). What kind each dimension
     is stays the collection's to say, and so do the names it is known by
     wherever the store names it otherwise; an array the store says nothing
     readable of keeps the collection's word."""
@@ -1019,6 +1078,8 @@ def _as_the_store_says(cube: UpstreamCube, chunking: dict[str, StoreChunking], *
         if path not in held:
             continue
         said = chunking.get(path)
+        unnamed = said is not None and not said.dimensions
+        array = replace(array, why_misplaced=why_misplaced.get(path, ""), unnamed=unnamed)
         named = said.dimensions if said else ()
         unknown = not named or not set(named) <= cube.dimensions.keys()
         if said and unknown and len(array.dimensions) == len(said.shape):
@@ -1026,7 +1087,8 @@ def _as_the_store_says(cube: UpstreamCube, chunking: dict[str, StoreChunking], *
         if not said or not named:
             arrays[path] = array
             continue
-        arrays[path] = replace(array, dimensions=named, chunks=said.chunks)
+        disputed = tuple(sorted(set(named) ^ set(array.dimensions)))
+        arrays[path] = replace(array, dimensions=named, chunks=said.chunks, shards=said.shards, disputed=disputed)
         for name, size in zip(named, said.shape, strict=True):
             sizes.setdefault(name, size)
     dimensions = {name: replace(d, size=sizes.get(name, d.size)) for name, d in cube.dimensions.items()}
@@ -1097,23 +1159,31 @@ def _samples(items, rasters):
 
 
 class _Places:
-    """The places a collection's files live, each worked out and judged once."""
+    """The places a collection's files live, each worked out once and its host
+    looked up once. An address is judged by itself: how one file's is spelled
+    says nothing of the others kept beside it (#1077)."""
 
     def __init__(self, upstream, catalog_url: str):
         self.upstream = upstream
         self.own_host = (urlsplit(catalog_url).hostname or "").lower()
         self._found: dict[str, FileLocation] = {}
+        self._allowlists: dict[str, AssetHostAllowlist] = {}
 
-    def of(self, href: str) -> tuple[FileLocation, str]:
-        """The place `href` is in, and `href` as a harvest would store it."""
+    def of(self, href: str) -> tuple[FileLocation, str, str]:
+        """The place `href` is in, `href` as a harvest would store it, and why
+        that may not be opened: empty when it may."""
         bucket = s3_bucket_of(href)
         name = f"s3://{bucket}" if bucket is not None else self._host(href)
         if name not in self._found:
             self._found[name] = self._locate(href, bucket)
+            # Judged as a harvest will judge it, before anything is opened there.
+            self._allowlists[name] = AssetHostAllowlist(
+                {self._found[name].host}, allow_http=False, resolve=self.upstream.resolve_host
+            )
         location = self._found[name]
         if location.bucket and location.host:
             href = PinnedBuckets({location.bucket: location.host}).locate(href)
-        return location, href
+        return location, href, location.problem or self._allowlists[name].refusal(href) or ""
 
     @staticmethod
     def _host(href: str) -> str:
@@ -1130,12 +1200,9 @@ class _Places:
                 return FileLocation(
                     host="", bucket=bucket, problem="the bucket's public address could not be worked out"
                 )
-            located = PinnedBuckets({bucket: host}).locate(href)
         else:
-            host, located = (urlsplit(href).hostname or "").lower(), href
-        # Judged as a harvest will judge it, before anything is opened there.
-        refusal = AssetHostAllowlist({host}, allow_http=False, resolve=self.upstream.resolve_host).refusal(located)
-        return FileLocation(host=host, bucket=bucket or "", own=host == self.own_host, problem=refusal or "")
+            host = (urlsplit(href).hostname or "").lower()
+        return FileLocation(host=host, bucket=bucket or "", own=host == self.own_host)
 
     def locations(self, assets: list[SurveyedAsset]) -> list[FileLocation]:
         """Every place found, each with whether a file there could be read."""
@@ -1155,18 +1222,24 @@ class _Places:
 class _Located(SurveyedAsset):
     #: The place this asset's file is in, as `_Places` holds it.
     location: FileLocation | None = None
+    #: Whether its file was read, and is on a grid that places would be missed on.
+    misplaced: bool = False
 
 
-def _survey_asset(key: str, asset: UpstreamAsset, location: FileLocation, href: str, upstream) -> _Located:
+def _survey_asset(
+    key: str, asset: UpstreamAsset, location: FileLocation, href: str, refusal: str, upstream
+) -> _Located:
     said = {"key": key, "title": asset.title, "unit": asset.unit, "nodata": asset.nodata, "location": location}
-    if location.problem:
-        return _Located(**said, problem=location.problem)
+    if refusal:
+        return _Located(**said, problem=refusal)
 
     stats = asset.statistics
     lifted = stats is not None and stats.minimum is not None and stats.maximum is not None
     probe = upstream.probe_asset(href, estimate_range=not lifted)
     if not probe.readable:
         return _Located(**said, href=href, problem=probe.problem or "the file could not be read")
+    if probe.why_misplaced:
+        return _Located(**said, href=href, problem=probe.why_misplaced, misplaced=True)
 
     if lifted:
         low, high, source = stats.minimum, stats.maximum, "upstream"

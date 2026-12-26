@@ -9,7 +9,7 @@ STAC hierarchy:
               └── Assets (for that variable only)
 
 Each GeoRiva Variable becomes a STAC Collection.
-STAC Collection ID = {collection.slug}/{variable.slug}
+STAC Collection ID = {catalog.slug}/{collection.slug}/{variable.slug} (ADR 0072)
 STAC Collection URL = /collections/{catalog.slug}/{collection.slug}/{variable.slug}
 
 If a GeoRiva Collection has 4 variables, it appears as 4 STAC Collections.
@@ -23,6 +23,9 @@ from datetime import timedelta
 
 from rest_framework import serializers
 
+from georiva.core import raster_crs
+from georiva.core.grids import several_grids
+from georiva.core.lead_times import iso_duration
 from georiva.core.machine_plane import titiler_encoded_preview_url, titiler_preview_url
 from georiva.core.machine_plane.colour_table import as_colormap, colour_table, encoding_curve, render_expression
 from georiva.core.machine_plane.render_contract import render_contract
@@ -30,7 +33,8 @@ from georiva.core.models import Asset, Variable, visible_q
 from georiva.core.utils import get_base_stac_api_url, get_full_url_by_request
 from georiva.downloads.access import is_gated, is_restricted
 from georiva.geoprocessing import slots
-from georiva.stac.ids import stac_item_id
+from georiva.stac.ids import stac_collection_id, stac_item_id
+from georiva.stac.paging import next_link
 
 #: The standard Render extension (ADR 0023): named styles are discovered
 #: through `renders`, which STAC Browser and Titiler-based clients already
@@ -82,6 +86,15 @@ def download_auth_schemes() -> dict:
         },
     }
 
+
+#: The context key a list of collections puts their Items' CRSs under, asked in one query.
+ITEM_CRS = "_item_crs"
+
+#: The context key telling an asset of an Item on several grids to say its own.
+OWN_GRID = "_own_grid"
+
+#: The context key under which a page keeps, by Item, whether its assets are on several grids: asked once an Item.
+SEVERAL_GRIDS = "_several_grids"
 
 #: The formats of a data asset: what an Item's data entry and a render can name.
 DATA_FORMATS = (Asset.Format.COG, Asset.Format.GEOTIFF, Asset.Format.ZARR)
@@ -254,6 +267,15 @@ class STACAssetSerializer(serializers.Serializer):
                 }
             data["raster:bands"] = [band]
 
+        # Projection extension: where the Item's assets are on several grids, each says its own; else the Item does.
+        grid = instance.grid if self.context.get(OWN_GRID) else None
+        if grid is not None:
+            across, down = grid.resolution
+            data["proj:epsg"] = raster_crs.epsg(grid.crs)
+            data["proj:wkt2"] = raster_crs.wkt(grid.crs)
+            data["proj:shape"] = [grid.height, grid.width]
+            data["proj:transform"] = [across, 0, grid.bounds[0], 0, -down, grid.bounds[3]]
+
         # File extension
         if instance.file_size:
             data["file:size"] = instance.file_size
@@ -272,8 +294,8 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
     """
     Serializes GeoRiva Item to STAC Item format.
 
-    Expects context to include 'variable' — only assets for that variable
-    are included in the output.
+    Expects context to include 'variable', which the document is served under:
+    only its assets are included in the output.
     """
 
     type = serializers.SerializerMethodField()
@@ -288,7 +310,7 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
     collection = serializers.SerializerMethodField()
 
     def _get_variable(self):
-        return self.context.get("variable")
+        return self.context["variable"]
 
     def get_type(self, obj):
         return "Feature"
@@ -305,26 +327,23 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         ]
         if obj.is_forecast:
             extensions.append("https://stac-extensions.github.io/forecast/v0.1.0/schema.json")
-        variable = self._get_variable()
-        if variable is not None and variable.styles.all():
+        if self._get_variable().styles.all():
             extensions.append(RENDER_EXTENSION_SCHEMA)
         if self._has_restricted_asset(obj):
             extensions.append(AUTHENTICATION_EXTENSION_SCHEMA)
         return extensions
 
     def _served_assets(self, obj):
-        """The Item's assets this document carries: the context Variable's, or all.
+        """The Item's assets this document carries: the context Variable's.
 
         Each is handed the context Variable itself, which arrived with its
         collection and catalog, so asking an asset's Download access reads no row.
         """
         variable = self._get_variable()
         for asset in obj.assets.all():
-            if variable is not None:
-                if asset.variable_id != variable.id:
-                    continue
+            if asset.variable_id == variable.id:
                 asset.variable = variable
-            yield asset
+                yield asset
 
     def _has_restricted_asset(self, obj) -> bool:
         return any(is_restricted(asset) for asset in self._served_assets(obj))
@@ -332,11 +351,29 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
     def get_id(self, obj):
         return stac_item_id(obj)
 
+    def _several_grids(self, obj) -> bool:
+        """Whether the Item's assets are on several grids: then none of what it says of one is said here."""
+        asked = self.context.setdefault(SEVERAL_GRIDS, {})
+        if obj.pk not in asked:
+            asked[obj.pk] = several_grids(obj)
+        return asked[obj.pk]
+
+    def _extent(self, obj) -> list | None:
+        """The area of the assets this document carries, where the Item's are on several grids; else the Item's.
+        The encoded texture of an asset is laid over it."""
+        if not self._several_grids(obj):
+            return obj.bounds
+        extents = [extent for asset in self._served_assets(obj) if (extent := asset.extent)]
+        if not extents:
+            return obj.bounds
+        west, south, east, north = zip(*extents, strict=True)
+        return [min(west), min(south), max(east), max(north)]
+
     def get_geometry(self, obj):
         if obj.geometry:
             return obj.geometry
-        if obj.bounds:
-            west, south, east, north = obj.bounds
+        if bounds := self._extent(obj):
+            west, south, east, north = bounds
             return {
                 "type": "Polygon",
                 "coordinates": [
@@ -352,22 +389,19 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         return None
 
     def get_bbox(self, obj):
-        return obj.bounds
+        return self._extent(obj)
 
     def get_properties(self, obj):
         variable = self._get_variable()
-        variable_name = variable.name if variable else obj.collection.name
         time_resolution = obj.collection.time_resolution or ""
         slot = obj.calendar_slot
         time_label = obj.display_time(time_resolution)
         if obj.is_forecast:
             ref_label = obj.reference_time.strftime("%d %b %Y %H:%M")
-            title = f"{variable_name} (Ref {ref_label}) (Valid {time_label})"
+            title = f"{variable.name} (Ref {ref_label}) (Valid {time_label})"
         else:
-            title = f"{variable_name} ({time_label})"
-        description = (variable.description if variable and variable.description else None) or (
-            obj.collection.description or None
-        )
+            title = f"{variable.name} ({time_label})"
+        description = variable.description or obj.collection.description or None
         if slot:
             # A normal over a baseline is of no one date: its Item's time is a storage key only (ADR 0066 §17).
             start_dt, end_dt = (moment.isoformat() for moment in slots.baseline_span(slot[1]))
@@ -388,24 +422,23 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         # Forecast extension
         if obj.is_forecast:
             props["forecast:reference_datetime"] = obj.reference_time.isoformat()
-            if obj.horizon_hours is not None:
-                props["forecast:horizon"] = f"PT{int(obj.horizon_hours)}H"
+            props["forecast:horizon"] = iso_duration(obj.horizon)
 
-        # Projection extension
-        if obj.width and obj.height:
-            props["proj:shape"] = [obj.height, obj.width]
-        if obj.crs:
-            props["proj:epsg"] = self._parse_epsg(obj.crs)
-            props["proj:wkt2"] = self._crs_to_wkt2(obj.crs)
-        if obj.resolution_x and obj.resolution_y:
-            props["proj:transform"] = self._build_transform(obj)
+        # Projection extension; on each asset instead where they are on several grids (``STACAssetSerializer``).
+        if not self._several_grids(obj):
+            if obj.width and obj.height:
+                props["proj:shape"] = [obj.height, obj.width]
+            if obj.crs:
+                props["proj:epsg"] = raster_crs.epsg(obj.crs)
+                props["proj:wkt2"] = raster_crs.wkt(obj.crs)
+            if obj.resolution_x and obj.resolution_y:
+                props["proj:transform"] = self._build_transform(obj)
 
         # Render extension — the same names the parent collection's
         # `renders` enumerates, without repeating its colormaps.
-        if variable is not None:
-            renders = build_style_renders(variable, with_colormap=False, asset_key=self._data_asset_key(obj, variable))
-            if renders:
-                props["renders"] = renders
+        renders = build_style_renders(variable, with_colormap=False, asset_key=self._data_asset_key(obj, variable))
+        if renders:
+            props["renders"] = renders
 
         # Authentication extension: what opens a restricted asset's href (ADR 0057 §5).
         if self._has_restricted_asset(obj):
@@ -480,38 +513,16 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
 
         return None, None
 
-    def _parse_epsg(self, crs: str) -> int | None:
-        if crs and crs.upper().startswith("EPSG:"):
-            try:
-                return int(crs.split(":")[1])
-            except (ValueError, IndexError):
-                pass
-        return None
-
-    def _crs_to_wkt2(self, crs: str) -> str | None:
-        try:
-            from rasterio.crs import CRS
-
-            return CRS.from_user_input(crs).to_wkt()
-        except Exception:
-            return None
-
     def _build_transform(self, obj) -> list | None:
-        if obj.bounds and obj.resolution_x:
-            west, south, east, north = obj.bounds
+        if obj.grid_bounds and obj.resolution_x:
+            west, south, east, north = obj.grid_bounds
             return [obj.resolution_x, 0, west, 0, -abs(obj.resolution_y), north]
         return None
 
     def get_links(self, obj):
         base_url = self._get_base_url()
-        variable = self._get_variable()
-        catalog_slug = obj.collection.catalog.slug
-        collection_slug = obj.collection.slug
-        variable_slug = variable.slug if variable else collection_slug
-        item_id = self.get_id(obj)
-
-        collection_url = f"{base_url}collections/{catalog_slug}/{collection_slug}/{variable_slug}/"
-        item_url = f"{collection_url}items/{item_id}/"
+        collection_url = f"{base_url}collections/{self.get_collection(obj)}/"
+        item_url = f"{collection_url}items/{self.get_id(obj)}/"
 
         return [
             {"rel": "self", "href": item_url, "type": "application/geo+json"},
@@ -524,16 +535,17 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         """Only include assets for the context variable."""
         variable = self._get_variable()
         assets = {}
+        context = {**self.context, OWN_GRID: self._several_grids(obj)}
 
         for asset in self._served_assets(obj):
             key = f"{asset.variable.slug}_{asset.format}" if asset.format else asset.variable.slug
-            assets[key] = STACAssetSerializer(asset, context=self.context).data
+            assets[key] = STACAssetSerializer(asset, context=context).data
 
         # Computed assets from Titiler — derived on demand, never stored
         # (ADR 0021): the colorized thumbnail and the value-encoded texture
         # WeatherLayers unscales client-side. Drawn from a data asset, so an
         # Item holding none (a product's GeoJSON areas) offers neither.
-        if variable and self._data_asset_key(obj, variable):
+        if self._data_asset_key(obj, variable):
             request = self.context.get("request")
             thumb_href = self._build_thumbnail_href(obj, variable, request)
             if thumb_href:
@@ -575,10 +587,7 @@ class STACItemSerializer(serializers.Serializer, STACBaseURLMixin):
         return path
 
     def get_collection(self, obj):
-        variable = self._get_variable()
-        collection_slug = obj.collection.slug
-        variable_slug = variable.slug if variable else collection_slug
-        return f"{collection_slug}/{variable_slug}"
+        return stac_collection_id(self._get_variable())
 
 
 # =============================================================================
@@ -594,7 +603,8 @@ class STACVariableCollectionSerializer(serializers.Serializer, STACBaseURLMixin)
     each Variable becomes its own STAC Collection.
 
     Expects the object to be a Variable instance with its collection
-    and catalog accessible via variable.collection.catalog.
+    and catalog accessible via variable.collection.catalog, and
+    ``first_time`` and ``last_time``, the valid times its Items run between.
     """
 
     type = serializers.SerializerMethodField()
@@ -654,7 +664,7 @@ class STACVariableCollectionSerializer(serializers.Serializer, STACBaseURLMixin)
         return cache[obj.pk]
 
     def get_id(self, obj):
-        return f"{obj.collection.slug}/{obj.slug}"
+        return stac_collection_id(obj)
 
     def get_title(self, obj):
         collection = obj.collection
@@ -676,11 +686,8 @@ class STACVariableCollectionSerializer(serializers.Serializer, STACBaseURLMixin)
         collection = obj.collection
         spatial_bbox = collection.spatial_extent or [-180, -90, 180, 90]
 
-        temporal_interval = [None, None]
-        if collection.time_start:
-            temporal_interval[0] = collection.time_start.isoformat()
-        if collection.time_end:
-            temporal_interval[1] = collection.time_end.isoformat()
+        # Of the Items this Variable is in: the collection's own is that of all its Variables.
+        temporal_interval = [time and time.isoformat() for time in (obj.first_time, obj.last_time)]
 
         return {
             "spatial": {"bbox": [spatial_bbox]},
@@ -700,8 +707,14 @@ class STACVariableCollectionSerializer(serializers.Serializer, STACBaseURLMixin)
         if collection.time_resolution:
             summaries["georiva:time_resolution"] = collection.time_resolution
 
-        if collection.crs:
-            summaries["proj:epsg"] = [self._parse_epsg(collection.crs)]
+        # Projection extension: what the Items' own fields hold. A CRS with no EPSG code is null there, as the
+        # extension has it, and its definition stands beside it. No Items, nothing to summarise.
+        several = self._item_crs(collection)
+        if several:
+            summaries["proj:epsg"] = list(dict.fromkeys(raster_crs.epsg(crs) for crs in several))
+            uncoded = [raster_crs.wkt(crs) for crs in several if raster_crs.epsg(crs) is None]
+            if any(uncoded):
+                summaries["proj:wkt2"] = [definition for definition in uncoded if definition]
 
         # Forecast metadata
         if collection.is_forecast:
@@ -711,13 +724,12 @@ class STACVariableCollectionSerializer(serializers.Serializer, STACBaseURLMixin)
 
         return summaries
 
-    def _parse_epsg(self, crs: str) -> int | None:
-        if crs and crs.upper().startswith("EPSG:"):
-            try:
-                return int(crs.split(":")[1])
-            except (ValueError, IndexError):
-                pass
-        return None
+    def _item_crs(self, collection) -> list[str]:
+        """The CRSs of ``collection``'s Items: from the context where a list asked for all of its own at once."""
+        asked = self.context.get(ITEM_CRS)
+        if asked is None:
+            asked = raster_crs.crs_of_collections([collection.pk])
+        return asked.get(collection.pk, [])
 
     def get_item_assets(self, obj):
         """Declare expected assets for this variable."""
@@ -757,11 +769,8 @@ class STACVariableCollectionSerializer(serializers.Serializer, STACBaseURLMixin)
 
     def get_links(self, obj):
         base_url = self._get_base_url()
-        catalog_slug = obj.collection.catalog.slug
-        collection_slug = obj.collection.slug
-
-        catalog_url = f"{base_url}collections/{catalog_slug}/"
-        collection_url = f"{base_url}collections/{catalog_slug}/{collection_slug}/{obj.slug}/"
+        catalog_url = f"{base_url}collections/{obj.collection.catalog.slug}/"
+        collection_url = f"{base_url}collections/{stac_collection_id(obj)}/"
 
         links = [
             {"rel": "self", "href": collection_url, "type": "application/json"},
@@ -994,7 +1003,6 @@ class STACRootCatalogSerializer(serializers.Serializer, STACBaseURLMixin):
             "https://api.stacspec.org/v1.0.0/collections",
             "https://api.stacspec.org/v1.0.0/ogcapi-features",
             "https://api.stacspec.org/v1.0.0/item-search",
-            "https://api.stacspec.org/v1.0.0/item-search#filter",
             "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/core",
             "http://www.opengis.net/spec/ogcapi-features-1/1.0/conf/geojson",
         ]
@@ -1067,8 +1075,9 @@ class STACVariableCollectionListSerializer(serializers.Serializer, STACBaseURLMi
     links = serializers.SerializerMethodField()
 
     def get_collections(self, obj):
-        variables = obj.get("variables", [])
-        return [STACVariableCollectionSerializer(v, context=self.context).data for v in variables]
+        variables = list(obj.get("variables", []))
+        context = {**self.context, ITEM_CRS: raster_crs.crs_of_collections(v.collection_id for v in variables)}
+        return [STACVariableCollectionSerializer(v, context=context).data for v in variables]
 
     def get_links(self, obj):
         base_url = self._get_base_url()
@@ -1089,9 +1098,10 @@ class STACVariableCollectionListSerializer(serializers.Serializer, STACBaseURLMi
 
 class STACItemCollectionSerializer(serializers.Serializer):
     """
-    Serializes a list of Items to STAC ItemCollection (FeatureCollection).
+    Serializes ``features``, pairs of an Item and the Variable it is served under,
+    to STAC ItemCollection (FeatureCollection).
 
-    Expects context to include 'variable' for asset filtering.
+    ``variable`` is the one whose Items are listed; a search has none.
     """
 
     type = serializers.SerializerMethodField()
@@ -1105,8 +1115,12 @@ class STACItemCollectionSerializer(serializers.Serializer):
         return "FeatureCollection"
 
     def get_features(self, obj):
-        items = obj.get("items", [])
-        return [STACItemSerializer(item, context=self.context).data for item in items]
+        # Shared by the page: an Item has a Feature for each of its Variables here.
+        context = {**self.context, SEVERAL_GRIDS: {}}
+        return [
+            STACItemSerializer(item, context={**context, "variable": variable}).data
+            for item, variable in obj["features"]
+        ]
 
     def get_links(self, obj):
         request = self.context.get("request")
@@ -1123,11 +1137,9 @@ class STACItemCollectionSerializer(serializers.Serializer):
             )
 
             # Collection link
-            variable = self.context.get("variable")
-            collection = obj.get("collection")
-            if collection and variable:
-                base_url = get_base_stac_api_url(request)
-                collection_url = f"{base_url}collections/{collection.catalog.slug}/{collection.slug}/{variable.slug}/"
+            variable = obj.get("variable")
+            if variable:
+                collection_url = f"{get_base_stac_api_url(request)}collections/{stac_collection_id(variable)}/"
                 links.append(
                     {
                         "rel": "collection",
@@ -1138,38 +1150,16 @@ class STACItemCollectionSerializer(serializers.Serializer):
 
             # Pagination
             if obj.get("next_token"):
-                next_url = self._build_pagination_url(current_url, obj["next_token"])
-                links.append(
-                    {
-                        "rel": "next",
-                        "href": next_url,
-                        "type": "application/geo+json",
-                    }
-                )
-
-            if obj.get("prev_token"):
-                prev_url = self._build_pagination_url(current_url, obj["prev_token"])
-                links.append(
-                    {
-                        "rel": "prev",
-                        "href": prev_url,
-                        "type": "application/geo+json",
-                    }
-                )
+                links.append(next_link(request, obj["next_token"]))
 
         return links
 
-    def _build_pagination_url(self, base_url: str, token: str) -> str:
-        if "?" in base_url:
-            return f"{base_url}&token={token}"
-        return f"{base_url}?token={token}"
-
     def get_context(self, obj):
         return {
-            "returned": len(obj.get("items", [])),
+            "returned": len(obj["features"]),
             "matched": obj.get("total_count"),
             "limit": obj.get("limit", 100),
         }
 
     def get_numberReturned(self, obj):
-        return len(obj.get("items", []))
+        return len(obj["features"])

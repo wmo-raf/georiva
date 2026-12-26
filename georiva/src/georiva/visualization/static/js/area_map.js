@@ -10,6 +10,7 @@
  *     if (answer.areaMap) {
  *         const layer = GeoRivaAreaMap.layer(map, {tooltip, beforeId});
  *         layer.draw(answer.areaMap, GeoRivaAreaMap.tileUrl(base, {...}));
+ *         layer.setOpacity(0.6);  // of what is drawn, and of what is drawn after
  *     }
  *
  * The legend is the page's to place: `areaMap.legend`, for legend.js, which must
@@ -95,6 +96,11 @@
         return expression;
     }
 
+    // A fill is see-through at full opacity, so the map beneath is read through it; less so under the pointer.
+    function fillOpacity(opacity) {
+        return ['case', ['boolean', ['feature-state', 'hovered'], false], 0.85 * opacity, 0.65 * opacity];
+    }
+
     class AreaLayer {
         constructor(map, {tooltip, beforeId}) {
             this.map = map;
@@ -103,6 +109,7 @@
             this.areaMap = null;
             this.tiles = null;
             this.hoveredId = null;
+            this.opacity = 1;
             // Stable references for map.on / map.off symmetry
             this._onHover = this._handleHover.bind(this);
             this._onLeave = this._handleLeave.bind(this);
@@ -138,7 +145,7 @@
             );
             layer(FILL, 'fill', {
                 'fill-color': colour,
-                'fill-opacity': ['case', ['boolean', ['feature-state', 'hovered'], false], 0.85, 0.65],
+                'fill-opacity': fillOpacity(this.opacity),
             });
             layer(LINE, 'line', {'line-color': 'rgba(255,255,255,0.4)', 'line-width': 0.75});
             layer(HOVER, 'line', {
@@ -148,6 +155,12 @@
 
             this.map.on('mousemove', FILL, this._onHover);
             this.map.on('mouseleave', FILL, this._onLeave);
+        }
+
+        /** The outlines stay as they are: they say where the areas are when the fill is gone. */
+        setOpacity(opacity) {
+            this.opacity = opacity;
+            if (this.map.getLayer(FILL)) this.map.setPaintProperty(FILL, 'fill-opacity', fillOpacity(opacity));
         }
 
         remove() {

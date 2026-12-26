@@ -43,16 +43,23 @@ document.addEventListener('DOMContentLoaded', function () {
         window.alert((data && data.error) || config.text.failed);
     }
 
-    // GET a JSON answer; on any failure say so and answer null.
-    async function getJson(url) {
+    // GET a JSON answer; on any failure say so and answer null. `superseded`, when
+    // given, tells whether a newer request has replaced this one: its answer,
+    // or its failure, is then nobody's to hear of, and null too.
+    async function getJson(url, superseded) {
         let response;
         try {
             response = await fetch(url, {headers: {Accept: 'application/json'}});
         } catch (error) {
-            failed(null);
+            if (!superseded || !superseded()) {
+                failed(null);
+            }
             return null;
         }
         const data = await readJson(response);
+        if (superseded && superseded()) {
+            return null;
+        }
         if (!response.ok || !data) {
             failed(data);
             return null;
@@ -76,18 +83,21 @@ document.addEventListener('DOMContentLoaded', function () {
         return span;
     }
 
-    // What a row says about access: Restricted (set here or inherited), an Open
+    // What a row says about access: Restricted (set here, inherited, or a vector's by its u or v), an Open
     // set on purpose below the catalog, and the live grants set on it.
     function badges(node) {
         const box = document.createElement('span');
         box.className = 'gr-badges gr-tree-node__badges';
         if (node.restricted) {
             const here = node.source === node.ref;
+            const by = node.restricted_by.length
+                ? config.text.restrictedBy.replace('%(names)s', node.restricted_by.join(', '))
+                : config.text.inheritedFrom.replace('%(name)s', node.source_name || '');
             box.appendChild(badge(
                 here ? 'restricted' : 'restricted-inherited',
                 'lock',
                 config.text.restricted,
-                here ? config.text.setHere : config.text.inheritedFrom.replace('%(name)s', node.source_name || ''),
+                here ? config.text.setHere : by,
             ));
         } else if (node.own === 'open' && node.kind !== 'catalog') {
             box.appendChild(badge('open', null, config.settingLabels.open, config.text.openHere));
@@ -227,7 +237,22 @@ document.addEventListener('DOMContentLoaded', function () {
         },
     });
 
+    // Numbers the requests for one place on the page: answers can come back in any order, and only
+    // the newest is shown. Each call starts a request and gives its `superseded`.
+    function requestCounter() {
+        let latest = 0;
+        return function () {
+            latest += 1;
+            const mine = latest;
+            return function () { return mine !== latest; };
+        };
+    }
+
+    const startTreeLoad = requestCounter();
+    const startDetailLoad = requestCounter();
+
     async function loadTree() {
+        const superseded = startTreeLoad();
         const params = new URLSearchParams();
         if (search.value.trim()) {
             params.set('q', search.value.trim());
@@ -235,7 +260,7 @@ document.addEventListener('DOMContentLoaded', function () {
         if (restrictedOnly.checked) {
             params.set('restricted', '1');
         }
-        const data = await getJson(config.nodesUrl + (params.toString() ? '?' + params : ''));
+        const data = await getJson(config.nodesUrl + (params.toString() ? '?' + params : ''), superseded);
         if (!data) {
             return;
         }
@@ -255,11 +280,15 @@ document.addEventListener('DOMContentLoaded', function () {
             if (li) {
                 await controls.expand(li);
             }
+            if (superseded()) {
+                return;
+            }
         }
         controls.resetTabStop();
     }
 
     async function showDetail(ref, url) {
+        const superseded = startDetailLoad();
         activeRef = ref;
         activeDetailUrl = url;
         tree.querySelectorAll('li[role="treeitem"]').forEach(function (li) {
@@ -268,11 +297,15 @@ document.addEventListener('DOMContentLoaded', function () {
             controls.rowOf(li).classList.toggle('gr-tree-node--active', active);
         });
         const response = await fetch(url);
+        const pane = await response.text();
+        if (superseded()) {
+            return;
+        }
         if (!response.ok) {
             failed(null);
             return;
         }
-        detail.innerHTML = await response.text();
+        detail.innerHTML = pane;
     }
 
     // -- Selecting several --
@@ -467,9 +500,9 @@ document.addEventListener('DOMContentLoaded', function () {
         }
         found.textContent = data.found
             ? config.text.found.replace('%(email)s', data.email)
-            : config.text.notFound;
+            : data.error || config.text.notFound;
         found.hidden = false;
-        setCreating(!data.found);
+        setCreating(!data.found && !data.error);
     }
 
     async function submitGrant(event) {

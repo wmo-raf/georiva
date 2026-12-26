@@ -24,6 +24,7 @@ therefore enforced by the sink rather than left to the writer's discipline:
 
 import shutil
 import tempfile
+from unittest import mock
 
 from django.conf import settings
 from django.test import SimpleTestCase, override_settings
@@ -283,6 +284,16 @@ class ListingAndPruningTests(SinkTestCase):
 
     def test_listing_a_prefix_that_does_not_exist_is_empty_not_an_error(self):
         self.assertEqual(self.sink.list_keys("mombasa"), [])
+
+    def test_a_listing_that_fails_is_not_an_empty_publication(self):
+        """A retention pass would take it for no versions, and a delete for done (#1081)."""
+        for ask in (self.sink.list_keys, self.sink.children, self.sink.delete_prefix):
+            with (
+                self.subTest(ask=ask.__name__),
+                mock.patch.object(self.bucket.storage, "listdir", side_effect=OSError("storage is away")),
+                self.assertRaisesMessage(OSError, "storage is away"),
+            ):
+                ask("nairobi")
 
 
 class InstanceWideRootTests(SinkTestCase):

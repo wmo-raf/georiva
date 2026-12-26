@@ -6,6 +6,7 @@ from django.shortcuts import render
 from django.urls import reverse
 from django.utils.translation import gettext as _
 
+from georiva.core import feed_permissions
 from georiva.ingestion import sender_version
 from georiva.organisations.access import get_org_object_or_404
 
@@ -39,8 +40,9 @@ _OUTCOME_COLOURS = {
 }
 
 
-def _delivery_row(feed, retry_next):
-    """Turns one delivery into a row of the Deliveries tab (ADR 0060 §3)."""
+def _delivery_row(feed, retry_next, *, may_retry=False):
+    """Turns one delivery into a row of the Deliveries tab (ADR 0060 §3), a rejected one with
+    its Retry when ``may_retry``."""
     from django.template.defaultfilters import filesizeformat
 
     from georiva.core.views.object_page import ActivityRow
@@ -58,7 +60,7 @@ def _delivery_row(feed, retry_next):
             label = _("Ingestion: %s") % FileIngestion.Status(delivery.ingestion_status).label
             links.append((label, reverse("file_ingestion_detail", args=[delivery.ingestion_pk])))
         action = None
-        if delivery.status == Delivery.Status.REJECTED:
+        if may_retry and delivery.status == Delivery.Status.REJECTED:
             action = {
                 "url": reverse("delivery_retry", args=[feed.pk, delivery.pk]),
                 "label": _("Retry"),
@@ -112,14 +114,16 @@ def push_feed_page(request, pk):
         outcome_field="outcome",
         outcomes=Delivery.Outcome.choices,
         # The query the Retry buttons send back, so the redirect lands on the same chip and page.
-        row=_delivery_row(feed, f"?{query}" if query else ""),
+        row=_delivery_row(
+            feed, f"?{query}" if query else "", may_retry=feed_permissions.may_change(request.user, feed)
+        ),
         number_heading=_("Size"),
         date_field="received_at",
     )
     return render(request, "georivaingestion/push_feed_deliveries.html", context)
 
 
-def push_feed_collections(request, pk):
+def push_feed_settings_collections(request, pk):
     """A push feed's Collections step (ADR 0061 §2): the card every feed's collections share,
     each with the variables a file is read for and opening its own settings under the feed;
     and the variables it adds, worked out from two others."""
@@ -130,7 +134,7 @@ def push_feed_collections(request, pk):
 
     feed = get_feed(request, pk)
     cards = []
-    for collection in feed.collections().order_by("name"):
+    for collection in feed.filled_collections().order_by("name"):
         variables = list(collection.variables.order_by("name"))
         meta = [collection.get_time_resolution_display()] if collection.time_resolution else []
         if not variables:
@@ -161,9 +165,10 @@ def push_feed_collections(request, pk):
         {
             **settings_context(request, feed, COLLECTIONS),
             "collection_cards": cards,
+            "may_change": feed_permissions.may_change(request.user, feed),
             "add_sample_url": reverse("push_feed_add_sample", args=[feed.pk]),
             "source_options": _source_options(feed),
-            "collection_options": [{"id": c.pk, "name": c.name} for c in feed.catalog.collections.order_by("name")],
+            "collection_options": [{"id": c.pk, "name": c.name} for c in feed.filled_collections().order_by("name")],
             "degree_unit_id": degree_unit().pk,
             "units": list(Unit.objects.order_by("name").values("id", "name", "symbol")),
         },

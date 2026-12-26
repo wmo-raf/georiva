@@ -8,6 +8,7 @@ from wagtail.admin.menu import Menu, MenuItem, SubmenuMenuItem
 from .access import is_org_admin
 from .dashboard import scope_dashboard_panels
 from .pages import scope_pages
+from .pages_api import OrgScopedPagesAdminAPIViewSet
 from .views import (
     organisation_member_add,
     organisation_member_edit,
@@ -67,6 +68,12 @@ def scope_explorer_to_this_organisation(parent_page, pages, request):
     by side — lists only the root of the organisation whose host was dialled.
     """
     return scope_pages(request, pages)
+
+
+@hooks.register("construct_admin_api")
+def scope_the_pages_api_to_this_organisation(router):
+    """Replaces Wagtail's own ``pages`` endpoint: the router keeps one per name."""
+    router.register_endpoint("pages", OrgScopedPagesAdminAPIViewSet)
 
 
 @hooks.register("construct_page_chooser_queryset")

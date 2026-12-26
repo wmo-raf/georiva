@@ -456,6 +456,8 @@ class Asked:
     name: str
     #: The product's parameter it is kept in, or "" for the step's own argument.
     parameter: str = ""
+    #: What stands for an answer left empty: the process's default, where no value means nothing else.
+    default: object = None
     #: Asks whether it is one value or a variant's several, for a kind that may vary.
     variant: VariantAsker | None = None
     #: For a step's own value made a variant: the parameter it becomes.
@@ -593,6 +595,10 @@ class StepsForm(forms.Form):
                     self.answers.setdefault(node_id, set()).add(name)
                     if kind == Field.DATASET:
                         self.answers[node_id] |= {"bands", "units"}
+                # Left empty, or kept with no value, it is the process's default.
+                fallback = None if entry.takes_none(name) else default
+                if current is None:
+                    current = fallback
                 asker = ASKERS[kind](
                     key,
                     entry.label_of(name),
@@ -601,6 +607,8 @@ class StepsForm(forms.Form):
                     context=context,
                 )
                 made = asker.fields(current)
+                if name in entry.help_texts:
+                    next(iter(made.values())).help_text = entry.help_texts[name]
                 varying = None
                 if kind in VARYING and name in may_vary:
                     varying = VariantAsker(key, kind, parameter.get("schema"), context.get("slot_resolutions"))
@@ -615,7 +623,7 @@ class StepsForm(forms.Form):
                             made[single].required = False
                 self._names[key] = list(made)
                 self.fields.update(made)
-                self.asked[key] = Asked(asker, node_id, name, parameter_name, varying)
+                self.asked[key] = Asked(asker, node_id, name, parameter_name, fallback, varying)
                 varied = (f"{key}{VARIANT}", f"{key}{VALUES}")
                 self.by_node.setdefault(node_id, []).extend(n for n in made if n not in varied)
                 self.variant_by_node.setdefault(node_id, []).extend(n for n in made if n in varied)
@@ -687,8 +695,9 @@ class StepsForm(forms.Form):
 
     def apply(self, graph: dict, arguments: dict, variants=None, *, organisation=None) -> tuple[dict, dict, dict]:
         """``(graph, arguments, variants)`` with the answers written in: a parameter into the arguments, a
-        step's own value into its node, a dataset read in its unit now; a variant's values into the
-        arguments, a step's own value made one bound to a parameter of its name."""
+        step's own value into its node — taken out of it when left empty, for the process's default — a dataset
+        read in its unit now; a variant's values into the arguments, a step's own value made one bound to a
+        parameter of its name."""
         import copy
 
         from georiva.processing import products
@@ -718,11 +727,20 @@ class StepsForm(forms.Form):
             if key not in self.values or key in refused:
                 continue
             value = self.values[key]
+            empty = asked.default is not None and value in (None, "", [])
             if asked.parameter:
+                value = asked.default if empty else value
                 arguments[asked.parameter] = value
             elif isinstance(asked.asker, DatasetAsker):
                 if value is not None:
                     graph = products.read_variable(graph, asked.node_id, organisation, value)
             else:
-                workflow.nodes(graph)[asked.node_id].setdefault("arguments", {})[asked.name] = value
+                node = workflow.nodes(graph)[asked.node_id]
+                written = asked.name in node.get("arguments", {})
+                if empty:
+                    node.get("arguments", {}).pop(asked.name, None)
+                elif written or asked.default is None or value != asked.default:
+                    # A default the step does not write stays unwritten: writing it would be a change to the
+                    # graph, and rebuild a product saved as it was (a process may gain a parameter).
+                    node.setdefault("arguments", {})[asked.name] = value
         return graph, arguments, variants

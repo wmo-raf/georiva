@@ -11,10 +11,11 @@ from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils.translation import gettext as _
 
+from georiva.core import feed_permissions
 from georiva.core.models import Variable
 from georiva.organisations.access import scoped_queryset
 
-from .models import HarvestFeed
+from .models import HarvestFeed, vectors_over
 
 
 def _harvest(request, pk):
@@ -33,6 +34,7 @@ def harvest_settings_upstream(request, pk):
         {
             **settings_context(request, feed, UPSTREAM),
             "harvest": feed,
+            "may_change": feed_permissions.may_change(request.user, feed),
             "recheck_url": reverse("harvest_recheck_upstream", kwargs={"pk": feed.pk}),
         },
     )
@@ -70,6 +72,7 @@ def harvest_settings_variables(request, pk):
         {
             **settings_context(request, feed, VARIABLES),
             "harvest": feed,
+            "may_change": feed_permissions.may_change(request.user, feed),
             "rows": rows,
             "unread": unread,
             "add_url": reverse("harvest_add_variables", kwargs={"pk": feed.pk}),
@@ -84,20 +87,67 @@ def variable_mapping_tab(request, feed, variable, frame):
     from .settings_forms import VariableMappingForm
 
     form = VariableMappingForm(request.POST or None, feed=feed, variable=variable)
+    # The feed's to change, not the Collection's.
+    editable = feed_permissions.editable_or_read_only(request, feed, form)
     if request.method == "POST" and form.is_valid():
+        before = feed.read_from()
         row = form.save()
-        if row is None:
-            messages.success(request, _("“%s” is no longer harvested.") % variable.name)
-        else:
-            read_from = {"name": variable.name, "key": row.field_key}
-            messages.success(request, _("“%(name)s” is now read from %(key)s.") % read_from)
+        feed.harvest_if_remapped(before)
+        _say_mapped(request, feed, variable, form.was, row)
+        if row is None and variable.is_vector:
+            # A vector has no Mapping tab once it is not mapped (ADR 0048).
+            return redirect("harvest_settings_variables", pk=feed.pk)
         return redirect(frame.return_url("mapping"))
     return frame.render(
         request,
         "georivaharvest/settings_variable_mapping.html",
         "mapping",
-        {"form": form, "editable": True, "cancel_url": frame.cancel_url(), "harvest": feed},
+        {"form": form, "editable": editable, "cancel_url": frame.cancel_url(), "harvest": feed},
     )
+
+
+def _say_mapped(request, feed, variable, was, row) -> None:
+    """Tell the operator what saving a Variable's mapping changed (#1077). ``was`` is what it was read from
+    (``VariableMapping.read_from``), None when it was not; ``row`` is its mapping now."""
+    from georiva.core.storage.asset_location import remote_q
+
+    if row is None:
+        if variable.is_vector:
+            messages.success(request, _("“%s” is computed from its two parts again.") % variable.name)
+            return
+        messages.success(request, _("“%s” is no longer harvested.") % variable.name)
+        if feed.is_store and was and (over := vectors_over(variable.collection, was["field"])):
+            messages.warning(
+                request,
+                _(
+                    "%(names)s cannot be computed without it. If the store has it under another name, "
+                    "map this variable to that."
+                )
+                % {"names": _quoted(over)},
+            )
+        return
+
+    messages.success(request, _("“%(name)s” is now read from %(key)s.") % {"name": variable.name, "key": row.field_key})
+    if was and was["field"] == row.field_key:
+        return
+    if feed.is_store and (over := vectors_over(variable.collection, row.field_key)):
+        messages.info(request, _("%(names)s is now computed from it too.") % {"names": _quoted(over)})
+        apart = [vector for vector in over if not vector.vector_components.one_selection]
+        if apart:
+            messages.warning(
+                request,
+                _("%(names)s is not harvested until both its parts are read at the same values. Change the other too.")
+                % {"names": _quoted(apart)},
+            )
+    if was and variable.assets.filter(harvested_by=feed).exclude(remote_q()).exists():
+        messages.warning(
+            request,
+            _("Its files already copied into GeoRiva's storage stay as they are, read from %s.") % was["field"],
+        )
+
+
+def _quoted(variables) -> str:
+    return ", ".join(f"“{variable.name}”" for variable in variables)
 
 
 # ── Add from the catalog: Variables after setup, from a fresh survey (ADR 0061 §6) ──
@@ -123,13 +173,14 @@ def harvest_add_variables(request, pk):
     from .wizard_views import _wait_for
 
     feed = _harvest(request, pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, feed))
     here = reverse("harvest_add_variables", kwargs={"pk": feed.pk})
     checks = request.session.get(_ADD_KEY, {})
     opened = checks.get(str(feed.pk), {})
     token = request.GET.get("check")
 
     if not token:
-        token = background_survey.start(feed.upstream_url, feed.upstream_collection_id)
+        token = background_survey.start(feed.upstream_url, feed.upstream_collection_id, feed.store_href)
         opened = {**opened, token: {"since": time.time()}}
         checks[str(feed.pk)] = dict(sorted(opened.items(), key=lambda check: check[1]["since"])[-_OPEN_ADDS:])
         request.session[_ADD_KEY] = checks
@@ -169,12 +220,8 @@ def harvest_add_variables(request, pk):
             },
         )
 
-    def keep(work):
-        opened[token]["samples"] = work.get("samples", {})
-        request.session[_ADD_KEY] = {**request.session.get(_ADD_KEY, {}), str(feed.pk): opened}
-
     if feed.is_store:
-        return _add_fields(request, feed, found, opened[token], keep, token)
+        return _add_fields(request, feed, found, opened[token], token)
     return _add_images(request, feed, found, token)
 
 
@@ -186,6 +233,7 @@ def harvest_add_variables_read(request, pk):
     from .wizard_views import _wait_for, read_fields_answer
 
     feed = _harvest(request, pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, feed))
     opened = request.session.get(_ADD_KEY, {}).get(str(feed.pk), {})
     token = request.GET.get("check")
     if request.method != "POST" or token not in opened:
@@ -194,12 +242,27 @@ def harvest_add_variables_read(request, pk):
     if found is None or not feed.is_store or _add_refusal(feed, found):
         return JsonResponse({"error": _("There is no data store to read from.")}, status=409)
     work = _store_work(feed, found, opened[token])
-
-    def keep():
-        opened[token]["samples"] = work.get("samples", {})
-        request.session[_ADD_KEY] = {**request.session.get(_ADD_KEY, {}), str(feed.pk): opened}
-
+    keep = _keep_samples(request, feed, token, work)
     return read_fields_answer(request, work, keep, pinned=set(feed.pinned_chunk_locations))
+
+
+def _keep_samples(request, feed, token: str, work: dict):
+    """The `keep()` of a read to add from: what was read is kept with its check, in the
+    session as it stands once the read has ended (another tab may have moved it on)."""
+    from .wizard_views import read_session_again, samples_read
+
+    before = dict(work["samples"])
+
+    def keep() -> bool:
+        read_session_again(request)
+        checks = request.session.get(_ADD_KEY, {})
+        check = checks.get(str(feed.pk), {}).get(token)
+        if check is not None:
+            check["samples"] = samples_read(check.get("samples") or {}, before, work["samples"])
+            request.session[_ADD_KEY] = checks
+        return True
+
+    return keep
 
 
 def _add_chrome(request, feed) -> dict:
@@ -212,10 +275,16 @@ def _add_chrome(request, feed) -> dict:
 
 def _add_refusal(feed, found) -> str:
     """Why nothing can be added from what the survey found, or "": the collection
-    is no longer published the way the feed was set up for, or — a store — it
-    moved, which "Check the catalog again" adopts first."""
+    is no longer published the way the feed was set up for, or — a store — the
+    feed's harvests are stopped or the store moved, either of which a saved
+    "Check the catalog again" settles first."""
     if not found.harvestable or found.shape.value != feed.upstream_shape:
         return found.reason or _("This collection is no longer published the way it was when this feed was set up.")
+    if feed.upstream_refusal:
+        return _(
+            "This feed's harvests are stopped, so nothing added would be shown: %(why)s The collection can be used "
+            "again now. Check the catalog again and save, then add from it."
+        ) % {"why": feed.upstream_refusal}
     if feed.is_store and found.store.href != feed.store_href:
         return _("This collection's data has moved. Check the catalog again to follow it, then add from it.")
     return ""
@@ -256,16 +325,20 @@ def _added(request, feed, made) -> None:
 
 
 def _image_survey(feed, found) -> dict:
-    """The survey as the wizard keeps it, with only the images the feed does not
-    read yet, and each place the feed reads files from already not asked about again."""
+    """The survey as the wizard keeps it, with each image the feed reads already
+    marked `read`, which is not offered, and each place it reads files from
+    already not asked about again. Neither is taken out: the page's boxes are
+    numbered by place in this list, and a Variable mapped while the page is
+    open must not shift them onto something else (#1077)."""
     from . import background_survey
 
     survey = background_survey.as_session(found)
     read = {row.asset_key for row in feed.variable_mappings.all()}
-    survey["assets"] = [asset for asset in survey["assets"] if asset["key"] not in read]
+    for asset in survey["assets"]:
+        asset["read"] = asset["key"] in read
     for location in survey["locations"]:
         if _place_is_pinned(feed, location):
-            location.update(pinned=True, proposed=False)
+            location.update(pinned=True, asked=location["proposed"], proposed=False)
     return survey
 
 
@@ -316,25 +389,17 @@ def _add_images(request, feed, found, token):
 
 def _store_work(feed, found, opened: dict) -> dict:
     """What the wizard's fields picker works on, for a feed that exists: the
-    survey with only the fields the feed does not read yet — an array whose
-    every value it reads already is left out, and a value it reads is not
-    offered again — the store's own place not asked about again when the feed
+    survey with what the feed reads already marked and so not offered — an
+    array whose every value it reads, or one value of an extra axis — in its
+    place still, as an image is (`_image_survey`); the store's own place not asked about again when the feed
     reads from it, and what was read of each field so far."""
     from . import background_survey
 
     survey = background_survey.as_session(found)
     read = {row.field_key for row in feed.variable_mappings.all()}
-    arrays = []
     for array in survey["store"]["arrays"]:
         if array["offered"]:
-            if array["selectable"]:
-                array["selectable"] = _unread_values(array, read)
-                if not array["selectable"]:
-                    continue
-            elif array["path"] in read:
-                continue
-        arrays.append(array)
-    survey["store"]["arrays"] = arrays
+            array["read"] = _mark_read_values(array, read) if array["selectable"] else array["path"] in read
     own = survey["locations"][0] if survey["locations"] else None
     if own is not None and own["proposed"] and _place_is_pinned(feed, own):
         own.update(pinned=True, proposed=False)
@@ -346,10 +411,10 @@ def _store_work(feed, found, opened: dict) -> dict:
     }
 
 
-def _unread_values(array: dict, read: set[str]) -> list[dict]:
-    """An array's extra axes, with only the values the feed does not read yet
-    where it has one such axis; empty when it reads every one. With several
-    axes, each is kept whole, and a combination read already is refused on save."""
+def _mark_read_values(array: dict, read: set[str]) -> bool:
+    """Whether the feed reads an array with extra axes at every value; where it
+    has one such axis, the values it reads are marked on it (`read`). With
+    several axes, each is kept whole, and a combination read already is refused on save."""
     from georiva.core.selection import field_key, selection_of, split_field_key
 
     axes = array["selectable"]
@@ -358,20 +423,20 @@ def _unread_values(array: dict, read: set[str]) -> list[dict]:
         for axis in axes:
             combinations *= len(axis["values"])
         mine = sum(1 for key in read if split_field_key(key)[0] == array["path"] and split_field_key(key)[1])
-        return [] if mine >= combinations else axes
+        return mine >= combinations
     axis = axes[0]
-    values = [
-        value for value in axis["values"] if field_key(array["path"], selection_of({axis["name"]: value})) not in read
+    axis["read"] = [
+        value for value in axis["values"] if field_key(array["path"], selection_of({axis["name"]: value})) in read
     ]
-    return [{**axis, "values": values}] if values else []
+    return len(axis["read"]) == len(axis["values"])
 
 
-def _add_fields(request, feed, found, opened: dict, keep, token):
+def _add_fields(request, feed, found, opened: dict, token):
     from .setup import SetupRefused, add_harvest_variables
     from .wizard_views import (
         _republish,
-        _seen_arrays,
         planned_fields,
+        seen_again,
         settle_store_fields,
         store_pins,
         store_step_context,
@@ -381,7 +446,9 @@ def _add_fields(request, feed, found, opened: dict, keep, token):
     pinned = set(feed.pinned_chunk_locations)
     posted = request.POST if request.method == "POST" else None
     if posted is not None:
-        choice = settle_store_fields(request, work, lambda: keep(work), _("Choose at least one to add."), pinned)
+        choice = settle_store_fields(
+            request, work, _keep_samples(request, feed, token, work), _("Choose at least one to add."), pinned
+        )
         if choice is not None:
             twice = [field["name"] for field in choice["chosen"] if field["key"] in work["read"]]
             try:
@@ -397,7 +464,7 @@ def _add_fields(request, feed, found, opened: dict, keep, token):
                     pinned_chunk_locations={
                         place: region for place, region in choice["chunk_places"].items() if place not in pinned
                     },
-                    surveyed_assets=_seen_arrays(found.store.arrays),
+                    surveyed_assets=seen_again(feed, found.store),
                 )
             except SetupRefused as refused:
                 messages.error(request, str(refused))

@@ -74,43 +74,6 @@
     });
 
     // -------------------------------------------------------------------------
-    // Stats bar — live counts from STAC API
-    // -------------------------------------------------------------------------
-    const STAC_BASE = window.GEORIVA_STAC_URL || '/stac';
-
-    function setStatValue(id, value) {
-        const el = document.getElementById(id);
-        if (el) {
-            el.textContent = value;
-            el.classList.remove('is-loading');
-        }
-    }
-
-    async function loadStats() {
-        try {
-            const res = await fetch(`${STAC_BASE}/`);
-            if (!res.ok) return;
-            const data = await res.json();
-
-            // Collection count from STAC /collections
-            const colRes = await fetch(`${STAC_BASE}/collections?limit=1`);
-            if (colRes.ok) {
-                const colData = await colRes.json();
-                // numberMatched is returned by most STAC APIs
-                const count = colData.numberMatched ?? colData.collections?.length ?? '—';
-                setStatValue('stat-collections', count);
-            }
-        } catch (e) {
-            // Silently fail — static values remain
-        }
-    }
-
-    // Only load if stats bar exists on page
-    if (document.getElementById('stat-collections')) {
-        loadStats();
-    }
-
-    // -------------------------------------------------------------------------
     // Dataset search — filter collection table rows by name
     // -------------------------------------------------------------------------
     const searchInput = document.getElementById('gr-dataset-search');

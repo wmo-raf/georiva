@@ -8,7 +8,7 @@
     <section class="gr-panel">
         <div class="gr-panel__head"><h2 class="gr-panel__title">{% trans "Pause" %}</h2></div>
         <div class="gr-panel__body">
-            <p>{% trans "Pause this product? It stops running until you resume it. What it has made is kept." %}</p>
+            <p>{% trans "Pause this product? It stops running until you resume it. What it has made is kept. Resumed, it makes what it missed." %}</p>
             <form method="post">
                 {% csrf_token %}
                 <button type="submit" class="button">{% trans "Pause" %}</button>

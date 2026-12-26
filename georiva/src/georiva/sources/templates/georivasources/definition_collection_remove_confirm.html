@@ -1,5 +1,5 @@
 {% extends "core/feeds/settings/base.html" %}
-{% load i18n wagtailadmin_tags %}
+{% load i18n static wagtailadmin_tags %}
 
 
 {% block extra_css %}
@@ -65,6 +65,7 @@
             font-weight: 600;
         }
     </style>
+    <link rel="stylesheet" href="{% static 'core/css/losing_products.css' %}">
 {% endblock %}
 
 {% block settings_body %}
@@ -78,7 +79,7 @@
         <div class="rmc-collection-extra">
             {{ collection.time_resolution }}
             &nbsp;·&nbsp;
-            {% blocktrans count n=collection.item_count %}
+            {% blocktrans count n=collection.items.count %}
                 {{ n }} item{% plural %}{{ n }} items
             {% endblocktrans %}
         </div>
@@ -105,13 +106,15 @@
         </p>
     </div>
 
+    {% include "core/losing_products/_losing_products.html" %}
+
     <form method="post">
         {% csrf_token %}
         <div class="rmc-actions">
             <button type="submit" class="button no">
                 {% trans "Yes, delete collection" %}
             </button>
-            <a href="{% url 'data_feed_collections' pk=feed.pk %}" class="button button-secondary">
+            <a href="{% url 'data_feed_settings_collections' pk=feed.pk %}" class="button button-secondary">
                 {% trans "Cancel" %}
             </a>
         </div>

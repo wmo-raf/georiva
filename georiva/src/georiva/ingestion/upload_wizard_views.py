@@ -13,23 +13,35 @@ from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.template.defaultfilters import filesizeformat
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.text import slugify
 from django.utils.translation import gettext as _
 
+from georiva.core.feed_permissions import adds_a_feed
 from georiva.core.time_statistic import INSTANT
-from georiva.core.unit_utils import Conversion, ConversionRefused, proposes_water
+from georiva.core.unit_utils import Conversion, ConversionRefused, proposes_water, same_unit, validate_unit
+from georiva.formats.field_name import FieldName
 from georiva.formats.registry import format_registry
 from georiva.ingestion.derived_variables import (
     degree_unit,
     derived_slug,
     derived_sources,
     is_direction,
+    primary_source_name,
+    read_derived,
+    source_block,
     validate_derived,
 )
-from georiva.ingestion.unit_range import same_unit
 from georiva.organisations.access import scoped_queryset
 
 logger = logging.getLogger(__name__)
+
+
+def _push_feed():
+    from georiva.ingestion.models import PushFeed
+
+    return PushFeed
+
 
 _WIZARD_SESSION_KEY = "georiva_upload_wizard"
 
@@ -155,9 +167,10 @@ def _save_session(request, data):
 # =============================================================================
 
 
+@adds_a_feed(_push_feed)
 def upload_wizard_step1(request):
     from georiva.core.models import Catalog
-    from georiva.core.provisioning import catalog_slug_taken
+    from georiva.core.provisioning import catalog_slug_taken, slug_is_valid
     from georiva.organisations.access import require_active_org
 
     org = require_active_org(request)
@@ -197,7 +210,11 @@ def upload_wizard_step1(request):
                 errors.append(_("Please enter a name for the new Catalog."))
             if not new_catalog_format:
                 errors.append(_("Please choose a file format."))
-            if new_catalog_slug and catalog_slug_taken(org, new_catalog_slug):
+            if new_catalog_name and not slug_is_valid(Catalog, new_catalog_slug):
+                errors.append(
+                    _("The slug must be 1 to 100 letters (a-z), digits and hyphens. Type one if the name makes none.")
+                )
+            elif new_catalog_slug and catalog_slug_taken(org, new_catalog_slug):
                 errors.append(_("A Catalog with slug '%s' already exists.") % new_catalog_slug)
 
         if errors:
@@ -219,6 +236,16 @@ def upload_wizard_step1(request):
             return redirect("upload_wizard_step2")
 
     session = _session(request)
+    if request.method == "POST":
+        # Refused: what was typed stays on the page, and out of the session.
+        session = {
+            **session,
+            "catalog_mode": catalog_mode,
+            "new_catalog_name": new_catalog_name,
+            "new_catalog_slug": new_catalog_slug,
+            "new_catalog_format": new_catalog_format,
+            "new_catalog_description": new_catalog_description,
+        }
     return render(
         request,
         "georivaingestion/wizard_step1_catalog.html",
@@ -236,6 +263,7 @@ def upload_wizard_step1(request):
 # =============================================================================
 
 
+@adds_a_feed(_push_feed)
 def upload_wizard_step2(request):
     session = _session(request)
     if not session.get("catalog_mode"):
@@ -361,31 +389,29 @@ def _resolve_unit(units_str: str) -> dict:
     Match a scanned units string against existing Unit records.
 
     Returns unit_id when an existing Unit matches (exact symbol or pint
-    equivalence, e.g. 'kelvin' matches 'K'), or can_create=True when the
-    string is pint-valid but no matching Unit exists yet.
+    equivalence, e.g. 'kelvin' matches 'K' but '0.1 mm' does not match 'mm'),
+    or can_create=True when the string is pint-valid but no matching Unit
+    exists yet.
     """
     from georiva.core.models import Unit
-    from georiva.core.unit_utils import ureg
+    from georiva.core.provisioning import unit_with_symbol
 
     units_str = (units_str or "").strip()
     if not units_str:
         return {"unit_id": None, "can_create": False}
 
-    exact = Unit.objects.filter(symbol__iexact=units_str).first()
+    exact = unit_with_symbol(units_str)
     if exact:
         return {"unit_id": exact.pk, "can_create": False}
 
     try:
-        target = ureg(units_str)
-    except Exception:
+        validate_unit(units_str)
+    except ValidationError:
         return {"unit_id": None, "can_create": False}
 
     for unit in Unit.objects.all():
-        try:
-            if ureg(unit.symbol).units == target.units:
-                return {"unit_id": unit.pk, "can_create": False}
-        except Exception:
-            continue
+        if same_unit(unit.symbol, units_str):
+            return {"unit_id": unit.pk, "can_create": False}
 
     return {"unit_id": None, "can_create": True}
 
@@ -417,6 +443,12 @@ def _forecast_evidence(plugin, file_path: str, filename: str) -> dict:
     if said:
         reasons.append(str(said))
     return {"reasons": reasons, "run_in_filename": run is not None}
+
+
+def _long_name(name: str, long_name: str) -> str:
+    """A variable's long name, with what tells it from others of the same: "Temperature (isobaricInhPa=850)"."""
+    base = FieldName.parse(name).base
+    return f"{long_name or base}{name.removeprefix(base)}"
 
 
 def scan_sample(uploaded, *, file_format: str = "") -> dict:
@@ -460,16 +492,20 @@ def scan_sample(uploaded, *, file_format: str = "") -> dict:
 
         variables = []
         for v in raw_variables:
+            name = v.get("name", "")
+            problem = v.get("problem") or ""
             entry = {
-                "name": v.get("name", ""),
-                "long_name": v.get("long_name", ""),
+                "name": name,
+                "long_name": _long_name(name, v.get("long_name", "")),
+                # Why it cannot be read, where it cannot: shown, and not offered.
+                "problem": problem,
                 "units": v.get("units", ""),
                 # What it measures, where the file says: its Variable's, when created (ADR 0066 §19).
                 "standard_name": v.get("standard_name") or "",
                 # What the file declares of the field's time statistic: its Variable's, when created (ADR 0051).
                 **_declared_fields(v),
             }
-            entry.update(_scan_value_range(plugin, tmp_path, v))
+            entry.update({"value_min": None, "value_max": None} if problem else _scan_value_range(plugin, tmp_path, v))
             entry.update(_resolve_unit(entry["units"]))
             variables.append(entry)
 
@@ -485,6 +521,7 @@ def scan_sample(uploaded, *, file_format: str = "") -> dict:
             os.unlink(tmp_path)
 
 
+@adds_a_feed(_push_feed)
 def upload_wizard_upload_sample(request):
     if request.method != "POST":
         return JsonResponse({"error": "Method not allowed"}, status=405)
@@ -496,6 +533,7 @@ def upload_wizard_upload_sample(request):
 # =============================================================================
 
 
+@adds_a_feed(_push_feed)
 def upload_wizard_step3(request):
     from georiva.ingestion.models import PushFeed
 
@@ -503,8 +541,8 @@ def upload_wizard_step3(request):
     if not session.get("feed_name"):
         return redirect("upload_wizard_step2")
 
-    format_choices = PushFeed.ValidTimeFormat.choices
     catalog_format = _catalog_format_from_session(request, session)
+    format_choices = PushFeed.ValidTimeFormat.offered_for(catalog_format)
     accept_extensions = _CATALOG_FORMAT_ACCEPT.get(catalog_format, ",".join(_CATALOG_FORMAT_ACCEPT.values()))
     format_label = _CATALOG_FORMAT_LABEL.get(catalog_format, "NetCDF, GRIB2, or GeoTIFF")
     show_fmt = _show_filename_format(catalog_format)
@@ -523,7 +561,7 @@ def upload_wizard_step3(request):
         errors = []
         if not sample_filename or not variables_json_str:
             errors.append(_("Please upload a sample file first."))
-        if show_fmt and not valid_time_format:
+        if show_fmt and valid_time_format not in dict(format_choices):
             errors.append(_("Please choose a filename format."))
 
         variables = []
@@ -539,6 +577,12 @@ def upload_wizard_step3(request):
                 selected_names = json.loads(selected_json_str)
             except (json.JSONDecodeError, ValueError):
                 errors.append(_("Invalid selection data — please try again."))
+
+        unreadable = [v for v in variables if v.get("problem") and v.get("name") in selected_names]
+        errors.extend(
+            _("Variable '%(var)s' cannot be read: %(why)s") % {"var": v["name"], "why": v["problem"]}
+            for v in unreadable
+        )
 
         if not errors and not selected_names:
             errors.append(_("Please select at least one variable."))
@@ -636,23 +680,43 @@ def check_collection_setup(collections, assignments, scanned_variables, *, catal
     variable's name from its display name, a direction's unit, the water flag. ``catalog_id``
     is the catalog they go into when it exists already, whose Variables are checked against too.
     """
+    from georiva.core.models import Collection, Unit, Variable
+    from georiva.core.provisioning import slug_is_valid
+
     errors = []
     if not collections:
         errors.append(_("Please define at least one collection."))
 
+    new_names = {}  # slug → the new collection that has it
     for i, c in enumerate(collections):
         if not c.get("name", "").strip():
             errors.append(_("Collection %d has no name.") % (i + 1))
         if not c.get("slug", "").strip():
             c["slug"] = slugify(c.get("name", ""))
+        if c.get("existing_id") is not None or not c.get("name", "").strip():
+            continue
+        if (c.get("time_resolution") or "") not in ("", *Collection.TimeResolution.values):
+            errors.append(_("Choose a time resolution from the list for collection '%s'.") % c["name"])
+        if not c["slug"]:
+            errors.append(_("Collection '%s' needs a name with a Latin letter or digit in it.") % c["name"])
+        elif not slug_is_valid(Collection, c["slug"]):
+            errors.append(
+                _("Collection '%(name)s' cannot have the slug '%(slug)s'. Choose a shorter or simpler name.")
+                % {"name": c["name"], "slug": c["slug"]}
+            )
+        elif c["slug"] in new_names:
+            # Saved, this one would be merged into the first without a word.
+            errors.append(
+                _("Collections '%(c1)s' and '%(c2)s' would both have the slug '%(slug)s'. Rename one of them.")
+                % {"c1": new_names[c["slug"]], "c2": c["name"], "slug": c["slug"]}
+            )
+        else:
+            new_names[c["slug"]] = c["name"]
 
     assigned_idxs = {a.get("collection_idx") for a in assignments}
     for i in range(len(collections)):
         if i not in assigned_idxs:
             errors.append(_("Collection '%s' has no variables assigned to it.") % collections[i].get("name", i + 1))
-
-    from georiva.core.models import Unit, Variable
-    from georiva.core.unit_utils import ureg
 
     for a in assignments:
         derived = a.get("derived")
@@ -672,6 +736,15 @@ def check_collection_setup(collections, assignments, scanned_variables, *, catal
             if is_direction(derived.get("transform")):
                 # Direction is always degrees: one unit, nothing to convert.
                 a.update(unit_id=degree_unit().pk, unit_create="", units="", source_symbol="", source_unit_id=None)
+        elif a.get("variable_name") and not slugify(a["variable_name"]):
+            # Its slug comes from its name in the file, which nothing on the page can change.
+            errors.append(
+                _(
+                    "File variable '%s' has no Latin letter or digit in its name, so it cannot be stored. "
+                    "Leave it out, or rename it in the files."
+                )
+                % a["variable_name"]
+            )
         var_label = a.get("variable_name", "?")
         vmin, vmax = a.get("value_min"), a.get("value_max")
         if (
@@ -696,8 +769,8 @@ def check_collection_setup(collections, assignments, scanned_variables, *, catal
             errors.append(_("Variable '%s' needs a unit.") % var_label)
         elif unit_create:
             try:
-                ureg(unit_create)
-            except Exception:
+                validate_unit(unit_create)
+            except ValidationError:
                 errors.append(_("Variable '%s': unit '%s' is not a valid unit symbol.") % (var_label, unit_create))
         else:
             output = Unit.objects.filter(pk=unit_id).first()
@@ -785,8 +858,9 @@ def check_collection_setup(collections, assignments, scanned_variables, *, catal
     return errors
 
 
+@adds_a_feed(_push_feed)
 def upload_wizard_step4(request):
-    from georiva.core.models import Unit
+    from georiva.core.models import Collection, Unit
 
     session = _session(request)
     if not session.get("selected_variable_names"):
@@ -807,10 +881,11 @@ def upload_wizard_step4(request):
                 "session": session,
                 "selected_variables_json": json.dumps(selected_variables),
                 "source_options_json": json.dumps(
-                    [{"name": v["name"], "symbol": v.get("units", "")} for v in all_variables]
+                    [{"name": v["name"], "symbol": v.get("units", "")} for v in all_variables if not v.get("problem")]
                 ),
                 "degree_unit_id": degree_unit().pk,
                 "collection_base_name": collection_base_name,
+                "time_resolutions": Collection.TimeResolution.choices,
                 "units_json": json.dumps(units),
                 "prefill_collections_json": prefill_collections_json,
                 "prefill_assignments_json": prefill_assignments_json,
@@ -862,7 +937,9 @@ def upload_wizard_step4(request):
 # =============================================================================
 
 
+@adds_a_feed(_push_feed)
 def upload_wizard_step5(request):
+    from georiva.core.models import Collection
 
     session = _session(request)
     if not session.get("assignments"):
@@ -875,6 +952,7 @@ def upload_wizard_step5(request):
         catalog = _session_catalog(request, session)
         catalog_display = catalog.name if catalog is not None else None
 
+    resolutions = dict(Collection.TimeResolution.choices)
     collections_display = []
     for idx, coll in enumerate(session.get("collections", [])):
         variables = [a for a in session.get("assignments", []) if a.get("collection_idx") == idx]
@@ -882,6 +960,7 @@ def upload_wizard_step5(request):
             {
                 "name": coll["name"],
                 "slug": coll["slug"],
+                "time_resolution": resolutions.get(coll.get("time_resolution"), ""),
                 "variables": variables,
             }
         )
@@ -941,7 +1020,8 @@ def _unit_for_assignment(assignment: dict):
 def provision_collections(catalog, collections, *, new_collection_fields=None) -> dict:
     """The Collections a Collection Setup names, by their index in it: one of the catalog's
     own for an ``existing_id``, else the one its slug names, created with ``new_collection_fields``
-    when the catalog has none. Called inside the caller's transaction."""
+    when the catalog has none. A time resolution it was given is kept, but never over one the
+    Collection has. Called inside the caller's transaction."""
     from georiva.core.models import Collection
 
     found = {}
@@ -949,11 +1029,19 @@ def provision_collections(catalog, collections, *, new_collection_fields=None) -
         if coll_data.get("existing_id"):
             found[idx] = Collection.objects.get(catalog=catalog, pk=coll_data["existing_id"])
             continue
-        found[idx], _created = Collection.objects.get_or_create(
+        resolution = coll_data.get("time_resolution") or ""
+        collection, created = Collection.objects.get_or_create(
             catalog=catalog,
             slug=coll_data["slug"],
-            defaults={"name": coll_data["name"], **(new_collection_fields or {})},
+            defaults={"name": coll_data["name"], "time_resolution": resolution, **(new_collection_fields or {})},
         )
+        if resolution and not created and not collection.time_resolution:
+            # Only while it is still blank: another may have set it since it was read (ADR 0059 §4).
+            Collection.objects.filter(pk=collection.pk, time_resolution="").update(
+                time_resolution=resolution, modified=timezone.now()
+            )
+            collection.refresh_from_db(fields=["time_resolution", "modified"])
+        found[idx] = collection
     return found
 
 
@@ -969,16 +1057,42 @@ def _free_slug(collection, slug: str) -> str:
     return candidate
 
 
+def _what_it_reads(variable):
+    """What a stored Variable reads: its file variable's name, or the two a derived one is computed
+    from and how. Empty when it names no source."""
+    if primary := primary_source_name(variable):
+        return primary
+    derived = read_derived(variable) or {}
+    return tuple(derived.values()) if derived.get("u_source") else ""
+
+
+def _get_or_create_variable(collection, slug, fields):
+    """The collection's Variable under ``slug``, created when there is none. One there that reads
+    something else is another variable whose name makes the same slug (``T.2m`` and ``T2m``): this
+    one is then the collection's Variable that reads the same, or a new one under a free slug."""
+    from georiva.core.models import Variable
+
+    variable, created = Variable.objects.get_or_create(collection=collection, slug=slug, defaults=fields)
+    held = "" if created else _what_it_reads(variable)
+    wanted = _what_it_reads(Variable(transform_type=fields["transform_type"], sources=fields["sources"]))
+    if not held or held == wanted:
+        return variable
+    for other in Variable.objects.filter(collection=collection).order_by("pk"):
+        if _what_it_reads(other) == wanted:
+            return other
+    return Variable.objects.create(collection=collection, slug=_free_slug(collection, slug), **fields)
+
+
 def provision_variables(collections, assignments, scanned_variables, *, fresh_slugs=False) -> list:
     """Create the Variables a Collection Setup assigns, each in ``collections[collection_idx]``:
     a file variable read as it is, or wind speed or direction from two of them. Returns them.
 
     By default a Variable whose slug its collection already has is left as it is: provisioning
-    again must not clobber a hand-tuned one (styling, transform, ranges). With ``fresh_slugs``
+    again must not clobber a hand-tuned one (styling, transform, ranges). One that reads another
+    file variable is not that Variable, and this one gets a slug of its own. With ``fresh_slugs``
     every assignment is a new Variable, under the first slug its collection does not have.
     Called inside the caller's transaction."""
     from georiva.core.models import Variable
-    from georiva.core.provisioning import passthrough_sources
 
     scanned = {v.get("name"): v for v in scanned_variables}
     variables = []
@@ -992,7 +1106,7 @@ def provision_variables(collections, assignments, scanned_variables, *, fresh_sl
             sources = derived_sources(derived["u_source"], derived["v_source"])
         else:
             transform = Variable.TransformType.PASSTHROUGH
-            sources = passthrough_sources(variable_name)
+            sources = [source_block("primary", variable_name)]
 
         # The range was typed in the output unit; it is stored in the
         # unit the files carry (ADR 0046 §3).
@@ -1021,7 +1135,7 @@ def provision_variables(collections, assignments, scanned_variables, *, fresh_sl
         if fresh_slugs:
             variable = Variable.objects.create(collection=collection, slug=_free_slug(collection, slug), **fields)
         else:
-            variable, _created = Variable.objects.get_or_create(collection=collection, slug=slug, defaults=fields)
+            variable = _get_or_create_variable(collection, slug, fields)
         variables.append(variable)
     return variables
 
@@ -1032,9 +1146,11 @@ def _standard_name(variable_name, scanned, source_unit) -> str:
     from georiva.harvest.standard_names import standard_name_for
 
     unit = source_unit.symbol if source_unit is not None else ""
-    return standard_name_for(variable_name, declared=(scanned or {}).get("standard_name") or "", unit=unit)
+    declared = (scanned or {}).get("standard_name") or ""
+    return standard_name_for(FieldName.parse(variable_name).base, declared=declared, unit=unit)
 
 
+@adds_a_feed(_push_feed)
 def upload_wizard_provision(request):
     from georiva.core.models import Catalog
     from georiva.ingestion.models import PushFeed
@@ -1047,6 +1163,11 @@ def upload_wizard_provision(request):
     if not session.get("valid_time_format"):
         messages.warning(request, _("Please complete all steps first."))
         return redirect("upload_wizard_step1")
+    # The catalog may have been changed for one of another format after the sample was read.
+    offered = PushFeed.ValidTimeFormat.offered_for(_catalog_format_from_session(request, session))
+    if session["valid_time_format"] not in dict(offered):
+        messages.error(request, _("Please choose a filename format."))
+        return redirect("upload_wizard_step3")
 
     try:
         with transaction.atomic():

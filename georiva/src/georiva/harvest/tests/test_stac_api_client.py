@@ -10,21 +10,27 @@ network.
 import threading
 import time
 from datetime import UTC, datetime
+from itertools import permutations
+from urllib.parse import urljoin
 
 import requests
 import urllib3
 from django.test import SimpleTestCase
+from rasterio.crs import CRS
 
 from georiva.harvest.upstream import (
     CubeArray,
     CubeDimension,
     StacApiClient,
+    UpstreamNotFound,
     UpstreamStatistics,
     UpstreamTimedOut,
     UpstreamUnreachable,
+    collection_named,
     parse_asset,
     parse_collection,
     parse_item,
+    parse_root,
 )
 
 API = "https://stac.upstream.example/api"
@@ -92,8 +98,49 @@ class ParseTests(SimpleTestCase):
     def test_an_item_with_no_usable_time_has_none(self):
         self.assertIsNone(parse_item({"id": "x", "properties": {"datetime": "yesterday"}}).datetime)
 
+    def test_its_crs_is_the_one_the_projection_extension_states(self):
+        wkt = CRS.from_proj4("+proj=lcc +lat_1=-10 +lat_2=20 +lon_0=20 +datum=WGS84").to_wkt()
+        for stated, crs in (
+            ({"proj:code": "EPSG:32737"}, "EPSG:32737"),
+            ({"proj:epsg": 32737}, "EPSG:32737"),
+            ({"proj:epsg": 4326}, "EPSG:4326"),
+            ({"proj:epsg": None, "proj:wkt2": wkt}, wkt),
+            ({"proj:code": "EPSG:0"}, ""),
+            ({"proj:code": "EPSG:4326abc"}, ""),
+            ({"proj:code": "EPSG:99999999999999999999"}, ""),
+            ({"proj:epsg": True}, ""),
+            ({"proj:code": "EPSG:4326abc", "proj:wkt2": wkt}, wkt),
+            ({"proj:epsg": None}, ""),
+            ({}, ""),
+        ):
+            with self.subTest(stated):
+                self.assertEqual(parse_item({"id": "x", "properties": stated}).crs, crs)
+
+    def test_its_crs_may_be_stated_on_its_assets_where_they_agree(self):
+        def crs(*codes):
+            assets = {str(n): {"href": f"{n}.tif", "proj:epsg": code} for n, code in enumerate(codes)}
+            return parse_item({"id": "x", "assets": {**assets, "thumbnail": {"href": "t.png"}}}).crs
+
+        self.assertEqual(crs(32737, 32737), "EPSG:32737")
+        self.assertEqual(crs(32737, 32736), "")
+
     def test_a_3d_bbox_loses_its_elevation(self):
         self.assertEqual(parse_item({"id": "x", "bbox": [33, -5, 0, 42, 5, 100]}).bbox, [33.0, -5.0, 42.0, 5.0])
+
+    def test_an_address_that_is_no_url_is_left_blank_and_spoils_nothing_beside_it(self):
+        good, bad = {"href": "https://data.example/a.tif"}, {"href": "https://[bad/x.tif"}
+        for base in ("", "https://stac.upstream.example/api"):
+            with self.subTest(base=base):
+                item = parse_item({"id": "x", "assets": {"a": good, "b": bad}}, base_url=base)
+                hrefs = {key: asset.href for key, asset in item.assets.items()}
+                self.assertEqual(hrefs, {"a": good["href"], "b": ""})
+
+    def test_a_root_linking_to_an_address_that_is_no_url_offers_the_others(self):
+        hrefs = ("https://[bad/x/collection.json", "./b/collection.json")
+        links = [{"rel": "child", "href": href} for href in hrefs]
+        root = parse_root({"type": "Catalog", "links": links}, base_url="https://stac.upstream.example/catalog.json")
+
+        self.assertEqual([child.id for child in root.children], ["b"])
 
     def test_statistics_are_lifted_from_raster_bands(self):
         asset = parse_asset(
@@ -137,9 +184,9 @@ class ParseTests(SimpleTestCase):
 
 
 class StacApiClientTests(SimpleTestCase):
-    def client_over(self, pages):
+    def client_over(self, pages, url=f"{API}/"):
         self.session = _Session(pages)
-        return StacApiClient(f"{API}/", session=self.session, page_size=2)
+        return StacApiClient(url, session=self.session, page_size=2)
 
     def test_collections_are_listed_across_pages(self):
         client = self.client_over(
@@ -275,6 +322,55 @@ class StacApiClientTests(SimpleTestCase):
             list(client.list_collections())
         self.assertEqual(len(self.session.calls), 1)
 
+    def test_a_next_page_that_spells_out_the_default_port_is_followed(self):
+        # As an API behind a proxy writes it (#1077); and the other way round, the operator's address spells it.
+        for scheme, port in (("https", 443), ("http", 80)):
+            bare, spelled = f"{scheme}://stac.upstream.example", f"{scheme}://stac.upstream.example:{port}"
+            for ours, theirs in ((bare, spelled), (spelled, bare)):
+                with self.subTest(ours=ours, theirs=theirs):
+                    listing, following = f"{ours}/api/collections/chirps/items", f"{theirs}/api/search?token=2"
+                    client = self.client_over(
+                        {
+                            listing: {
+                                "features": [feature("a", "2026-03-01T00:00:00Z")],
+                                "links": [{"rel": "next", "href": following}],
+                            },
+                            following: {"features": [feature("b", "2026-03-02T00:00:00Z")]},
+                        },
+                        url=f"{ours}/api",
+                    )
+
+                    items = list(client.list_items("chirps", (None, None)))
+
+                    self.assertEqual([item.id for item in items], ["a", "b"])
+
+    def test_a_next_page_on_another_port_or_scheme_is_refused(self):
+        elsewhere = (
+            "https://stac.upstream.example:8443/api/collections?page=2",
+            "https://stac.upstream.example:80/api/collections?page=2",
+            "https://stac.upstream.example:0/api/collections?page=2",
+            "http://stac.upstream.example:443/api/collections?page=2",
+            "http://stac.upstream.example/api/collections?page=2",
+            "https://other.example:443/api/collections?page=2",
+        )
+        for target in elsewhere:
+            with self.subTest(target=target):
+                client = self.client_over(
+                    {f"{API}/collections": {"collections": [], "links": [{"rel": "next", "href": target}]}}
+                )
+
+                with self.assertRaisesMessage(UpstreamUnreachable, "another host"):
+                    list(client.list_collections())
+                self.assertEqual(len(self.session.calls), 1)
+
+    def test_a_next_page_or_a_redirect_at_an_address_that_is_no_url_is_refused(self):
+        """Never taken for the end of the listing: what was not read would be taken for gone (#1077)."""
+        for bad in ("https://[bad/items", "https://stac.upstream.example:99999/items"):
+            listing = {"collections": [], "links": [{"rel": "next", "href": bad}]}
+            for answer in (listing, redirect(bad)):
+                with self.subTest(bad, answer=answer), self.assertRaises(UpstreamUnreachable):
+                    list(self.client_over({f"{API}/collections": answer}).list_collections())
+
     def test_a_next_page_that_loops_is_refused(self):
         client = self.client_over(
             {f"{API}/collections": {"collections": [], "links": [{"rel": "next", "href": f"{API}/collections"}]}}
@@ -297,6 +393,47 @@ class StacApiClientTests(SimpleTestCase):
                 client = self.client_over({f"{API}/collections": answer})
                 with self.assertRaises(UpstreamUnreachable):
                     list(client.list_collections())
+
+    #: What some gateways answer with status 200 when they failed.
+    ERROR_BODIES = (
+        {"code": "InternalError", "description": "try again later"},
+        {"message": "Internal server error"},
+        {"type": "FeatureCollection", "features": None, "collections": None},
+    )
+
+    def test_an_answer_with_no_list_of_items_is_unreachable_and_not_an_empty_window(self):
+        items = f"{API}/collections/chirps/items"
+        whole = {"features": [feature("a", "2026-03-01T00:00:00Z")], "links": [{"rel": "next", "href": "?page=2"}]}
+        for body in self.ERROR_BODIES:
+            with self.subTest("the first page", body=body), self.assertRaises(UpstreamUnreachable):
+                list(self.client_over({items: body}).list_items("chirps", (None, None)))
+            with self.subTest("a later page", body=body), self.assertRaises(UpstreamUnreachable):
+                list(self.client_over({items: whole, f"{items}?page=2": body}).list_items("chirps", (None, None)))
+
+    def test_an_empty_list_of_items_is_an_honest_answer(self):
+        client = self.client_over({f"{API}/collections/chirps/items": {"type": "FeatureCollection", "features": []}})
+
+        self.assertEqual(list(client.list_items("chirps", (None, None))), [])
+
+    def test_an_answer_with_no_list_of_collections_is_unreachable(self):
+        for body in self.ERROR_BODIES:
+            with self.subTest(body=body), self.assertRaises(UpstreamUnreachable):
+                list(self.client_over({f"{API}/collections": body}).list_collections())
+
+    def test_a_root_that_answers_with_an_error_body_is_unreachable_and_not_a_catalog_of_nothing(self):
+        for body in self.ERROR_BODIES:
+            with self.subTest(body=body), self.assertRaises(UpstreamUnreachable):
+                self.client_over({API: body}).describe_root()
+
+    def test_an_apis_collection_that_does_not_answer_is_told_from_one_that_is_not_there(self):
+        root = {API: {"conformsTo": ["core"], "links": []}}
+        document = f"{API}/collections/chirps"
+
+        self.assertIsNone(
+            self.client_over({**root, document: _Response({}, status_code=404)}).describe_collection("chirps")
+        )
+        with self.assertRaises(UpstreamUnreachable):
+            self.client_over({**root, document: _Response({}, status_code=503)}).describe_collection("chirps")
 
     def test_a_catalog_that_does_not_answer_in_time_says_so_apart_from_one_that_refuses(self):
         client = self.client_over({f"{API}/collections": requests.Timeout("read timed out")})
@@ -404,6 +541,66 @@ class PlainFilesCatalogTests(SimpleTestCase):
 
         self.assertEqual([c.id for c in client.list_collections()], ["noaa-gfs-forecast-virtual", "chirps"])
 
+    def test_a_fresh_client_lists_plain_files_at_an_address_that_does_not_name_one(self):
+        """What a harvest does: its client has never read the root (#1077)."""
+        folder = "https://stac.upstream.example/catalog"
+        pages = self.catalog()
+        pages[folder] = pages.pop(STATIC)
+        for missing in (404, 410):
+            pages[f"{folder}/collections"] = _Response({}, status_code=missing)
+            with self.subTest(missing):
+                client = self.client_over(pages, url=folder)
+                self.assertEqual([c.id for c in client.list_collections()], ["noaa-gfs-forecast-virtual", "chirps"])
+
+    def test_a_listing_that_does_not_answer_is_not_taken_for_a_catalog_of_plain_files(self):
+        folder = "https://stac.upstream.example/catalog"
+        pages = self.catalog()
+        pages[folder] = pages.pop(STATIC)
+        for failing in (_Response({}, status_code=503), requests.Timeout("slow")):
+            pages[f"{folder}/collections"] = failing
+            with self.subTest(failing), self.assertRaises(UpstreamUnreachable):
+                list(self.client_over(pages, url=folder).list_collections())
+            self.assertEqual(self.asked(), [f"{folder}/collections"], "the root is not asked instead")
+
+    def test_a_host_that_forbids_what_is_not_there_is_listed_from_its_root(self):
+        """S3 answers 403 for a missing file to a reader who may not list the bucket (#1077)."""
+        folder = "https://stac.upstream.example/catalog"
+        pages = self.catalog()
+        pages[folder] = pages.pop(STATIC)
+        pages[f"{folder}/collections"] = _Response({}, status_code=403)
+
+        found = self.client_over(pages, url=folder).list_collections()
+
+        self.assertEqual([c.id for c in found], ["noaa-gfs-forecast-virtual", "chirps"])
+
+    def test_a_listing_an_api_or_an_unreadable_root_forbids_is_still_forbidden(self):
+        api = "https://stac.upstream.example/api"
+        an_api = {"type": "Catalog", "conformsTo": ["core"], "links": [{"rel": "child", "href": "./x.json"}]}
+        for root in (an_api, _Response({}, status_code=403), requests.Timeout("slow"), {"message": "denied"}):
+            pages = {api: root, f"{api}/collections": _Response({}, status_code=403)}
+            with self.subTest(root), self.assertRaisesRegex(UpstreamUnreachable, "answered 403 for .*/collections"):
+                list(self.client_over(pages, url=api).list_collections())
+
+    def test_an_api_whose_listing_is_not_there_is_still_an_api(self):
+        api = "https://stac.upstream.example/api"
+        pages = {
+            api: {"type": "Catalog", "conformsTo": ["core"], "links": [{"rel": "child", "href": "./x.json"}]},
+            f"{api}/collections": _Response({}, status_code=404),
+        }
+        with self.assertRaises(UpstreamNotFound):
+            list(self.client_over(pages, url=api).list_collections())
+
+    def test_a_later_page_that_is_not_there_does_not_make_an_api_a_catalog_of_plain_files(self):
+        api = "https://stac.upstream.example/api"
+        second = f"{api}/collections?page=2"
+        pages = {
+            f"{api}/collections": {"collections": [{"id": "a"}], "links": [{"rel": "next", "href": second}]},
+            second: _Response({}, status_code=404),
+        }
+        with self.assertRaises(UpstreamNotFound):
+            list(self.client_over(pages, url=api).list_collections())
+        self.assertNotIn(api, self.asked())
+
     def test_a_collection_that_will_not_describe_itself_is_still_offered_by_its_link(self):
         client = self.client_over(self.catalog(**{GFS: _Response({}, status_code=404)}))
 
@@ -436,6 +633,29 @@ class PlainFilesCatalogTests(SimpleTestCase):
         client = self.client_over(pages)
 
         self.assertIsNone(client.describe_collection("chirps"))
+
+    def test_a_collection_whose_document_does_not_answer_is_not_said_to_be_missing(self):
+        failures = {
+            "a server error": _Response({}, status_code=503),
+            "too many requests": _Response({}, status_code=429),
+            "a connection error": requests.ConnectionError("refused"),
+            "not JSON": _Response(ValueError("no json")),
+            "an error body": {"message": "Internal server error"},
+            "an error body with a type": {"type": "about:blank", "title": "Bad gateway", "status": 502},
+        }
+        for what, answer in failures.items():
+            with self.subTest(what), self.assertRaises(UpstreamUnreachable):
+                self.client_over(self.catalog(**{CHIRPS: answer})).describe_collection("chirps")
+
+        with self.assertRaises(UpstreamTimedOut):
+            self.client_over(self.catalog(**{CHIRPS: requests.Timeout("slow")})).describe_collection("chirps")
+
+    def test_a_collection_that_is_gone_is_described_as_none(self):
+        for status in (404, 410):
+            with self.subTest(status):
+                client = self.client_over(self.catalog(**{CHIRPS: _Response({}, status_code=status)}))
+                self.assertIsNone(client.describe_collection("chirps"))
+        self.assertIsNone(self.client_over(self.catalog()).describe_collection("never-linked"))
 
     def test_an_address_that_is_one_collections_own_document_lists_that_collection(self):
         client = self.client_over({GFS: GFS_COLLECTION}, url=GFS)
@@ -622,6 +842,96 @@ class PlainFilesCatalogTests(SimpleTestCase):
 
         self.assertEqual([c.id for c in client.list_collections()], ["a"])
         self.assertEqual(self.asked(), [f"{api}/collections"])
+
+
+HOST = "https://stac.upstream.example/"
+
+
+def store_document(store):
+    """A collection's own document, all of which call themselves the same."""
+    return {"type": "Collection", "id": "v1", "title": store, "assets": {"store": {"href": store}}}
+
+
+class SameFolderNameTests(SimpleTestCase):
+    """Collections of a catalog of plain files whose folders share a name (#1077)."""
+
+    GFS_STORE = "https://data.example/gfs.icechunk"
+    GEFS_STORE = "https://data.example/gefs.icechunk"
+
+    def linking(self, *stores_by_link, **answers):
+        """A client over a root linking to each `(link, store)`."""
+        pages = {STATIC: {"type": "Catalog", "links": [{"rel": "child", "href": link} for link, _ in stores_by_link]}}
+        pages.update({urljoin(STATIC, link): store_document(store) for link, store in stores_by_link})
+        pages.update({urljoin(STATIC, link): answer for link, answer in answers.pop("instead", {}).items()})
+        return StacApiClient(STATIC, session=_Session(pages))
+
+    def ids(self, *links):
+        listed = self.linking(*((link, urljoin(STATIC, link)) for link in links)).list_collections()
+        return {c.title.removeprefix(HOST): c.id for c in listed}
+
+    def test_both_are_offered_each_by_more_of_its_path(self):
+        self.assertEqual(
+            self.ids("./gfs/v1/collection.json", "./gefs/v1/collection.json"),
+            {"gfs/v1/collection.json": "gfs/v1", "gefs/v1/collection.json": "gefs/v1"},
+        )
+
+    def test_an_id_no_other_shares_stays_as_it_was(self):
+        ids = self.ids(
+            "./gfs/v1/collection.json", "./gefs/v1/collection.json", "./a/chirps/collection.json", "./b/era5.json"
+        )
+        self.assertEqual(ids["a/chirps/collection.json"], "chirps")
+        self.assertEqual(ids["b/era5.json"], "era5")
+
+    def test_ids_do_not_depend_on_the_order_of_the_links(self):
+        links = ["v1/collection.json", "gfs/v1/collection.json", "gfs/v1.json", "gfs/v1/catalog.json", "x.json"]
+        expected = {
+            "v1/collection.json": "v1/collection.json",
+            "gfs/v1/collection.json": "gfs/v1/collection.json",
+            "gfs/v1.json": "gfs/v1.json",
+            "gfs/v1/catalog.json": "gfs/v1/catalog.json",
+            "x.json": "x",
+        }
+        for ordered in permutations(links):
+            self.assertEqual(self.ids(*ordered), expected)
+
+    def test_one_linked_twice_is_one_collection(self):
+        ids = self.ids("./gfs/v1/collection.json", "gfs/v1/collection.json")
+        self.assertEqual(ids, {"gfs/v1/collection.json": "v1"})
+
+    def test_an_id_shared_since_a_feed_was_set_up_leads_to_the_one_with_its_store(self):
+        gfs, gefs = ("./gfs/v1/collection.json", self.GFS_STORE), ("./gefs/v1/collection.json", self.GEFS_STORE)
+        for links in ((gfs, gefs), (gefs, gfs)):
+            for store in (self.GFS_STORE, self.GEFS_STORE):
+                with self.subTest(links=links, store=store):
+                    self.assertEqual(self.linking(*links).describe_collection("v1", store).title, store)
+                    listed = self.linking(*links).list_collections()
+                    self.assertEqual(collection_named(listed, "v1", store).title, store)
+
+    def test_a_store_listed_only_at_its_s3_address_is_known_by_its_https_one(self):
+        client = self.linking(
+            ("./gefs/v1/collection.json", "s3://other/gfs.icechunk"),
+            ("./gfs/v1/collection.json", "s3://ours/gfs.icechunk"),
+        )
+        described = client.describe_collection("v1", "https://ours.s3.us-west-2.amazonaws.com/gfs.icechunk")
+        self.assertEqual(described.title, "s3://ours/gfs.icechunk")
+
+    def test_a_shared_id_is_never_guessed_at(self):
+        links = ("./gfs/v1/collection.json", self.GFS_STORE), ("./gefs/v1/collection.json", self.GEFS_STORE)
+        for store in ("", "https://data.example/moved.icechunk"):
+            with self.subTest(store), self.assertRaisesRegex(UpstreamUnreachable, "gefs/v1, gfs/v1"):
+                self.linking(*links).describe_collection("v1", store)
+        # The feed's own is gone, or does not answer: the other is not taken for it.
+        for status in (404, 503):
+            client = self.linking(*links, instead={links[0][0]: _Response({}, status_code=status)})
+            with self.subTest(status), self.assertRaises(UpstreamUnreachable):
+                client.describe_collection("v1", self.GFS_STORE)
+
+    def test_a_longer_id_still_leads_to_its_collection_once_the_other_is_gone(self):
+        client = self.linking(("./gfs/v1/collection.json", self.GFS_STORE))
+        self.assertEqual([c.id for c in client.list_collections()], ["v1"])
+        self.assertEqual(client.describe_collection("gfs/v1").title, self.GFS_STORE)
+        self.assertEqual(collection_named(client.list_collections(), "gfs/v1").title, self.GFS_STORE)
+        self.assertIsNone(client.describe_collection("gefs/v1"))
 
 
 class _Streamed:

@@ -18,12 +18,17 @@ logger = logging.getLogger(__name__)
     queue="georiva-default",
 )
 def prune_forecast_items():
-    """Delete the forecast Items retention does not keep (``core/retention.py``)."""
+    """Delete the forecast Items retention does not keep (``core/retention.py``), and what harvests noted of
+    those they dropped themselves once nothing rests on it (``harvest/drops.py``)."""
+    from georiva.harvest import drops
+
     now = dj_timezone.now()
     total_deleted = sum(retention.prune(collection, now) for collection in retention.prunable_collections())
 
+    drops.tidy(now)
+
     logger.info("prune_forecast_items: removed %d items", total_deleted)
-    return f"Pruned {total_deleted} past forecast items"
+    return f"Pruned {total_deleted} forecast items"
 
 
 @app.task(
@@ -80,7 +85,7 @@ def delete_asset_objects(self, hrefs: list[str], deleted_at: str) -> dict:
         if self.request.retries >= self.max_retries:
             logger.error(
                 "delete_asset_objects: gave up on %d object(s) after %d retries (%s); "
-                "run cleanup_asset_orphans to reclaim them",
+                "run cleanup_asset_orphans --all to reclaim them",
                 len(hrefs),
                 self.max_retries,
                 exc,
@@ -90,11 +95,60 @@ def delete_asset_objects(self, hrefs: list[str], deleted_at: str) -> dict:
 
     if summary["failed"]:
         logger.error(
-            "delete_asset_objects: %d object(s) could not be deleted; run cleanup_asset_orphans to reclaim them",
+            "delete_asset_objects: %d object(s) could not be deleted; run cleanup_asset_orphans --all to reclaim them",
             summary["failed"],
         )
     logger.info("delete_asset_objects: %s", summary)
     return summary
+
+
+@app.task(
+    name="georiva.core.tasks.recalculate_extents",
+    base=ReadSideTask,
+    bind=True,
+    acks_late=True,
+    max_retries=5,
+    # Nothing waits on it: until it runs the extent is as wide as it was. Idempotent, and it may
+    # wait for the writers of its collection, so not in the request or worker that deleted the Items.
+    queue="georiva-default",
+)
+def recalculate_extents(self, collection_ids: list[int]) -> int:
+    """Set each collection's extent to that of the Items it still holds (``core/extent_recalculation.py``)."""
+    from django.db import OperationalError
+
+    from georiva.core.models import Collection
+
+    changed, held = 0, []
+    for collection in Collection.objects.filter(pk__in=collection_ids):
+        try:
+            changed += collection.recalculate_extent()
+        except OperationalError as exc:  # its writers held the row too long, or the database is away
+            logger.warning("Could not recalculate the extent of %s yet: %s", collection.slug, exc)
+            held.append((collection.pk, exc))
+    if held:
+        if self.request.retries >= self.max_retries:
+            logger.error(
+                "recalculate_extents: gave up on collection(s) %s; run the recalculate_extents command",
+                [pk for pk, _ in held],
+            )
+        raise self.retry(args=([pk for pk, _ in held],), exc=held[0][1], countdown=30 * 2**self.request.retries)
+    return changed
+
+
+@app.task(
+    name="georiva.core.tasks.settle_item_grids",
+    base=ReadSideTask,
+    bind=True,
+    acks_late=True,
+    max_retries=0,
+    # Nothing waits on it: until it runs the Item covers more than it holds, and says no grid. Idempotent.
+    queue="georiva-default",
+)
+def settle_item_grids(self, item_ids: list[int]) -> int:
+    """Make Items that lost an Asset say what is true of those they still hold (``core/grids.py``)."""
+    from georiva.core.grids import settle_items
+
+    return settle_items(item_ids)
 
 
 @app.on_after_finalize.connect

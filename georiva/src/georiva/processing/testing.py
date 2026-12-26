@@ -111,7 +111,6 @@ def publish_dekadal(materializer, catalog, slug="chirps-dekadal"):
             bounds=bounds,
             crs="EPSG:4326",
             timestamp=moment,
-            checksum=f"{slug}/{moment:%Y%m%d}",
         )
         items[moment] = item
     return collection, variable, items
@@ -147,7 +146,6 @@ def arrive(materializer, collection, variable, moment=ARRIVING, data=None):
         bounds=bounds,
         crs="EPSG:4326",
         timestamp=moment,
-        checksum=f"{collection.slug}/{moment:%Y%m%d}/{float(np.nansum(data))}",
     )
     items_published.send(sender=None, collection=collection, items=[item])
     return item
@@ -224,5 +222,4 @@ class PublishedLongMonthlyRainfall(PublishingTestCase):
                 bounds=MONTHLY_BOUNDS,
                 crs="EPSG:4326",
                 timestamp=moment,
-                checksum=f"rain/{moment:%Y%m}",
             )

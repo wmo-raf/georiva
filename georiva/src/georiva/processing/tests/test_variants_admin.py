@@ -94,6 +94,34 @@ class SettingsVariantTests(VariantTestCase):
         self.assertEqual(product.variants, {})
         self.assertEqual(product.arguments["slot"], DEKAD_17)
 
+    def test_removing_the_step_a_variant_is_of_takes_the_variant_with_it(self):
+        product = self.normal(
+            graph=slot_normal_graph(),
+            arguments={"slot": [DEKAD_16, DEKAD_17], "min_count": 1},
+            variants={"slot": products.VARIANT_ITEMS},
+        )
+        self.client.post(self.url(product), {"action": "remove:normal"})
+        add = reverse("products_steps_add", args=[product.pk])
+        self.client.post(add, {"key": "reduce:mean", "lane": "", "at": "1"})
+
+        product.refresh_from_db()
+        self.assertEqual((product.variants, product.arguments), ({}, {"range": BASELINE_RANGE}))
+        products.validate(product)
+        self.assertEqual(products.units(product), [{"product": product.pk}])
+
+    def test_saving_the_steps_takes_away_a_variant_none_of_them_reads(self):
+        # As a product was left by a step removed before this was done (#1078).
+        graph = _hand_made_normal_graph()
+        product = self.normal(
+            graph=graph,
+            arguments={"slot": [DEKAD_16, DEKAD_17]},
+            variants={"slot": products.VARIANT_ITEMS},
+        )
+        self.client.post(self.url(product), {"action": "save"})
+
+        product.refresh_from_db()
+        self.assertEqual((product.variants, product.arguments), ({}, {"range": BASELINE_RANGE}))
+
     def test_a_calendar_normal_offers_several_values_of_its_slot_only(self):
         product = self.normal()
         soup = self.soup(self.url(product))

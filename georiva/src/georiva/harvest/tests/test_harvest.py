@@ -6,19 +6,23 @@ Every test here drives a real Harvest feed through a real run; the only fake is
 the Upstream catalog client, and nothing reaches a network.
 """
 
+from dataclasses import replace
 from datetime import timedelta
+from unittest.mock import patch
 
 from django.test import TestCase
 from django.urls import reverse
 
 from georiva.core.models import Asset, Collection, Item
+from georiva.harvest import harvester
 from georiva.harvest.harvester import harvest
 from georiva.harvest.testing import FakeUpstream
-from georiva.harvest.upstream import UpstreamAsset, UpstreamStatistics
+from georiva.harvest.upstream import StacApiClient, UpstreamAsset, UpstreamStatistics
 from georiva.organisations.testing import dial_org
 from georiva.sources.models import FetchedFile, FetchRun
 
-from .support import ASSET_HOST, HarvestFeedMixin, day, rain_href
+from .support import ASSET_HOST, UPSTREAM_URL, HarvestFeedMixin, day, rain_href
+from .test_stac_api_client import _Session, feature
 
 
 class HarvestIndexesMappedAssetsTests(HarvestFeedMixin, TestCase):
@@ -35,6 +39,16 @@ class HarvestIndexesMappedAssetsTests(HarvestFeedMixin, TestCase):
         item = asset.item
         self.assertEqual((item.time, item.reference_time, item.bounds), (day(1), None, [33.0, -5.0, 42.0, 5.0]))
         self.assertEqual(item.collection.catalog, self.feed.catalog)
+
+    def test_an_item_records_the_crs_the_upstream_states(self):
+        self.map_variable("rainfall")
+        self.upstream.add_item(day(1), {"rainfall": rain_href(1)}, crs="EPSG:32737")
+        self.upstream.add_item(day(2), {"rainfall": rain_href(2)})
+
+        self.harvest()
+
+        recorded = dict(Item.objects.values_list("time", "crs"))
+        self.assertEqual(recorded, {day(1): "EPSG:32737", day(2): ""})
 
     def test_the_collection_is_created_in_the_feeds_catalog_and_described_by_the_upstream(self):
         self.harvest()
@@ -87,8 +101,72 @@ class HarvestIndexesMappedAssetsTests(HarvestFeedMixin, TestCase):
         self.harvest()
 
         collection = Collection.objects.get()
-        self.assertEqual((collection.item_count, collection.time_start, collection.time_end), (2, day(1), day(3)))
+        self.assertEqual((collection.items.count(), collection.time_start, collection.time_end), (2, day(1), day(3)))
         self.assertEqual(collection.bounds, [30.0, -6.0, 42.0, 5.0])
+
+    def _die_creating_asset(self, number):
+        """Harvest, with the run ending as its ``number``-th asset is created."""
+        create, calls = harvester._create_asset, []
+
+        def dying(*args, **kwargs):
+            calls.append(args)
+            if len(calls) == number:
+                raise RuntimeError("the worker went away")
+            return create(*args, **kwargs)
+
+        with patch.object(harvester, "_create_asset", dying):
+            self.harvest()
+
+    def test_a_harvest_that_died_part_way_leaves_the_extent_of_what_it_indexed(self):
+        """What it indexed is committed item by item, and the retry does not write it again (#1077)."""
+        self.map_variable("rainfall")
+        for n, west in ((1, 20.0), (2, 33.0), (3, 33.0), (4, 33.0)):
+            self.upstream.add_item(day(n), {"rainfall": rain_href(n)}, bbox=[west, -5.0, 42.0, 5.0])
+
+        self._die_creating_asset(4)
+
+        collection = Collection.objects.get()
+        self.assertEqual((collection.time_start, collection.time_end), (day(1), day(3)))
+        self.assertEqual(collection.bounds, [20.0, -5.0, 42.0, 5.0])
+
+        self.harvest()
+
+        collection = Collection.objects.get()
+        self.assertEqual((collection.time_start, collection.time_end), (day(1), day(4)))
+        self.assertEqual(collection.bounds, [20.0, -5.0, 42.0, 5.0])
+
+    def test_an_extent_widened_while_it_harvests_is_not_moved_back(self):
+        """A harvest reads its collection when it starts, and another writer may write it meanwhile (#1074)."""
+        self.map_variable("rainfall")
+        self.upstream.add_item(day(2), {"rainfall": rain_href(2)}, bbox=[33.0, -5.0, 42.0, 5.0])
+        self.harvest()
+        self.upstream.add_item(day(3), {"rainfall": rain_href(3)}, bbox=[33.0, -5.0, 43.0, 5.0])
+        listed = self.upstream.list_items
+
+        def list_items(*args, **kwargs):
+            Collection.objects.update(time_start=day(1), time_end=day(9), bounds=[10.0, -5.0, 50.0, 5.0])
+            return listed(*args, **kwargs)
+
+        with patch.object(self.upstream, "list_items", list_items):
+            self.harvest()
+
+        collection = Collection.objects.get()
+        self.assertEqual((collection.items.count(), collection.time_start, collection.time_end), (2, day(1), day(9)))
+        self.assertEqual(collection.bounds, [10.0, -5.0, 50.0, 5.0])
+
+    def test_the_upstreams_extent_does_not_replace_one_given_while_it_was_asked(self):
+        self.map_variable("rainfall")
+        self.upstream.collections = [replace(self.upstream.collections[0], bbox=[33.0, -5.0, 42.0, 5.0])]
+        listed = self.upstream.list_collections
+
+        def list_collections(*args, **kwargs):
+            Collection.objects.update(bounds=[10.0, -5.0, 50.0, 5.0])
+            return listed(*args, **kwargs)
+
+        with patch.object(self.upstream, "list_collections", list_collections):
+            self.harvest()
+
+        self.assertEqual(Collection.objects.get().bounds, [10.0, -5.0, 50.0, 5.0])
 
     def test_an_asset_already_there_for_that_time_and_variable_is_left_alone(self):
         """A mixed collection: the local asset is not the harvest's to rewrite."""
@@ -104,6 +182,105 @@ class HarvestIndexesMappedAssetsTests(HarvestFeedMixin, TestCase):
         local.refresh_from_db()
         self.assertEqual((local.href, local.harvested_by_id), ("org/chirps/chirps-daily/rain/a.tif", None))
         self.assertEqual((Asset.objects.count(), result.indexed), (1, 0))
+
+
+class UnreadableProjectionTests(HarvestFeedMixin, TestCase):
+    """One item stating a CRS nobody can read, among the answers of a real catalog client (#1074)."""
+
+    def setUp(self):
+        super().setUp()
+        self.map_variable("rainfall")
+
+        def item(n, **properties):
+            found = feature(f"day{n}", f"2026-03-0{n}T00:00:00Z", rainfall={"href": rain_href(n), "type": "image/tiff"})
+            found["properties"].update(properties)
+            return found
+
+        features = [item(1), item(2, **{"proj:code": "EPSG:4326abc"}), item(3, **{"proj:epsg": True})]
+        features.append(item(4, **{"proj:code": "EPSG:32737"}))
+        root = {
+            "conformsTo": ["https://api.stacspec.org/v1.0.0/core"],
+            "links": [{"rel": "data", "href": "collections"}],
+        }
+        self.upstream = StacApiClient(
+            UPSTREAM_URL,
+            session=_Session(
+                {
+                    UPSTREAM_URL: root,
+                    f"{UPSTREAM_URL}/collections": {"collections": [{"id": "chirps-daily"}]},
+                    f"{UPSTREAM_URL}/collections/chirps-daily/items": {"features": features},
+                }
+            ),
+        )
+        self.enterContext(patch.object(self.upstream, "resolve_host", lambda host: ["93.184.216.34"]))
+
+    def test_every_item_is_indexed_and_it_counts_as_stating_none(self):
+        self.harvest()
+
+        self.assertEqual(FetchRun.objects.get().status, FetchRun.Status.COMPLETED)
+        self.assertEqual(
+            list(Item.objects.order_by("time").values_list("time", "crs")),
+            [(day(1), ""), (day(2), ""), (day(3), ""), (day(4), "EPSG:32737")],
+        )
+        self.assertEqual(Asset.objects.count(), 4)
+
+
+class ExtentPastThePolesTests(HarvestFeedMixin, TestCase):
+    """An Upstream that describes a global grid by its cell edges, half a cell past the poles (#1084)."""
+
+    PAST = [-180.125, -90.125, 179.875, 90.125]
+    WITHIN = [-180.125, -90.0, 179.875, 90.0]
+
+    def setUp(self):
+        super().setUp()
+        self.map_variable("rainfall")
+
+    @staticmethod
+    def _box(west, south, east, north):
+        ring = [[west, south], [east, south], [east, north], [west, north], [west, south]]
+        return {"type": "Polygon", "coordinates": [ring]}
+
+    def _harvest(self, *bboxes):
+        features = [
+            {
+                **feature(f"day{n}", f"2026-03-0{n}T00:00:00Z", rainfall={"href": rain_href(n)}),
+                "bbox": bbox,
+                "geometry": self._box(*bbox),
+            }
+            for n, bbox in enumerate(bboxes, 1)
+        ]
+        described = {"id": "chirps-daily", "extent": {"spatial": {"bbox": [self.PAST]}}}
+        root = {
+            "conformsTo": ["https://api.stacspec.org/v1.0.0/core"],
+            "links": [{"rel": "data", "href": "collections"}],
+        }
+        pages = {
+            UPSTREAM_URL: root,
+            f"{UPSTREAM_URL}/collections": {"collections": [described]},
+            f"{UPSTREAM_URL}/collections/chirps-daily/items": {"features": features},
+        }
+        self.upstream = StacApiClient(UPSTREAM_URL, session=_Session(pages))
+        with patch.object(self.upstream, "resolve_host", lambda host: ["93.184.216.34"]):
+            self.harvest()
+
+    def test_an_items_area_is_stored_up_to_them(self):
+        self._harvest(self.PAST)
+        self.assertEqual(Item.objects.get().bounds, self.WITHIN)
+        self.assertEqual(Collection.objects.get().bounds, self.WITHIN)
+
+    def test_an_items_geometry_is_cut_where_its_area_is(self):
+        self._harvest(self.PAST)
+        self.assertEqual(Item.objects.get().geometry, self._box(*self.WITHIN))
+
+    def test_a_collections_own_area_is_too_while_it_holds_nothing(self):
+        self._harvest()
+        self.assertEqual(Collection.objects.get().bounds, self.WITHIN)
+
+    def test_an_area_that_is_in_no_degrees_is_not_stored(self):
+        self._harvest([200000.0, -600000.0, 700000.0, 500000.0])
+        item = Item.objects.get()
+        self.assertIsNone(item.bounds)
+        self.assertIsNone(item.geometry)
 
 
 class HarvestWindowTests(HarvestFeedMixin, TestCase):
@@ -490,7 +667,7 @@ class HarvestedRowsInTheSTACAPITests(HarvestFeedMixin, TestCase):
         response = self.client.get(reverse("stac:collection-list", args=["chirps"]))
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn("chirps-daily/rain", {c["id"] for c in response.json()["collections"]})
+        self.assertIn("chirps/chirps-daily/rain", {c["id"] for c in response.json()["collections"]})
 
     def test_harvested_rows_belong_to_the_feeds_organisation_and_no_other(self):
         organisation = self.feed.catalog.organisation

@@ -15,7 +15,16 @@ from georiva.core import values
 from georiva.core.models import Asset, Item
 from georiva.geoprocessing import slots
 from georiva.processing import products
-from georiva.processing.models import DerivationAttemptFinished, DerivationLink, ProductOutputRetracted
+from georiva.processing.engine import run_unit
+from georiva.processing.invocation import resurrect_not_ready_units
+from georiva.processing.models import (
+    DerivationAttemptFinished,
+    DerivationLink,
+    DerivationRun,
+    ProductOutputRetracted,
+)
+from georiva.processing.testing import run_queued_unit
+from georiva.processing.units import unit_hash
 from georiva.processing.views import steps
 from georiva.processing.workflows import run
 
@@ -25,6 +34,7 @@ from .workflow_data import (
     DEKAD_16,
     DEKAD_17,
     PublishedDekadalRainfall,
+    reduce_over_t,
     slot_normal_graph,
 )
 
@@ -106,14 +116,104 @@ class SlotRunTests(SlotProductTestCase):
         self.product.save()
 
         with mock.patch.object(run, "run_graph", side_effect=AssertionError("computed again")):
-            products.publish(self.product)
+            with mock.patch("georiva.core.tasks.recalculate_extents.delay") as delay:
+                with self.captureOnCommitCallbacks(execute=True):
+                    products.publish(self.product)
             self.run_product()
 
+        delay.assert_called_once_with([self.product.output_collection_id])
         self.assertEqual(
             list(Item.objects.filter(collection=self.product.output_collection).values_list("pk", flat=True)), [kept]
         )
         self.assertEqual(ProductOutputRetracted.objects.get().unit_key.get("slot"), DEKAD_16)
         self.assertEqual(DerivationAttemptFinished.objects.filter(outcome="skipped").count(), 1)
+
+
+DEKAD_20 = {"resolution": "dekad", "index": 20}
+
+
+class RemovedSlotTests(SlotProductTestCase):
+    """A slot taken from the variant leaves nothing that could make its output (#1078): no parked, failed or
+    running unit, and no task queued for it."""
+
+    def setUp(self):
+        super().setUp()
+        self.product.arguments = {"range": BASELINE_RANGE, "slot": [DEKAD_17, DEKAD_20], "min_count": 1}
+        self.product.save()
+        products.publish(self.product)
+        self.run_product()
+        self.parked = products.units(self.product)[1]
+
+    def remove_the_slot(self):
+        products.edit(self.product, arguments={**self.product.arguments, "slot": [DEKAD_17]})
+        products.publish(self.product)
+
+    def publish_dekad_20(self):
+        moment = datetime(1995, 7, 11, tzinfo=UTC)
+        bounds = [30.0, -6.0, 37.0, 0.0]
+        item = Item.objects.create(collection=self.rainfall, time=moment, bounds=bounds, width=7, height=6)
+        self.materializer.materialize_variable(
+            item=item,
+            variable=self.precip,
+            data=CHIRPS_REFERENCE["value"],
+            bounds=bounds,
+            crs="EPSG:4326",
+            timestamp=moment,
+        )
+
+    def slots_there(self, model=Item):
+        if model is Item:
+            found = Item.objects.filter(collection=self.product.output_collection)
+            return sorted(item.properties["georiva:slot"]["index"] for item in found)
+        runs = DerivationRun.objects.filter(engine_type=self.product.engine_type)
+        return sorted(row.unit_key["slot"]["index"] for row in runs)
+
+    def test_its_parked_unit_is_forgotten_and_no_sweep_makes_it(self):
+        self.assertEqual(self.slots_there(DerivationRun), [17, 20])
+
+        self.remove_the_slot()
+        self.publish_dekad_20()
+
+        self.assertEqual(self.slots_there(DerivationRun), [17])
+        self.assertEqual(resurrect_not_ready_units(dispatch=False), 0)
+        self.assertEqual(self.slots_there(), [17])
+
+    def test_its_failed_unit_is_forgotten(self):
+        DerivationRun.objects.filter(unit_hash=unit_hash(self.parked)).update(status=DerivationRun.Status.FAILED)
+
+        self.remove_the_slot()
+
+        self.assertEqual(self.slots_there(DerivationRun), [17])
+
+    def test_a_task_queued_for_it_makes_nothing(self):
+        self.remove_the_slot()
+        self.publish_dekad_20()
+
+        run_queued_unit(engine_type=self.product.engine_type, unit=self.parked)
+
+        self.assertEqual((self.slots_there(), self.slots_there(DerivationRun)), ([17], [17]))
+
+    def test_its_unit_running_as_it_is_removed_makes_nothing(self):
+        self.publish_dekad_20()
+        engine = products.product_units(self.product.engine_type)
+        compute = run.run_graph
+
+        def removed_meanwhile(*args, **kwargs):
+            result = compute(*args, **kwargs)
+            self.remove_the_slot()
+            return result
+
+        with mock.patch.object(run, "run_graph", side_effect=removed_meanwhile):
+            result = run_unit(engine, self.parked)
+
+        self.assertEqual(result.status, "dropped")
+        self.assertEqual((self.slots_there(), self.slots_there(DerivationRun)), ([17], [17]))
+
+    def test_a_slot_that_stays_keeps_its_parked_unit(self):
+        products.edit(self.product, arguments={**self.product.arguments, "slot": [DEKAD_16, DEKAD_20]})
+        products.publish(self.product)
+
+        self.assertEqual(self.slots_there(DerivationRun), [20])
 
 
 class SlotAddedTests(SlotProductTestCase):
@@ -147,6 +247,12 @@ class SlotValidationTests(SlotProductTestCase):
         self.assertRefused("levels")
         self.product.variants = {"min_count": products.VARIANT_ITEMS}
         self.assertRefused("min_count")
+
+    def test_a_variant_no_step_reads_is_refused(self):
+        # Each slot would be the same field, stored as a different dekad's (#1078).
+        self.product.graph = reduce_over_t(collection_id="chirps/chirps-dekadal", units="mm")
+        self.product.graph["process_graph"]["load"]["arguments"]["bands"] = ["precip"]
+        self.assertRefused("No step reads the variant 'slot'")
 
     def test_a_variant_of_items_in_one_collection_is_a_calendar_slot(self):
         self.product.arguments["slot"] = [DEKAD_17, 3]

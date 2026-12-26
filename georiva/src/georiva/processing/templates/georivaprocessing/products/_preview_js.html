@@ -10,17 +10,33 @@
         document.addEventListener('DOMContentLoaded', function () {
             const waiting = document.querySelector('[data-preview-state]');
             if (waiting) {
+                const stopped = document.querySelector('[data-preview-stopped]');
+                const stop = function () {
+                    waiting.hidden = true;
+                    stopped.hidden = false;
+                };
                 const poll = function () {
-                    fetch(waiting.dataset.previewState, {credentials: 'same-origin'})
-                        .then(function (response) { return response.json(); })
-                        .then(function (found) {
+                    // Asked for as a script: Wagtail then answers a refusal with 403, not by sending the user
+                    // home with a message left for their next page.
+                    fetch(waiting.dataset.previewState, {
+                        credentials: 'same-origin',
+                        headers: {'X-Requested-With': 'XMLHttpRequest'},
+                    }).then(function (response) {
+                        if (response.redirected || !response.ok) {
+                            stop();
+                            return;
+                        }
+                        return response.json().then(function (found) {
                             if (found.state === 'running') {
                                 setTimeout(poll, 2000);
                             } else {
                                 window.location.reload();
                             }
-                        })
-                        .catch(function () { setTimeout(poll, 5000); });
+                        }, stop);
+                    }, function () {
+                        // No answer at all: the network, or the server restarting.
+                        setTimeout(poll, 5000);
+                    });
                 };
                 setTimeout(poll, 2000);
             }

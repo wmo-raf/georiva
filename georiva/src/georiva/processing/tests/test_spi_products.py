@@ -20,7 +20,9 @@ from django.core.exceptions import ValidationError
 from georiva.core import values
 from georiva.core.models import Asset, Item, Variable
 from georiva.processing import products
-from georiva.processing.models import DerivationLink, DerivedProduct
+from georiva.processing.models import DerivationLink, DerivationRun, DerivedProduct
+from georiva.processing.products import queue_every_missed
+from georiva.processing.tasks import catch_up_product
 from georiva.processing.testing import (
     CALIBRATION,
     JULY,
@@ -148,6 +150,28 @@ class OutputStyleTests(SpiTestCase):
         self.assertEqual(display.first_range(np.array([[np.nan, 0.0], [5.0, 10.0]])), (0.2, 9.8))
         self.assertIsNone(display.first_range(np.array([np.nan])))
 
+    def test_a_first_range_is_as_fine_as_the_values_are_spread_however_far_from_zero(self):
+        from georiva.processing.products import display
+
+        # Each field's 2nd and 98th percentiles are the two values it holds.
+        for low, high, expected in (
+            (1004.0, 1021.0, (1004.0, 1021.0)),
+            (296.0, 303.0, (296.0, 303.0)),
+            (285.23, 303.04, (285.0, 304.0)),
+            (-1021.4, -1004.2, (-1022.0, -1004.0)),
+            (0.00123, 0.00456, (0.0012, 0.0046)),
+            (12340.0, 56780.0, (12000.0, 57000.0)),
+        ):
+            with self.subTest(low=low, high=high):
+                self.assertEqual(display.first_range(np.array([low] * 50 + [high] * 50)), expected)
+
+    def test_one_value_everywhere_has_a_range_about_it(self):
+        from georiva.processing.products import display
+
+        for value in (1013.0, -3.0, 0.0):
+            low, high = display.first_range(np.full(10, value))
+            self.assertTrue(low < value < high, (low, value, high))
+
 
 class SpiPreviewTests(SpiTestCase):
     """A preview of the output is drawn as the output is once published: SPI dry to wet over ±3, not over
@@ -233,6 +257,127 @@ class SpiProductTests(SpiTestCase):
             },
         )
         self.assertEqual(Asset.objects.get(item=item).variable.unit.symbol, "dimensionless")
+
+
+class ChangedFitTests(SpiTestCase):
+    """A fit given another lookback than its index has: the index waits for the same one, and what it made
+    stands (#1078)."""
+
+    def setUp(self):
+        super().setUp()
+        catching_up = mock.patch.object(
+            catch_up_product, "delay", side_effect=lambda pk: catch_up_product.apply(args=[pk])
+        )
+        catching_up.start()
+        self.addCleanup(catching_up.stop)
+        products.start(self.fit)
+        self.spi = self.spi_product()
+        products.start(self.spi)
+        self.fit.refresh_from_db()
+        self.spi.refresh_from_db()
+        self.before = self.july()
+
+    def july(self):
+        item = Item.objects.get(collection__slug="spi-3", time=datetime(2011, 7, 1, tzinfo=UTC))
+        return values.field(Asset.objects.get(item=item)).data
+
+    def start(self, product):
+        """Publish and run ``product``, and all that its outputs set in motion."""
+        with self.captureOnCommitCallbacks(execute=True):
+            planned = products.start(product)
+        product.refresh_from_db()
+        return planned
+
+    def refit(self, lookback):
+        products.edit(self.fit, arguments={**products.edited(self.fit).arguments, "lookback": lookback})
+
+    def test_publishing_the_fit_says_which_products_will_wait(self):
+        self.assertEqual(products.plan(self.fit).held, [])
+        self.refit(6)
+
+        (said,) = products.plan(self.fit).held
+
+        self.assertIn("SPI-3 reads 3 periods of its data", said)
+        self.assertIn("SPI-3 fit is made from totals over 6 periods", said)
+
+    def test_a_reader_of_another_lookback_is_not_made_again_and_keeps_its_outputs(self):
+        self.refit(6)
+        self.start(self.fit)
+
+        np.testing.assert_array_equal(self.july(), self.before)
+        self.assertIn("SPI-3 fit is made from totals over 6 periods", products.held_back(self.spi))
+        with self.assertRaisesMessage(ValueError, "give both one lookback"):
+            products.run_units(self.spi)
+        self.assertIsNone(products.product_units(self.spi.engine_type))
+
+    def test_the_reader_runs_again_once_given_the_same_lookback(self):
+        self.refit(6)
+        self.start(self.fit)
+        products.edit(self.spi, arguments={"lookback": 6})
+        self.start(self.spi)
+
+        self.assertEqual(products.held_back(self.spi), "")
+        self.assertFalse(np.array_equal(self.july(), self.before, equal_nan=True))
+
+    def test_the_reader_runs_again_once_the_fit_has_its_lookback_back(self):
+        self.refit(6)
+        self.start(self.fit)
+        self.refit(3)
+        with mock.patch("georiva.processing.products.unit_list.run_units", wraps=products.run_units) as run:
+            self.start(self.fit)
+
+        self.assertIn(self.spi, [call.args[0] for call in run.call_args_list])
+        np.testing.assert_allclose(self.july(), self.before, rtol=1e-6, equal_nan=True)
+
+    def publish_fit(self, lookback):
+        """Publish the fit with ``lookback``, running nothing of it."""
+        self.refit(lookback)
+        with self.captureOnCommitCallbacks(execute=True):
+            products.publish(self.fit)
+        self.fit.refresh_from_db()
+
+    def test_an_output_deleted_while_it_waited_is_made_again_once_the_fit_has_its_lookback_back(self):
+        self.publish_fit(6)
+        found = Item.objects.filter(collection__slug="spi-3").latest("time")
+        moment = found.time
+        found.delete()
+
+        self.publish_fit(3)
+
+        self.assertTrue(Item.objects.filter(collection__slug="spi-3", time=moment).exists())
+
+    def test_only_a_product_that_waits_no_longer_is_caught_up(self):
+        with mock.patch.object(catch_up_product, "delay") as delay:
+            self.publish_fit(6)
+            self.publish_fit(4)
+            delay.assert_not_called()
+            self.publish_fit(3)
+        delay.assert_called_once_with(self.spi.pk)
+
+    def test_a_sweep_says_nothing_of_a_unit_that_was_never_queued_while_it_waits(self):
+        self.publish_fit(6)
+        DerivationRun.objects.filter(engine_type=self.spi.engine_type).first().delete()
+
+        with self.assertNoLogs("georiva.processing.products", "WARNING"):
+            self.assertEqual(queue_every_missed(), 0)
+
+    def test_its_page_and_the_fits_publish_page_say_so(self):
+        from django.contrib.auth import get_user_model
+        from django.urls import reverse
+
+        from georiva.organisations.testing import dial_org
+
+        dial_org(self.client, "kenya")
+        self.client.force_login(get_user_model().objects.create_superuser("admin", "admin@test.com", "pw"))
+        self.refit(6)
+
+        self.assertContains(
+            self.client.get(reverse("products_publish", args=[self.fit.pk])), "SPI-3 reads 3 periods of its data"
+        )
+        self.start(self.fit)
+        self.assertContains(
+            self.client.get(reverse("products_page", args=[self.spi.pk])), "is made from totals over 6 periods"
+        )
 
 
 class TemplateTests(SpiTestCase):

@@ -1,6 +1,8 @@
 from asgiref.sync import sync_to_async
 from django.db.models import Prefetch
 
+from georiva.core.storage.path_resolution import catalog_slug_from_key
+
 TERMINAL_STATUSES = frozenset(["completed", "failed"])
 
 
@@ -12,7 +14,9 @@ def _build_file_ingestion_dict(fi) -> dict:
         "status": fi.status,
         "bucket": fi.bucket,
         "file_path": fi.file_path,
+        "catalog": catalog_slug_from_key(fi.file_path),
         "created_at": fi.created_at.isoformat(),
+        "updated_at": fi.updated_at.isoformat(),
         "completed_at": fi.completed_at.isoformat() if fi.completed_at else None,
         "job_id": latest_job.pk if latest_job else None,
         "job_state": latest_job.state if latest_job else None,
@@ -21,6 +25,8 @@ def _build_file_ingestion_dict(fi) -> dict:
         "valid_time_end": fi.valid_time_end.isoformat() if fi.valid_time_end else None,
         "timestep_count": fi.timestep_count,
         "error": fi.error or "",
+        "cancelled": fi.was_cancelled,
+        "partial": fi.is_partial,
     }
 
 
@@ -37,10 +43,10 @@ def _fetch_file_ingestions(org_slug: str, terminal_limit: int) -> list[dict]:
             queryset=FileIngestionJob.objects.order_by("-created_at"),
         )
     )
-    active = list(base.exclude(status__in=TERMINAL_STATUSES).order_by("-created_at"))
-    terminal = list(base.filter(status__in=TERMINAL_STATUSES).order_by("-created_at")[:terminal_limit])
+    active = list(base.exclude(status__in=TERMINAL_STATUSES).order_by("-updated_at"))
+    terminal = list(base.filter(status__in=TERMINAL_STATUSES).order_by("-updated_at")[:terminal_limit])
 
-    combined = sorted(active + terminal, key=lambda fi: fi.created_at, reverse=True)
+    combined = sorted(active + terminal, key=lambda fi: fi.updated_at, reverse=True)
     return [_build_file_ingestion_dict(fi) for fi in combined]
 
 

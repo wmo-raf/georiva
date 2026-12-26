@@ -48,15 +48,19 @@
             {% endif %}
         {% endfor %}
 
-        <div class="gfeed-form-actions">
-            <button type="submit" class="button bicolor button--icon">
-            {% icon name="save" wrapped=1 %}
-                {% trans "Save Changes" %}
-            </button>
-            <a href="{{ request.path }}" class="button button-secondary">
-                {% trans "Cancel" %}
-            </a>
-        </div>
+        {% if editable %}
+            <div class="gfeed-form-actions">
+                <button type="submit" class="button bicolor button--icon">
+                {% icon name="save" wrapped=1 %}
+                    {% trans "Save Changes" %}
+                </button>
+                <a href="{{ request.path }}" class="button button-secondary">
+                    {% trans "Cancel" %}
+                </a>
+            </div>
+        {% else %}
+            <p class="gr-settings-tab__read-only">{% trans "You can read these settings but not change them." %}</p>
+        {% endif %}
     </form>
 {% endblock %}
 

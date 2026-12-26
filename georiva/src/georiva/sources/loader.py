@@ -4,21 +4,31 @@ GeoRiva Loader
 Orchestrates data loading by using DataSource.
 """
 
+import json
 import logging
 import shutil
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
 
 from django.conf import settings
 from django.utils import timezone
+from task_ferry.exceptions import JobCancelled
 
 from georiva.core.storage import BucketType, storage
-from georiva.sources.fetch.base import FailureScope, FetchResult, FileRequest
-from georiva.sources.fetch_run_spine import RunResult, RunStopped, record_not_attempted, run_tracked
+from georiva.sources.fetch.base import BaseFetchStrategy, FailureScope, FetchResult, NotPublished
+from georiva.sources.fetch_run_spine import (
+    RunResult,
+    RunStopped,
+    cut_off,
+    not_attempted,
+    record_not_attempted,
+    run_tracked,
+)
+from georiva.sources.source import BaseDataSource
 
 
 @dataclass
@@ -41,7 +51,14 @@ class LoaderRunResult(RunResult):
     files_skipped: int = 0
     files_failed: int = 0
     files_queued: int = 0  # For async sources (CDS API)
+    files_not_published: int = 0  # The source said: not out upstream yet (ADR 0070)
     bytes_transferred: int = 0
+
+    # When each file not published yet is due, None where the source did not say.
+    not_published_due: list = field(default_factory=list)
+
+    # Set when the run ended at its time limit: what it left, as one line.
+    cut_note: str | None = None
 
     # Details
     fetch_results: list = field(default_factory=list)
@@ -49,6 +66,22 @@ class LoaderRunResult(RunResult):
 
     # Context
     run_time: datetime | None = None  # For forecasts: which model run
+
+    @property
+    def notes(self) -> list[str]:
+        """What the run left for a later one, a line each: the run's message when
+        nothing went wrong. Each file's own due date is on its row."""
+        notes = [self.cut_note] if self.cut_note else []
+        count = self.files_not_published
+        if not count:
+            return notes
+        line = f"{count} file{'s' if count != 1 else ''} not published yet"
+        due = sorted({d for d in self.not_published_due if d is not None})
+        if len(due) == 1:
+            line += f", due by {due[0].isoformat()}"
+        elif due:
+            line += f", due between {due[0].isoformat()} and {due[-1].isoformat()}"
+        return [*notes, line]
 
     @property
     def success(self) -> bool:
@@ -60,6 +93,8 @@ class LoaderRunResult(RunResult):
 
     @property
     def status(self) -> str:
+        if self.cancelled:
+            return "cancelled"
         if self.stop_reason:
             return "failed"
         if self.files_queued > 0:
@@ -77,6 +112,7 @@ class LoaderRunResult(RunResult):
             "files_fetched": self.files_fetched,
             "files_skipped": self.files_skipped,
             "files_failed": self.files_failed,
+            "files_not_published": self.files_not_published,
             "bytes_transferred": self.bytes_transferred,
         }
 
@@ -84,7 +120,8 @@ class LoaderRunResult(RunResult):
         return (
             f"LoaderRunResult[{self.status}]: "
             f"{self.files_fetched} fetched, {self.files_skipped} skipped, "
-            f"{self.files_failed} failed, {self.bytes_transferred / 1024 / 1024:.1f} MB "
+            f"{self.files_failed} failed, {self.files_not_published} not published yet, "
+            f"{self.bytes_transferred / 1024 / 1024:.1f} MB "
             f"in {self.duration_seconds:.1f}s"
         )
 
@@ -98,6 +135,8 @@ class LoaderRunResult(RunResult):
             "files_skipped": self.files_skipped,
             "files_failed": self.files_failed,
             "files_queued": self.files_queued,
+            "files_not_published": self.files_not_published,
+            "notes": self.notes,
             "bytes_transferred": self.bytes_transferred,
             "duration_seconds": self.duration_seconds,
             "errors": self.errors,
@@ -132,28 +171,12 @@ class _PlanWalk:
     in_flight: object | None = None
 
 
-def plan_from_earlier_run(earlier, collection):
-    """The requests an earlier run failed, rebuilt from its stored plan, or None
-    when the source must be asked again: the run is not for this collection, has
-    no failed rows (plan generation failed, a short-circuited run), or has one
-    whose request was never stored (#480)."""
-    if earlier is None or collection is None or earlier.collection_id != collection.pk:
-        return None
-    from georiva.sources.models import FetchedFile
-
-    failed = list(earlier.fetched_files.filter(status=FetchedFile.Status.FAILED))
-    if not failed or any(not row.request_payload for row in failed):
-        return None
-    try:
-        return [FileRequest.from_dict(row.request_payload) for row in failed]
-    except Exception:
-        return None
-
-
 def plan_requests(data_source, collection, earlier=None):
     """The requests a run fetches: the earlier run's failed ones when this is its
     retry, else whatever the source generates now (#480)."""
-    planned = plan_from_earlier_run(earlier, collection)
+    planned = None
+    if earlier is not None and collection is not None and earlier.collection_id == collection.pk:
+        planned = earlier.retry_plan()
     if planned is None:
         planned = data_source.generate_requests_for_collection(collection)
     return planned
@@ -178,7 +201,9 @@ class Loader:
         collection,  # GeoRiva collection model
         *,
         data_feed=None,
+        on_planned: Callable[[int], None] | None = None,  # Told how many files the run means to fetch
         on_file_fetched: Callable | None = None,  # Callback after each file
+        loader_job=None,  # LoaderJob this run runs in, if any
         resumed_from=None,  # FetchRun this run retries; its failed requests are the plan
         clock: Callable[[], float] = time.monotonic,  # Seam for the run time limit
         sleep: Callable[[float], None] = time.sleep,  # Seam for pacing and rate-limit waits
@@ -186,9 +211,11 @@ class Loader:
         self.data_source = data_source
         self.fetch_strategy = self.data_source.fetch_strategy()
         self.collection = collection
+        self.on_planned = on_planned
         self.on_file_fetched = on_file_fetched
         self.data_feed = data_feed
         self.resumed_from = resumed_from
+        self.loader_job = loader_job
         self.clock = clock
         self.sleep = sleep
 
@@ -337,6 +364,7 @@ class Loader:
             data_feed=self.data_feed,
             collection=self.collection,
             resumed_from=self.resumed_from,
+            loader_job=self.loader_job,
             settle=lambda fetch_run, stop_reason: self._settle_plan(fetch_run, plan_walk, stop_reason),
             logger=self.logger,
         )
@@ -347,7 +375,8 @@ class Loader:
         """The file loop: plan the run, persist the plan, then fetch each
         request the run does not already hold. Runs inside `fetch_run`, whose
         lifecycle is the spine's; raises RunStopped when the source cannot
-        serve it (#478)."""
+        serve it (#478), and JobCancelled once an operator cancelled it,
+        asked between files whether or not anything is being fetched."""
         from georiva.sources.models import FetchedFile
 
         result = walk.result
@@ -365,14 +394,17 @@ class Loader:
             progress.count("fetched", result.files_fetched)
             progress.count("skipped", result.files_skipped)
             progress.count("failed", result.files_failed)
+            if result.files_not_published:
+                progress.count("not published yet", result.files_not_published)
 
         # Connect and generate requests from the data source. Either failing
         # means the source cannot serve this run (a plugin's run detection
-        # failing on DNS, say), not that there was nothing to fetch.
+        # failing on DNS, say), not that there was nothing to fetch. A plan
+        # written as a generator asks the source only as it is read: read it here.
         try:
             self.fetch_strategy.connect()
             self.logger.debug("Fetch strategy connected")
-            generated = plan_requests(self.data_source, self.collection, self.resumed_from)
+            generated = list(plan_requests(self.data_source, self.collection, self.resumed_from))
         except Exception as e:
             self.logger.exception(f"Could not plan the run: {e}")
             raise RunStopped(f"{type(e).__name__}: {e}") from e
@@ -385,9 +417,12 @@ class Loader:
         if fetch_run:
             fetch_run.files_requested = len(requests)
             fetch_run.save(update_fields=["files_requested"])
+        if self.on_planned:
+            self.on_planned(len(requests))
 
         if not requests:
             self.logger.warning("No file requests generated")
+            result.stop_if_cancelled()
             progress.phase(FETCHING, total=0)
             return
 
@@ -413,6 +448,7 @@ class Loader:
         to_fetch = []
         considered = 0
         for request, ff in zip(requests, rows, strict=True):
+            result.stop_if_cancelled()
             considered += 1
             storage_path = self._get_storage_path(request)
 
@@ -432,10 +468,11 @@ class Loader:
                     # looking up its FetchedFile. A record written afterwards can lose
                     # that race and leave the ingestion without its fetch.
                     if ff:
+                        walk.in_flight = ff  # before it is Fetching: the worker may be stopped in between
                         ff.mark_fetching()
-                        walk.in_flight = ff
                     try:
                         self._bucket.copy(existing_path, dest_path)
+                        self._take_up_again(dest_path)
                         # Counted only once its row says so: a row that cannot be
                         # marked goes to the re-download, which counts it there.
                         if ff:
@@ -445,7 +482,10 @@ class Loader:
                         self.logger.info(f"Copied (no re-download): {existing_path} → {dest_path}")
                     except Exception as e:
                         self.logger.warning(f"Copy failed, will re-download: {e}")
-                        # The re-download below walks this same row again.
+                        # The re-download below walks this same row again; until it
+                        # does, the row waits as the others do.
+                        if ff:
+                            FetchedFile.objects.filter(pk=ff.pk).update(status=FetchedFile.Status.PENDING)
                         to_fetch.append((request, ff))
                     walk.in_flight = None
                     continue
@@ -471,12 +511,13 @@ class Loader:
         progress.phase(FETCHING, total=result.files_requested)
         progress.advance(result.files_requested - len(to_fetch))
         counted()
+        result.stop_if_cancelled()
 
         # Fetch files
         for i, (request, ff) in enumerate(to_fetch, 1):
             # Checked between files only: a file in progress has its own limit.
             # Reaching it is not a failure: a long backfill is fetched over several
-            # runs, each ending here and the next planning from what is held.
+            # runs, each ending here and leaving the rest to its retry.
             if self.clock() - run_started >= run_max_seconds:
                 self._cut_at_time_limit(fetch_run, result, to_fetch[i - 1 :], run_max_seconds)
                 break
@@ -484,13 +525,14 @@ class Loader:
             self.logger.info(f"[{i}/{len(to_fetch)}] Fetching {request.filename}")
 
             if ff:
+                walk.in_flight = ff  # before it is Fetching: the worker may be stopped in between
                 ff.mark_fetching()
-                walk.in_flight = ff
 
             if i > 1:
                 self._pace()
-            fetch_result = self._fetch_patiently(request)
+            fetch_result = self._fetch_patiently(request, result)
             result.fetch_results.append(fetch_result)
+            cancelled = False
 
             if fetch_result.success:
                 # Mark the row first: if that raises, settling fails it as
@@ -506,12 +548,24 @@ class Loader:
                 if self.on_file_fetched:
                     try:
                         self.on_file_fetched(request, fetch_result)
+                    except JobCancelled:
+                        # The callback reports the job's progress, which is where a cancel
+                        # is heard first. This file is in: it is counted, then the run stops.
+                        cancelled = True
                     except Exception as e:
                         self.logger.warning(f"on_file_fetched callback error: {e}")
                 consecutive_transient = 0
 
             elif fetch_result.status == "queued":
                 result.files_queued += 1
+            elif waiting := self._not_published(request, fetch_result):
+                # Not out upstream yet: nothing went wrong, so nothing is failed,
+                # retried or counted against the feed; the next run plans it again.
+                result.files_not_published += 1
+                result.not_published_due.append(waiting.due_by)
+                if ff:
+                    ff.mark_not_published(reason=waiting.describe())
+                walk.in_flight = None
             else:
                 result.files_failed += 1
                 if fetch_result.retry_after:
@@ -526,6 +580,24 @@ class Loader:
             walk.in_flight = None
             progress.advance(label=request.filename)
             counted()
+            if cancelled:
+                raise JobCancelled
+            result.stop_if_cancelled()
+
+    def _not_published(self, request, fetch_result) -> NotPublished | None:
+        """The source's word that a failed fetch is only not published yet, or None.
+
+        Only a failure about this one file can be: a source refusing us, or a
+        transfer that broke, is never the upstream not having it. A hook that
+        raises, or answers something else, leaves the failure a failure."""
+        if fetch_result.failure_scope != FailureScope.FILE:
+            return None
+        try:
+            answer = self.data_source.not_published(request, fetch_result)
+        except Exception:
+            self.logger.exception(f"Source's not_published check failed for {request.filename}")
+            return None
+        return answer if isinstance(answer, NotPublished) else None
 
     def _pace(self):
         """Wait the source's interval between two fetches, if it has one."""
@@ -533,7 +605,7 @@ class Loader:
         if isinstance(interval, int | float) and interval > 0:
             self.sleep(interval)
 
-    def _fetch_patiently(self, request):
+    def _fetch_patiently(self, request, result):
         """Fetch and store `request`; when the source says it is asked too often,
         wait as it asks (within the cap) and ask again, a few times, before the
         refusal goes to the run as a failure."""
@@ -547,22 +619,28 @@ class Loader:
             )
             self.logger.warning(f"Rate limited on {request.filename}: waiting {wait:g}s before asking again")
             self.sleep(wait)
+            result.stop_if_cancelled()
             fetch_result = self._fetch_and_store(request)
         return fetch_result
 
     def _cut_at_time_limit(self, fetch_run, result, unreached, run_max_seconds):
-        """End the plan before `unreached`, as a max_files cut does: their rows go,
-        so requested = fetched + skipped + failed still holds and the run completes."""
+        """End the plan before `unreached`. Their rows are failed as not attempted, so the
+        run completes and its retry fetches them: a source that plans only what is latest
+        would never ask for them again (#1076)."""
         from georiva.sources.models import FetchedFile
 
-        self.logger.info(
-            f"Reached the run time limit ({_format_duration(run_max_seconds)}): {len(unreached)} left for the next run"
+        limit, count = _format_duration(run_max_seconds), len(unreached)
+        result.cut_note = (
+            f"Reached the run time limit ({limit}): {count} file{'s' if count != 1 else ''} left for its retry"
         )
-        result.files_requested -= len(unreached)
+        self.logger.info(result.cut_note)
         if fetch_run:
-            FetchedFile.objects.filter(pk__in=[ff.pk for _, ff in unreached if ff]).delete()
-            fetch_run.files_requested = result.files_requested
-            fetch_run.save(update_fields=["files_requested"])
+            result.files_failed += FetchedFile.objects.filter(pk__in=[ff.pk for _, ff in unreached]).update(
+                status=FetchedFile.Status.FAILED,
+                error=not_attempted(f"reached its time limit of {limit}"),
+                failure_scope=FailureScope.NOT_ATTEMPTED,
+                completed_at=timezone.now(),
+            )
 
     def _settle_plan(self, fetch_run, walk: _PlanWalk, stop_reason: str | None):
         """Let go of the source and leave no plan row unsettled, once the walk
@@ -584,13 +662,13 @@ class Loader:
             reason = stop_reason or "the run ended"
             if walk.in_flight:
                 walk.in_flight.mark_failed(
-                    error=f"interrupted: the run stopped while fetching ({reason})",
+                    error=cut_off(reason),
                     scope=FailureScope.TRANSIENT,
                 )
                 result.files_failed += 1
             result.files_failed += fetch_run.fetched_files.filter(status=FetchedFile.Status.PENDING).update(
                 status=FetchedFile.Status.FAILED,
-                error=f"not attempted: the run stopped ({reason})",
+                error=not_attempted(reason),
                 failure_scope=FailureScope.NOT_ATTEMPTED,
                 completed_at=timezone.now(),
             )
@@ -600,14 +678,71 @@ class Loader:
     # =========================================================================
 
     def _already_exists(self, request) -> bool:
-        """Check if file already exists in storage for this collection."""
+        """Whether storage already holds the file for this collection.
+
+        One whose ingestion was given up does not count, now and then: its source is asked
+        again, less and less often (``FileIngestion.may_be_fetched_again``).
+        """
+        from georiva.ingestion.models import FileIngestion
+
         storage_path = self._get_storage_path(request)
-        return self._bucket.exists(storage_path)
+        if not self._bucket.exists(storage_path):
+            return False
+        given_up = FileIngestion.given_up(BucketType.SOURCES, storage_path)
+        return given_up is None or not given_up.may_be_fetched_again()
 
     def _find_existing_catalog_path(self, request) -> str | None:
         """
         Return the storage path of this file if it was already downloaded
         for another collection in the same DataFeed.
+
+        The same name is not enough: a source may choose a file's content per
+        collection, so the sibling's must have been fetched by a request for the
+        same content (`_holds_what_is_asked_for`).
+        """
+        return next(
+            (path for path in self._siblings_files_named_as(request) if self._holds_what_is_asked_for(path, request)),
+            None,
+        )
+
+    def _holds_what_is_asked_for(self, path: str, request) -> bool:
+        """Whether the file at `path` is what fetching `request` would store.
+
+        Told by the request that fetched it, on its FetchedFile. A file with none (put
+        there by hand, or its run deleted), or whose last fetch did not end well, is of
+        unknown content, and is not used.
+        """
+        from georiva.sources.models import FetchedFile
+
+        # A row that was only planned, or skipped as held already, was never started.
+        last_fetch = (
+            FetchedFile.objects.filter(file_path=path, started_at__isnull=False).order_by("-started_at", "-pk").first()
+        )
+        if last_fetch is None or last_fetch.status != FetchedFile.Status.STORED:
+            return False
+        wanted = self._content_asked_for(self._request_payload(request))
+        return wanted is not None and wanted == self._content_asked_for(last_fetch.request_payload)
+
+    def _content_asked_for(self, payload: dict | None):
+        """What of a stored request decides the bytes it is stored as, or None if that
+        cannot be told: the file's address where the strategy fetches it whole and the
+        source stores it as it came, else the request entire."""
+        if not payload:
+            return None
+        strategy = type(self.fetch_strategy)
+        hook = "post_process_fetched_file"
+        stored_as_fetched = getattr(type(self.data_source), hook, None) is getattr(BaseDataSource, hook)
+        if stored_as_fetched and issubclass(strategy, BaseFetchStrategy) and (param := strategy.shared_file_param()):
+            return (payload.get("params") or {}).get(param)
+        try:
+            # As the database gives it back: a tuple is a list there.
+            return json.loads(json.dumps(payload))
+        except (TypeError, ValueError):
+            return None
+
+    def _siblings_files_named_as(self, request) -> Iterator[str]:
+        """
+        The files of this name that sibling collections hold.
 
         Found only while the sibling's copy is still in the sources bucket: a
         feed tick lets extraction run between its collections (ADR 0068), and an
@@ -616,10 +751,11 @@ class Loader:
         Strategy:
         1. FileIngestion query (fast, no storage I/O) — only PENDING/PROCESSING
            because COMPLETED means the source file was already deleted by
-           SourceFileManager.cleanup().
+           SourceFileManager.settle().
         2. Direct storage check on sibling collection paths — catches the case
            where the file exists in MinIO but has no FileIngestion entry
-           (dropped event, manual upload, consumer restart, etc.).
+           (dropped event, manual upload, consumer restart, etc.). One whose
+           ingestion was given up is left: a copy would be as broken.
         """
         from georiva.core.storage.filename import build_filename
         from georiva.ingestion.models import FileIngestion
@@ -632,7 +768,7 @@ class Loader:
         collection_slug = self.collection.slug
 
         # ── 1. FileIngestion check ─────────────────────────────────────────────
-        log_path = (
+        yield from (
             FileIngestion.objects.filter(
                 bucket=BucketType.SOURCES,
                 file_path__startswith=f"{catalog_prefix}/",
@@ -643,11 +779,9 @@ class Loader:
                 ],
             )
             .exclude(file_path__contains=f"/{collection_slug}/")
+            .order_by("pk")
             .values_list("file_path", flat=True)
-            .first()
         )
-        if log_path:
-            return log_path
 
         # ── 2. Direct storage check on sibling collections ────────────────────
         # Handles files that exist in MinIO but have no FileIngestion entry
@@ -658,10 +792,8 @@ class Loader:
             ):
                 sibling = link.collection
                 candidate = f"{sibling.catalog.storage_prefix}/{sibling.slug}/{filename}"
-                if self._bucket.exists(candidate):
-                    return candidate
-
-        return None
+                if self._bucket.exists(candidate) and not FileIngestion.given_up(BucketType.SOURCES, candidate):
+                    yield candidate
 
     def _fetch_and_store(self, request):
         """Fetch a file and store it."""
@@ -700,6 +832,7 @@ class Loader:
                 self.logger.exception(f"Failed to store {storage_path}")
                 return fetch_result.fail(f"Storage write failed: {e}", FailureScope.SOURCE)
 
+            self._take_up_again(storage_path, processed_path)
             self.logger.debug(f"Stored: {storage_path}")
 
             fetch_result.duration_seconds = time.time() - start_time
@@ -772,9 +905,26 @@ class Loader:
         return f"{self.collection.catalog.storage_prefix}/{self.collection.slug}/{filename}"
 
     def _store_file(self, local_path: Path, storage_path: str):
-        """Store file in the sources bucket."""
+        """Store file in the sources bucket, over the one that is there."""
+        if not self._bucket.is_s3:
+            # A local save next to a file of the same name stores the new one under another.
+            self._bucket.delete(storage_path)
         with open(local_path, "rb") as f:
             self._bucket.save(storage_path, f)
+
+    def _take_up_again(self, storage_path: str, local_copy: Path | None = None):
+        """Decide what becomes of a file ingested, or failed, before and now stored again.
+
+        The consumer decides the same from the Bucket notification. Here too, so that it is
+        settled before the file counts as stored: a run fetched again would otherwise be
+        closed as this fetch ends, on what it held before (ADR 0026). Never fails the fetch.
+        """
+        from georiva.ingestion.rewrites import take_up_fetched_again
+
+        try:
+            take_up_fetched_again(storage_path, just_written=True, local_copy=local_copy)
+        except Exception:
+            self.logger.exception(f"Left for the consumer to compare with what was ingested: {storage_path}")
 
     # =========================================================================
     # Temp Directory Management

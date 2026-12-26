@@ -1,8 +1,8 @@
 import json
+import logging
 
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
-from django.db import transaction
 from django.db.models import Count
 from django.http import Http404
 from django.shortcuts import redirect, render
@@ -10,11 +10,15 @@ from django.urls import reverse, reverse_lazy
 from django.utils.translation import gettext as _
 from django.utils.translation import ngettext
 from wagtail.admin.forms import WagtailAdminModelForm
+from wagtail.permission_policies import ModelPermissionPolicy
 
+from georiva.core import feed_permissions
 from georiva.organisations.access import get_org_object_or_404
 from georiva.sources.models import DataFeed
 from georiva.sources.registry import data_feed_viewset_registry
 from georiva.sources.utils import get_all_child_models, get_child_model_by_name
+
+logger = logging.getLogger(__name__)
 
 
 def _to_json_safe(value):
@@ -52,6 +56,8 @@ def _run_words(real_feed):
             "already_running": _("A fetch of '%s' is already running, so another was not started."),
             "no_runs": _("No fetch runs yet for this feed."),
             "recover": _("Recover fetch run"),
+            "cancel": _("Cancel fetch run"),
+            "finished_first": _("the file being fetched is finished first, then the run stops"),
         }
     return {
         "activity": _("Harvest Activity"),
@@ -62,6 +68,8 @@ def _run_words(real_feed):
         "already_running": _("A harvest of '%s' is already running, so another was not started."),
         "no_runs": _("No harvest runs yet for this feed."),
         "recover": _("Recover harvest run"),
+        "cancel": _("Cancel harvest run"),
+        "finished_first": _("the item being indexed, or the listing under way, is finished first, then the run stops"),
     }
 
 
@@ -79,11 +87,17 @@ def _took(seconds):
     return f"{seconds}s"
 
 
-def _run_row(feed, real_feed):
-    """Turns one of ``feed``'s FetchRuns into a row of its Runs tab (ADR 0060 §3)."""
+def _run_row(feed, real_feed, *, may_change=False):
+    """Turns one of ``feed``'s FetchRuns into a row of its Runs tab (ADR 0060 §3); a running
+    one leads whoever ``may_change`` the feed to cancelling it."""
     from georiva.core.views.feed_history import _RUN_COLOURS, GREY, WARNING
     from georiva.core.views.object_page import ActivityRow
-    from georiva.sources.acquisition_tracking import retry_display, run_duration_seconds, with_live_counters
+    from georiva.sources.acquisition_tracking import (
+        failed_and_not_attempted,
+        retry_display,
+        run_duration_seconds,
+        with_live_counters,
+    )
     from georiva.sources.models import FetchRun
 
     def row(run):
@@ -92,15 +106,22 @@ def _run_row(feed, real_feed):
         colour, label = _RUN_COLOURS.get(status, GREY), status.label
         if status == FetchRun.Status.COMPLETED and run.files_failed:
             colour, label = WARNING, _("Partial")
+        elif status == FetchRun.Status.COMPLETED and run.files_not_published and not run.files_fetched:
+            colour, label = GREY, _("Waiting on upstream")
         if status == FetchRun.Status.RUNNING:
             summary = _("Under way")
         elif real_feed.fetches_files:
+            failed, not_attempted = failed_and_not_attempted(run)
             summary = _("%(requested)d requested · %(fetched)d fetched · %(skipped)d skipped · %(failed)d failed") % {
                 "requested": run.files_requested,
                 "fetched": run.files_fetched,
                 "skipped": run.files_skipped,
-                "failed": run.files_failed,
+                "failed": failed,
             }
+            if not_attempted:
+                summary += " · " + _("%(untried)d not attempted") % {"untried": not_attempted}
+            if run.files_not_published:
+                summary += " · " + _("%(waiting)d not published yet") % {"waiting": run.files_not_published}
         else:
             summary = _("%(indexed)d indexed · %(updated)d updated · %(removed)d removed · %(rejected)d rejected") % {
                 "indexed": run.harvest_indexed,
@@ -108,7 +129,12 @@ def _run_row(feed, real_feed):
                 "removed": run.harvest_removed,
                 "rejected": run.harvest_rejected,
             }
-        details = []
+        details, links = [], []
+        if status == FetchRun.Status.RUNNING:
+            if run.cancel_asked():
+                details.append(_("Cancel asked for: %s") % _run_words(real_feed)["finished_first"])
+            elif may_change:
+                links.append((_("Cancel this run…"), _run_url("cancel", feed, run)))
         if run.stopped_early:
             details.append(_("Stopped early: %s") % run.stopped_early)
         elif run.error_message:
@@ -124,10 +150,15 @@ def _run_row(feed, real_feed):
             colour=colour,
             summary=summary,
             details=details,
+            links=links,
             number=_took(run_duration_seconds(run)),
         )
 
     return row
+
+
+def _run_url(page, feed, run):
+    return reverse(f"data_feed_fetch_run_{page}", kwargs={"feed_pk": feed.pk, "run_pk": run.pk})
 
 
 def data_feed_detail(request, pk):
@@ -140,6 +171,8 @@ def data_feed_detail(request, pk):
     from georiva.sources.models import FetchRun
 
     feed = get_org_object_or_404(request, DataFeed, pk=pk)
+    if request.method == "POST":
+        feed_permissions.require(feed_permissions.may_change(request.user, feed))
     real_feed = feed.get_real_instance()
     run_words = _run_words(real_feed)
 
@@ -174,6 +207,7 @@ def data_feed_detail(request, pk):
         "real_feed": real_feed,
         "run_words": run_words,
         "check_results": check_results,
+        "may_change": feed_permissions.may_change(request.user, feed),
         "views": views,
     }
     if views.calendar:
@@ -184,14 +218,14 @@ def data_feed_detail(request, pk):
             feed_fetch_runs(feed),
             outcome_field="status",
             outcomes=FetchRun.Status.choices,
-            row=_run_row(feed, real_feed),
+            row=_run_row(feed, real_feed, may_change=context["may_change"]),
             number_heading=_("Took"),
             date_field="started_at",
         )
     return render(request, "georivasources/feed_runs.html", context)
 
 
-def data_feed_collections(request, pk):
+def data_feed_settings_collections(request, pk):
     """A pull feed's Collections step (ADR 0061 §2): the same card for every collection,
     whatever fills it, each opening its own settings under the feed."""
     from georiva.core.views.feed_settings import COLLECTIONS, settings_context, settings_url
@@ -217,6 +251,8 @@ def _collection_cards(request, feed, real_feed):
     from georiva.core.views.feed_settings import collection_url
     from georiva.ingestion.derived_variables import primary_source_name
 
+    may_change = feed_permissions.may_change(request.user, feed)
+    may_delete_collections = feed_permissions.may_delete_collections(request.user)
     links = [link.get_real_instance() for link in feed.collection_links.select_related("collection").all()]
     link_by_key = {link.definition_key: link for link in links if link.definition_key}
     # What a harvest maps each Variable from: shown under the card's Variables.
@@ -241,14 +277,14 @@ def _collection_cards(request, feed, real_feed):
             # Everything about it, the link's source settings first (ADR 0061 §2).
             {"label": _("Settings"), "url": collection_url(feed, collection)},
         ]
-        if definition is not None and len(definition.variables) > 1:
+        if may_change and definition is not None and len(definition.variables) > 1:
             actions.append(
                 {
                     "label": _("Choose variables"),
                     "url": reverse("definition_collection_vars_edit", kwargs={"feed_pk": feed.pk, "link_pk": link.pk}),
                 }
             )
-        if definition is not None:
+        if may_delete_collections and definition is not None:
             actions.append(
                 {
                     "label": _("Remove"),
@@ -294,7 +330,9 @@ def _collection_cards(request, feed, real_feed):
                         ),
                         "primary": True,
                     }
-                ],
+                ]
+                if may_change
+                else [],
             }
         )
     # A collection no definition declares: a harvest's, or one whose plugin dropped its definition.
@@ -324,6 +362,7 @@ def data_feed_edit(request, pk):
         form_cls, step = _global_config_form_class(real_cls, include_base=True, exclude=("catalog",)), FEED
 
     form = form_cls(request.POST or None, instance=real_feed)
+    editable = feed_permissions.editable_or_read_only(request, feed, form)
     if request.method == "POST" and form.is_valid():
         form.save()
         messages.success(request, _("Feed details updated."))
@@ -344,7 +383,7 @@ def data_feed_edit(request, pk):
     return render(
         request,
         "georivasources/data_feed_edit.html",
-        {**settings_context(request, feed, step), "form": form, "fixed": fixed},
+        {**settings_context(request, feed, step), "form": form, "fixed": fixed, "editable": editable},
     )
 
 
@@ -357,7 +396,6 @@ def data_feed_delete(request, pk):
     deletes on an explicit POST.
     """
     from wagtail.admin.auth import permission_denied
-    from wagtail.permissions import ModelPermissionPolicy
 
     from georiva.core.views.feed_page import shell_context
     from georiva.processing import products
@@ -366,20 +404,15 @@ def data_feed_delete(request, pk):
 
     # Same gate the per-subclass viewset DeleteView enforced: delete permission
     # on the concrete feed model (base DataFeed for rows whose plugin is gone).
-    real_cls = feed.get_real_instance_class() or DataFeed
-    if not ModelPermissionPolicy(real_cls).user_has_permission(request.user, "delete"):
+    if not feed_permissions.may_delete(request.user, feed):
         return permission_denied(request)
 
     catalog = feed.catalog
-    losing_outputs, losing_inputs = [], []
-    if catalog:
-        losing_outputs, losing_inputs = products.losing_with(catalog.collections.all(), catalog.organisation)
+    collections, organisation = (catalog.collections.all(), catalog.organisation) if catalog else ([], None)
 
     if request.method == "POST":
         feed_name = feed.name
-        with transaction.atomic():
-            # Kept, but paused: without their outputs' collections or their inputs, every run would fail.
-            products.pause_losing([*losing_outputs, *losing_inputs])
+        with products.pausing_those_losing(collections, organisation):
             feed.delete()  # cascades: Catalog → Collections → Variables → Items → Assets
         messages.success(request, _("Pull feed '%s' and all its data have been deleted.") % feed_name)
         return redirect("feed_list")
@@ -398,8 +431,7 @@ def data_feed_delete(request, pk):
             "feed": feed,
             "catalog": catalog,
             "collections": collections,
-            "losing_outputs": losing_outputs,
-            "losing_inputs": losing_inputs,
+            "losing": products.losing_with(collections, organisation),
         },
     )
 
@@ -413,6 +445,7 @@ def definition_collection_add(request, feed_pk, definition_key):
     from georiva.sources.setup_service import SourceSetupService
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, feed))
 
     real_feed = feed.get_real_instance()
     real_cls = type(real_feed)
@@ -421,11 +454,11 @@ def definition_collection_add(request, feed_pk, definition_key):
     definition = definitions.get(definition_key)
     if not definition:
         messages.error(request, _("Unknown collection definition: %s") % definition_key)
-        return redirect("data_feed_collections", pk=feed_pk)
+        return redirect("data_feed_settings_collections", pk=feed_pk)
 
     if not feed.catalog:
         messages.error(request, _("This DataFeed has no linked Catalog. Cannot add collections."))
-        return redirect("data_feed_collections", pk=feed_pk)
+        return redirect("data_feed_settings_collections", pk=feed_pk)
 
     config_form_cls = real_cls.get_collection_link_model().get_form_class()
 
@@ -458,12 +491,18 @@ def definition_collection_add(request, feed_pk, definition_key):
                 config_values=config_values,
             )
             messages.success(request, _("Collection '%s' added.") % definition.name)
-            return redirect("data_feed_collections", pk=feed_pk)
+            return redirect("data_feed_settings_collections", pk=feed_pk)
 
         for e in errors:
             messages.error(request, e)
     else:
         config_form = config_form_cls() if config_form_cls else None
+
+    if config_form is not None and "interval_minutes" in config_form.fields and definition.default_interval_minutes:
+        config_form.fields["interval_minutes"].help_text = (
+            _("Minutes between runs for this collection. Leave blank for this collection's default, every %d minutes.")
+            % definition.default_interval_minutes
+        )
 
     return render(
         request,
@@ -536,20 +575,26 @@ def collection_source_tab(request, feed, collection, frame):
 
 
 def definition_collection_remove_confirm(request, feed_pk, link_pk):
-    """Confirmation page before removing a collection link and deleting the collection."""
+    """Confirmation page before removing a collection link and deleting the collection.
+
+    It names the derived products reading or writing the collection, and removing it pauses the live ones."""
     from georiva.core.views.feed_settings import COLLECTIONS, settings_context
+    from georiva.processing import products
     from georiva.sources.models import DataFeedCollectionLink
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
+    feed_permissions.require(feed_permissions.may_delete_collections(request.user))
     base_link = get_org_object_or_404(request, DataFeedCollectionLink, pk=link_pk, data_feed=feed)
     link = base_link.get_real_instance()
     collection = link.collection
+    organisation = collection.catalog.organisation
 
     if request.method == "POST":
         collection_name = collection.name
-        collection.delete()  # cascades: link → Variables → Items → Assets
+        with products.pausing_those_losing([collection], organisation):
+            collection.delete()  # cascades: link → Variables → Items → Assets
         messages.success(request, _("'%s' and all its data have been deleted.") % collection_name)
-        return redirect("data_feed_collections", pk=feed_pk)
+        return redirect("data_feed_settings_collections", pk=feed_pk)
 
     return render(
         request,
@@ -564,6 +609,7 @@ def definition_collection_remove_confirm(request, feed_pk, link_pk):
             ),
             "link": link,
             "collection": collection,
+            "losing": products.losing_with([collection], organisation),
         },
     )
 
@@ -580,6 +626,7 @@ def definition_collection_vars_edit(request, feed_pk, link_pk):
     from georiva.sources.setup_service import SourceSetupService
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, feed))
     base_link = get_org_object_or_404(request, DataFeedCollectionLink, pk=link_pk, data_feed=feed)
     link = base_link.get_real_instance()
     collection = link.collection
@@ -593,6 +640,8 @@ def definition_collection_vars_edit(request, feed_pk, link_pk):
         return redirect(back)
 
     existing_slugs = set(collection.variables.values_list("slug", flat=True))
+    # Without it, what the collection has stays ticked: its variables can be added to, not removed.
+    may_remove = feed_permissions.may_delete_collections(request.user)
     trail = [
         {"url": collection_url(feed, collection), "label": collection.name},
         {"url": None, "label": _("Choose variables")},
@@ -601,7 +650,11 @@ def definition_collection_vars_edit(request, feed_pk, link_pk):
     if request.method == "POST":
         selected_keys = set(request.POST.getlist("variables"))
         adding = [v for v in definition.variables if v.key in selected_keys and slugify(v.key) not in existing_slugs]
-        removing = [v for v in definition.variables if v.key not in selected_keys and slugify(v.key) in existing_slugs]
+        removing = [
+            v
+            for v in definition.variables
+            if may_remove and v.key not in selected_keys and slugify(v.key) in existing_slugs
+        ]
 
         if removing and request.POST.get("confirmed") != "1":
             doomed = collection.variables.filter(slug__in=[slugify(v.key) for v in removing]).annotate(
@@ -653,6 +706,7 @@ def definition_collection_vars_edit(request, feed_pk, link_pk):
             "definition": definition,
             "collection": collection,
             "variable_groups": variable_groups,
+            "may_remove": may_remove,
             "var_total": len(definition.variables),
             "cancel_url": back,
         },
@@ -664,6 +718,13 @@ def data_feed_add_select(request):
     for cls in get_all_child_models(DataFeed):
         model_name = cls._meta.model_name
         has_wizard = bool(cls.get_collection_definitions())
+        if has_wizard or cls.setup_url_name:
+            offered = feed_permissions.may_add(request.user, cls)
+        else:
+            # Its viewset's own form, and that form's own check.
+            offered = ModelPermissionPolicy(cls).user_has_permission(request.user, "add")
+        if not offered:
+            continue
 
         if cls.setup_url_name:
             has_wizard = True
@@ -712,6 +773,8 @@ def _get_model_or_redirect(request, model_name):
     if not model_cls:
         messages.error(request, _("Unknown source type: %s") % model_name)
         return None, redirect("setup_wizard_select")
+    # Every step of the wizard, and its save, comes through here.
+    feed_permissions.require(feed_permissions.may_add(request.user, model_cls))
     return model_cls, None
 
 
@@ -776,7 +839,11 @@ def _global_config_form_class(model_cls, include_base=False, exclude=()):
 
 def setup_wizard_select(request):
     """Step 0: pick source type."""
-    capable = [cls for cls in get_all_child_models(DataFeed) if cls.get_collection_definitions()]
+    capable = [
+        cls
+        for cls in get_all_child_models(DataFeed)
+        if cls.get_collection_definitions() and feed_permissions.may_add(request.user, cls)
+    ]
     source_types = [{"model_name": cls.__name__, "verbose_name": cls._meta.verbose_name} for cls in capable]
     breadcrumbs = [
         {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
@@ -800,7 +867,7 @@ def wizard_step1_catalog(request, model_name):
     from django.utils.text import slugify
 
     from georiva.core.models import Catalog
-    from georiva.core.provisioning import catalog_slug_taken
+    from georiva.core.provisioning import catalog_slug_taken, slug_is_valid
     from georiva.organisations.access import require_active_org
 
     model_cls, err = _get_model_or_redirect(request, model_name)
@@ -848,7 +915,11 @@ def wizard_step1_catalog(request, model_name):
                 errors.append(_("Please enter a name for the new Catalog."))
             if not new_catalog_format:
                 errors.append(_("Please choose a file format."))
-            if new_catalog_slug and catalog_slug_taken(org, new_catalog_slug):
+            if new_catalog_name and not slug_is_valid(Catalog, new_catalog_slug):
+                errors.append(
+                    _("The slug must be 1 to 100 letters (a-z), digits and hyphens. Type one if the name makes none.")
+                )
+            elif new_catalog_slug and catalog_slug_taken(org, new_catalog_slug):
                 errors.append(_("A Catalog with slug '%s' already exists.") % new_catalog_slug)
 
         if errors:
@@ -870,6 +941,16 @@ def wizard_step1_catalog(request, model_name):
             return redirect("wizard_step2_feed", model_name=model_name)
 
     session_data = request.session.get(_wizard_session_key(model_name), {})
+    if request.method == "POST":
+        # Refused: what was typed stays on the page, and out of the session.
+        session_data = {
+            **session_data,
+            "catalog_mode": catalog_mode,
+            "new_catalog_name": new_catalog_name,
+            "new_catalog_slug": new_catalog_slug,
+            "new_catalog_format": new_catalog_format,
+            "new_catalog_description": new_catalog_description,
+        }
 
     breadcrumbs = [
         {"url": reverse_lazy("wagtailadmin_home"), "label": _("Home")},
@@ -1143,8 +1224,7 @@ def wizard_provision(request, model_name):
             form_data = {k: v for k, v in raw_cfg.items() if k != "selected_variable_keys"}
             form = link_form_cls(form_data)
             if form.is_valid():
-                # interval_minutes=None means "use definition/feed default" — exclude it
-                cfg.update({k: v for k, v in form.cleaned_data.items() if not (k == "interval_minutes" and v is None)})
+                cfg.update(form.cleaned_data)
         if "selected_variable_keys" in raw_cfg:
             cfg["selected_variable_keys"] = raw_cfg["selected_variable_keys"]
         selected_definitions.append((defn, cfg))
@@ -1243,6 +1323,8 @@ def data_feed_ingestions(request, feed_pk):
     from georiva.ingestion.models import FileIngestion
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
+    if request.method == "POST":
+        feed_permissions.require(feed_permissions.may_change(request.user, feed))
 
     # Synchronous, ephemeral dry run (PRD #217): scan MinIO under the feed's
     # catalog prefix; results render on this POST response, nothing persists.
@@ -1317,6 +1399,7 @@ def data_feed_ingestions(request, feed_pk):
         "current_collection": raw_collection or "",
         "no_collection_value": NO_COLLECTION,
         "check_results": check_results,
+        "may_change": feed_permissions.may_change(request.user, feed),
     }
     return render(request, "georivasources/data_feed_ingestions.html", context)
 
@@ -1330,15 +1413,18 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
     """
     from georiva.events.history import build_history
     from georiva.sources.acquisition_tracking import (
+        failed_and_not_attempted,
         retry_display,
         run_duration_seconds,
         run_liveness_display,
-        run_progress_display,
         with_live_counters,
     )
+    from georiva.sources.fetch.base import FailureScope
     from georiva.sources.models import FetchedFile, FetchRun
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
+    if request.method == "POST":
+        feed_permissions.require(feed_permissions.may_change(request.user, feed))
     real_feed = feed.get_real_instance()
     run_words = _run_words(real_feed)
     run = with_live_counters(get_org_object_or_404(request, FetchRun, pk=run_pk, data_feed=feed))
@@ -1378,6 +1464,8 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
     files = [
         {
             "file": f,
+            # The run stopped before trying it: its row says so alone, not that it failed.
+            "untried": f.status == FetchedFile.Status.FAILED and f.failure_scope == FailureScope.NOT_ATTEMPTED,
             "retryable": (f.status == FetchedFile.Status.FAILED and bool(f.request_payload)),
         }
         for f in run.fetched_files.all()
@@ -1385,6 +1473,7 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
 
     from georiva.core.views.feed_page import RUNS, shell_context
 
+    files_failed, files_not_attempted = failed_and_not_attempted(run)
     runs_url = reverse("data_feed_detail", kwargs={"pk": feed.pk})
     context = {
         **shell_context(request, feed, RUNS, trail=[{"url": None, "label": _("Run")}], title=run_words["run"]),
@@ -1394,10 +1483,11 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
         "run": run,
         "duration": run_duration_seconds(run),
         "files": files,
+        "files_failed": files_failed,
+        "files_not_attempted": files_not_attempted,
         "runs_url": runs_url,
         "liveness": liveness,
-        "progress": run_progress_display(run),
-        "progress_url": reverse("data_feed_fetch_run_progress", kwargs={"feed_pk": feed.pk, "run_pk": run.pk}),
+        **_progress_context(request, feed, run_words, run),
         "retry": retry_display(run),
         "history": build_history(
             request,
@@ -1408,10 +1498,22 @@ def data_feed_fetch_run_detail(request, feed_pk, run_pk):
     return render(request, "georivasources/data_feed_fetch_run_detail.html", context)
 
 
+def _progress_context(request, feed, run_words, run):
+    """What ``includes/run_progress.html`` draws, in the run's page and alone."""
+    from georiva.sources.acquisition_tracking import run_progress_display
+
+    return {
+        "progress": run_progress_display(run),
+        "progress_url": _run_url("progress", feed, run),
+        "cancel_run_url": _run_url("cancel", feed, run),
+        "run_words": run_words,
+        "may_change": feed_permissions.may_change(request.user, feed),
+    }
+
+
 def data_feed_fetch_run_progress(request, feed_pk, run_pk):
     """A run's progress panel alone: what its page fetches every few seconds
     while the run runs (ADR 0031 §10)."""
-    from georiva.sources.acquisition_tracking import run_progress_display
     from georiva.sources.models import FetchRun
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
@@ -1419,10 +1521,7 @@ def data_feed_fetch_run_progress(request, feed_pk, run_pk):
     return render(
         request,
         "georivasources/includes/run_progress.html",
-        {
-            "progress": run_progress_display(run),
-            "progress_url": reverse("data_feed_fetch_run_progress", kwargs={"feed_pk": feed.pk, "run_pk": run.pk}),
-        },
+        _progress_context(request, feed, _run_words(feed.get_real_instance()), run),
     )
 
 
@@ -1476,7 +1575,9 @@ def data_feed_fetch_run_recover(request, feed_pk, run_pk):
     from georiva.core.views.feed_page import RUNS, shell_context
     from georiva.sources.acquisition_recovery import (
         RETRY_ALREADY_UNDER_WAY,
+        RETRY_CANCELLED,
         RETRY_CAP_REACHED,
+        RETRY_COLLECTION_REMOVED,
         RETRY_QUEUED,
         recover_run,
     )
@@ -1487,6 +1588,7 @@ def data_feed_fetch_run_recover(request, feed_pk, run_pk):
     from georiva.sources.models import FetchRun
 
     feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, feed))
     real_feed = feed.get_real_instance()
     run_words = _run_words(real_feed)
     run = get_org_object_or_404(request, FetchRun, pk=run_pk, data_feed=feed)
@@ -1513,6 +1615,16 @@ def data_feed_fetch_run_recover(request, feed_pk, run_pk):
             messages.warning(
                 request,
                 _("Run marked as interrupted — retry not queued: recovery is already under way."),
+            )
+        elif outcome == RETRY_CANCELLED:
+            messages.warning(
+                request,
+                _("Run ended — no retry queued: its fetch was cancelled."),
+            )
+        elif outcome == RETRY_COLLECTION_REMOVED:
+            messages.warning(
+                request,
+                _("Run marked as interrupted — retry not queued: its collection was removed."),
             )
         elif outcome == RETRY_CAP_REACHED:
             messages.warning(
@@ -1545,6 +1657,7 @@ def data_feed_fetch_run_recover(request, feed_pk, run_pk):
         "run_words": run_words,
         "run": run,
         "cancel_url": detail_url,
+        "cancel_asked": run.cancel_asked(),
         "liveness": run_liveness_display(run),
     }
     return render(
@@ -1552,3 +1665,51 @@ def data_feed_fetch_run_recover(request, feed_pk, run_pk):
         "georivasources/data_feed_fetch_run_recover.html",
         context,
     )
+
+
+def data_feed_fetch_run_cancel(request, feed_pk, run_pk):
+    """
+    Cancel a running FetchRun, whatever started it (ADR 0031 §11).
+
+    GET says what cancelling does and what the feed does next; POST asks for it.
+    The run ends once its worker hears, so its page then says a cancel was asked
+    for. A run that has ended meanwhile, or was already asked, is left as it is.
+    """
+    from georiva.core.views.feed_page import RUNS, shell_context
+    from georiva.sources.acquisition_tracking import with_live_counters
+    from georiva.sources.models import FetchRun
+
+    feed = get_org_object_or_404(request, DataFeed, pk=feed_pk)
+    feed_permissions.require(feed_permissions.may_change(request.user, feed))
+    real_feed = feed.get_real_instance()
+    run_words = _run_words(real_feed)
+    run = get_org_object_or_404(request, FetchRun, pk=run_pk, data_feed=feed)
+    detail_url = _run_url("detail", feed, run)
+
+    if request.method == "POST" and run.request_cancel():
+        logger.info("FetchRun %s: cancel asked for by %s", run.pk, request.user)
+        messages.success(request, _("Cancel asked for: %s.") % run_words["finished_first"])
+        return redirect(detail_url)
+    if run.status != FetchRun.Status.RUNNING:
+        ended_as = run.get_status_display().lower()
+        messages.info(request, _("This run has already ended (%s): there is nothing to cancel.") % ended_as)
+        return redirect(detail_url)
+    if run.cancel_asked():
+        messages.info(request, _("This run has already been asked to stop: %s.") % run_words["finished_first"])
+        return redirect(detail_url)
+
+    context = {
+        **shell_context(
+            request,
+            feed,
+            RUNS,
+            trail=[{"url": detail_url, "label": _("Run")}, {"url": None, "label": _("Cancel")}],
+            title=run_words["cancel"],
+        ),
+        "feed": feed,
+        "real_feed": real_feed,
+        "run_words": run_words,
+        "run": with_live_counters(run),
+        "back_url": detail_url,
+    }
+    return render(request, "georivasources/data_feed_fetch_run_cancel.html", context)

@@ -6,16 +6,17 @@ Upstream, where its files are — is not retyped on this form (ADR 0042 §2).
 Driven through the admin's own add and edit views. The Upstream is the fake.
 """
 
-from datetime import date
+from datetime import UTC, date, datetime
 from unittest import mock
 
 from django.contrib.auth import get_user_model
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from wagtail.test.utils.form_data import inline_formset, nested_form_data
 
 from georiva.core.models import Catalog, Collection, Unit, Variable
 from georiva.harvest.models import HarvestFeed, UpstreamShape, VariableMapping
+from georiva.harvest.settings_forms import HarvestScheduleForm
 from georiva.harvest.testing import FakeUpstream
 from georiva.organisations.testing import dial_org, make_organisation
 from georiva.sources.registry import data_feed_viewset_registry
@@ -217,6 +218,18 @@ class EditHarvestFeedTests(HarvestFeedAdminMixin, HarvestFeedMixin, TestCase):
         window = (self.feed.materialize_start.date(), self.feed.materialize_end.date())
         self.assertEqual(window, (date(2026, 3, 1), date(2026, 3, 31)))
 
+    @override_settings(GEORIVA_ADMIN_TIME_ZONE="Africa/Nairobi")
+    def test_a_window_is_in_utc_whatever_the_admins_time_zone(self):
+        """It says which items, and their times are UTC (#1085)."""
+        self.edit(window_start="2026-03-01 00:00")
+
+        self.feed.refresh_from_db()
+        self.assertEqual(self.feed.window_start, datetime(2026, 3, 1, tzinfo=UTC))
+        page = self.client.get(form_url("edit", pk=self.feed.pk))
+        self.assertContains(page, 'value="2026-03-01 00:00"')
+        schedule = HarvestScheduleForm(instance=self.feed)
+        self.assertIn('value="2026-03-01 00:00:00"', str(schedule["window_start"]))
+
     def test_a_local_copy_window_that_ends_before_it_starts_is_refused(self):
         response = self.edit(materialize_start="2026-03-01 00:00", materialize_end="2026-01-01 00:00")
 
@@ -231,6 +244,11 @@ class EditHarvestFeedTests(HarvestFeedAdminMixin, HarvestFeedMixin, TestCase):
 
         self.feed.refresh_from_db()
         self.assertFalse(self.feed.is_active)
+
+    def test_the_page_says_that_pausing_stops_the_local_copies_too(self):
+        page = self.client.get(reverse("data_feed_edit", kwargs={"pk": self.feed.pk}))
+
+        self.assertContains(page, "makes no local copies")
 
     def test_the_catalog_of_a_saved_feed_does_not_move(self):
         other = self.make_catalog("other")
@@ -457,15 +475,29 @@ class EditStoreFeedWithWindTests(StoreFeedFormMixin, TestCase):
         self.assertIn("Wind speed 10m", self.errors(response))
         self.assertEqual(VariableMapping.objects.count(), 2)
 
-    def test_nor_mapped_to_another_array(self):
+    def test_a_wind_follows_a_part_mapped_to_another_array(self):
         HarvestFeed.objects.filter(pk=self.feed.pk).update(
             surveyed_assets=[{"key": "wind_u_10m"}, {"key": "wind_v_10m"}, {"key": "wind_v_100m"}]
         )
 
-        response = self.edit(self.posted_rows(asset_key="wind_v_100m"))
+        with mock.patch.object(HarvestFeed, "run_now") as run_now, self.captureOnCommitCallbacks(execute=True):
+            response = self.edit(self.posted_rows(asset_key="wind_v_100m"))
+
+        self.assertRedirects(response, form_url("edit", pk=self.feed.pk))
+        speed = Variable.objects.get(slug="wind_speed_10m")
+        self.assertEqual(speed.vector_components.arrays, ("wind_u_10m", "wind_v_100m"))
+        run_now.assert_called_once()
+
+    def test_a_wind_is_not_mapped_itself(self):
+        HarvestFeed.objects.filter(pk=self.feed.pk).update(
+            surveyed_assets=[{"key": "wind_u_10m"}, {"key": "wind_v_10m"}, {"key": "wind_v_100m"}]
+        )
+        speed = Variable.objects.get(slug="wind_speed_10m")
+
+        response = self.edit([*self.posted_rows(), {"asset_key": "wind_v_100m", "variable": speed.pk}])
 
         self.assertEqual(response.status_code, 200)
-        self.assertIn("Wind speed 10m", self.errors(response))
+        self.assertIn("computed from its two parts", self.errors(response))
 
 
 class EditStoreFeedSelectionTests(StoreFeedFormMixin, TestCase):

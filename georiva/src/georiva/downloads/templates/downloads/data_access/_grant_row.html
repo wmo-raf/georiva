@@ -1,4 +1,4 @@
-{% load i18n %}
+{% load i18n tz %}
 {% comment %}
     One grant as a table row: who holds it (a person, or an access group), the node it is set on (linking to
     that node in the Datasets tab), its end and window, and Revoke for an admin.
@@ -29,14 +29,14 @@
     <td>
         {% if row.grant.ends_at %}
             {% if row.has_ended %}{% trans "Ended" %}{% else %}{% trans "Until" %}{% endif %}
-            {{ row.grant.ends_at|date:"SHORT_DATE_FORMAT" }}
+            {% if row.grant.last_day %}{{ row.grant.last_day|date:"Y-m-d" }}{% else %}{{ row.grant.ends_at|date:"Y-m-d H:i e" }}{% endif %}
         {% else %}
             {% trans "No end" %}
         {% endif %}
     </td>
     <td>
         {% if row.grant.valid_from or row.grant.valid_until %}
-            {{ row.grant.valid_from|date:"Y-m-d"|default:"…" }} – {{ row.grant.valid_until|date:"Y-m-d"|default:"…" }}
+            {{ row.grant.valid_from|utc|date:"Y-m-d"|default:"…" }} – {{ row.grant.valid_until|utc|date:"Y-m-d"|default:"…" }}
         {% else %}
             {% trans "All valid times" %}
         {% endif %}

@@ -26,9 +26,9 @@ logger = logging.getLogger(__name__)
 
 
 @receiver(post_save, sender=OrganisationMembership, dispatch_uid="org_member_data_managers")
-def grant_data_manager_capabilities(sender, instance, created, **kwargs):
-    if not created:
-        return
+def grant_data_manager_capabilities(sender, instance, **kwargs):
+    # On every save, not only the first: the instance admin can change whose
+    # membership it is. Adding somebody already in the group does nothing.
     group = Group.objects.filter(name=DATA_MANAGERS_GROUP).first()
     if group is None:
         # The group is created by a migration; its absence means a partially

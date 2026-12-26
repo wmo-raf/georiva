@@ -6,7 +6,7 @@ import pytz
 from django.test import TestCase
 from task_ferry.progress import Progress
 
-from georiva.core.models import Catalog, Collection
+from georiva.core.models import Catalog, Collection, Unit, Variable
 from georiva.ingestion.handlers.ingestion_handler import IngestionHandler
 from georiva.ingestion.progress import PublishingProgress
 from georiva.ingestion.service import IngestionService
@@ -43,11 +43,20 @@ class ProcessFileProgressTests(TestCase):
             is_active=True,
             clip_mode="none",
         )
-        Collection.objects.create(
+        collection = Collection.objects.create(
             catalog=catalog,
             name="Rainfall",
             slug="rainfall",
             is_active=True,
+        )
+        unit, _ = Unit.objects.get_or_create(name="Millimetre", defaults={"symbol": "mm"})
+        Variable.objects.create(
+            collection=collection,
+            name="Rain",
+            slug="rain",
+            source_unit=unit,
+            unit=unit,
+            sources=[("primary", {"source_name": "band_1"})],
         )
 
     def _run(self):
@@ -67,7 +76,6 @@ class ProcessFileProgressTests(TestCase):
             patch("georiva.ingestion.service.format_registry") as mock_registry,
             patch("georiva.ingestion.service.storage") as mock_storage,
             patch("georiva.ingestion.service.IngestionHandler") as mock_handler_cls,
-            patch.object(IngestionService, "_get_first_variable_name", return_value="temperature"),
         ):
             mock_registry.get.return_value = mock_plugin
             mock_storage.assets = MagicMock()
@@ -115,16 +123,34 @@ class ProcessFileProgressTests(TestCase):
         mock_progress = self._run()
         mock_progress.create_child.assert_called()
 
+
+class JobProgressTests(TestCase):
+    """The source is archived once the ingestion is recorded, so the job announces it (#1074)."""
+
     def test_emits_archiving_and_done_checkpoints(self):
-        states = self._states(self._run())
-        self.assertTrue(
-            any("archiv" in s.lower() for s in states),
-            f"Expected archiving checkpoint in: {states}",
+        from django.contrib.contenttypes.models import ContentType
+        from django.utils import timezone
+
+        from georiva.ingestion.job_types import FileIngestionJobType
+        from georiva.ingestion.models import FileIngestion, FileIngestionJob
+        from georiva.ingestion.result import IngestionResult
+
+        key = "test-org/chirps/rainfall/file.tif"
+        FileIngestion.register("incoming", key)
+        job = FileIngestionJob.objects.create(
+            content_type=ContentType.objects.get_for_model(FileIngestionJob, for_concrete_model=False),
+            file_path=key,
+            bucket="incoming",
         )
-        self.assertTrue(
-            any("done" in s.lower() for s in states),
-            f"Expected done checkpoint in: {states}",
-        )
+        result = IngestionResult(key, "incoming", "chirps", "rainfall", True, timezone.now(), items_created=["1"])
+        with (
+            patch.object(IngestionService, "process_file", return_value=result),
+            patch("georiva.ingestion.progress.PublishingProgress") as progress,
+        ):
+            FileIngestionJobType().run(job, MagicMock())
+
+        states = [call.kwargs["state"] for call in progress.return_value.increment.call_args_list]
+        self.assertEqual(states, ["archiving", "done"])
 
 
 # =============================================================================

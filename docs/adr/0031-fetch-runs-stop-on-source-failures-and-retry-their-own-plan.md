@@ -2,7 +2,8 @@
 
 ## Status
 
-accepted — see wmo-raf/georiva#473 (slices #477, #478, #479, #480); §9 added by #945, §10 by #947
+accepted — see wmo-raf/georiva#473 (slices #477, #478, #479, #480); §9 added by #945, §10 by #947, §11 by #1074;
+§1, §6 and §7 amended by #1076; §9 amended by ADR 0071 (#1076)
 
 ## Context
 
@@ -33,7 +34,14 @@ fetching the rows that failed, with no help from the source plugin.
    a 503 with `Retry-After`; or our side cannot accept the file). Rows the run
    never reached are `not_attempted`. Core strategies classify from transport
    facts; a source-plugin override hook is deferred until a plugin needs one
-   (ECMWF's step-0 404 after run detection said the run exists).
+   (ECMWF's step-0 404 after run detection said the run exists). Amended by
+   ADR 0070: a source may say a `file` failure is a file not published yet,
+   which is not a failure. A strategy never sleeps a `Retry-After` itself
+   (#1076): the HTTP session's own retries are for a passing 5xx, and a 429, or a
+   503 with a hint, comes back at once for the Loader to wait on, within its cap,
+   or to stop the run. A transfer that ends in anything but a `file` failure drops
+   an FTP or SFTP connection, and the next file opens another: one broken transfer
+   must not fail the files after it and trip the breaker (3).
 
 2. **A run stops on the first `source` failure** (#478). Every remaining file
    would fail the same way, and continuing adds load to a source that is
@@ -62,15 +70,37 @@ fetching the rows that failed, with no help from the source plugin.
 
 6. **Wall-clock limits bound a trickling source** (#479): 15 minutes per file
    (strategy configuration; exceeding it is `transient`), 2 hours per run (a
-   setting; exceeding it stops the run as above).
+   setting, asked between files). Reaching the run's limit is not a failure of the
+   source: the run ends `COMPLETED`, and the files it never reached are `failed` /
+   `not_attempted`, for its retry (7) to fetch (#1076). They are not left to the
+   next scheduled run, which for a source that plans only the latest model run
+   would never ask for them. A run cut part way does not use up a retry: the count
+   of (7) starts again from it, so a long backfill takes as many runs as it needs.
+   That ends, because each such run settled files and its retry's plan is shorter.
+   A cut run that settled nothing, or whose retry would have to ask the source
+   again and so start over, counts as any failed run does. A retry fetches the
+   files never reached before those that failed, so files that go on failing cannot
+   keep the others from being tried.
 
 7. **A stopped or partially failed run retries its own plan** (#480): a new
    `FetchRun`, linked to the one before it, fetches that run's persisted failed
    requests, so the retry targets the same reference time rather than whatever
    is latest. Backoff is 5, 15, 45, then 120 minutes from when the run finished,
    with `Retry-After` as a floor; a lineage gets at most 4 retries, shared with
-   crash recovery, then is parked for an operator. `last_run_at` is stamped when
-   a run starts. A source with no plan to copy falls back to asking the source.
+   crash recovery, then is parked for an operator. A collection's
+   `last_run_at` is when its scheduled run started; a retry counts as part of that
+   run and does not move it, so the next scheduled run is not put off (#1076). A source with no plan to copy falls back to asking the source.
+   Only the run asks it, never the job around it: a source that cannot be asked
+   ends the retry `FAILED` like any run, and it has the rest of its retries (#1076).
+   A retry leaves out the files a later run of the collection has fetched since the
+   earlier one failed them: a source that plans from what it holds plans them again at its
+   next tick, and once ingested they are gone from storage, which can no longer say so (#1076).
+   A retry is always a run of its own, one that finds nothing to fetch included:
+   that run is how the sweep knows it was made (#1076). A retry is dropped,
+   and its run not parked, once there is nothing left for it to fetch: its
+   collection was removed, or an operator re-fetched every failed file by hand.
+   The sweep that dispatches retries serves every feed, so a run it cannot
+   interrupt or retry is logged and passed over, never ending the pass.
 
 8. **Stopping a fetch is never how a run's completeness is protected.** Whether
    a model run is complete enough to close or publish stays downstream:
@@ -91,6 +121,9 @@ fetching the rows that failed, with no help from the source plugin.
    worker. A run only ends while it is still running: one the sweep declared
    dead, whose loop returns afterwards, stays interrupted and leaves its feed's
    last-run stats as the sweep left them; its retry reports what it came to.
+   A dead run counts in its collection's schedule from when it began, and nothing
+   but its retry brings it back (ADR 0071). A worker told to stop does not leave its run
+   to the sweep: it ends it `interrupted` itself, its retry due, on its way out (ADR 0071 §5).
 
 10. **A run says what it is doing** (#947). Its loop names its stages on the
     run's phase tracker, the one builds use (ADR 0055 §2–4): every stage up
@@ -111,6 +144,41 @@ fetching the rows that failed, with no help from the source plugin.
     before the run's previous outcome, so a run that may mend a failure, or a
     feed's first run, shows as under way. Its card on the Feeds listing shows the
     stage, "Indexing items · 120 / 340", in place of when it next runs.
+
+11. **An operator can cancel any running run** (#1074), whatever started it: Run
+    now, a scheduled tick, a retry, a harvest. The cancel is asked for on the run
+    (`FetchRun.request_cancel`, stamping `cancel_requested_at`) and heard by its
+    loop, which asks between files, whether or not anything is being fetched, or
+    between a harvest's items: what is under way is finished, then the run ends
+    `cancelled`. A run's job and the run are cancelled together, from either side:
+    the run's cancel cancels its job, and `FetchRun.cancel_asked` answers yes for a
+    run whose job (`FetchRun.loader_job`) was cancelled through the jobs API.
+    - **What is kept.** What was stored stays and is ingested; the rows never
+      reached become `failed` / `not_attempted`, "cancelled by operator", and can be
+      fetched again one by one. A harvest keeps what it indexed and withdraws
+      nothing: a window read in part says nothing of what is gone upstream, so
+      a cancelled harvest never reaches that stage. A cancel that comes once
+      it is withdrawing is too late, and the run completes.
+    - **What does not start.** The later collections of the same job, or of the same
+      scheduled tick (ADR 0068). A tick's stay due, so the feed's next wake-up runs
+      them. A job's need not have been due: Run now fetches every collection, and one
+      not reached is fetched when its own interval has passed.
+    - **What comes next.** A cancelled run is not retried, nor is one that was
+      asked to stop and ended another way before it heard. The schedule is
+      untouched: the cancelled collection is due again once its interval has passed
+      since the run began. A harvest of a catalog reads its whole window again; one of a
+      store asks again about the runs it does not hold whole, and only Run now
+      re-checks those that are closed and complete (ADR 0044 §6).
+    - **What is recorded.** No `FetchRunFinished`, and the feed's `last_run_status`
+      stays as it was: a cancel says nothing about the source. A feed none of whose
+      runs came to anything but a cancel reads **No completed run**, with the new
+      feeds, not OK. Cancelling a retry's job before it has a run parks the run it
+      would have retried.
+    - **A worker that dies before it hears.** The recovery sweep, or an operator's
+      Recover, ends the run cancelled in its place.
+    - **In the admin.** A running run's page and its row in the feed's Runs tab lead
+      to a page that asks first, for whoever may change the feed. Once asked, both say
+      so until the run has ended.
 
 ## Consequences
 

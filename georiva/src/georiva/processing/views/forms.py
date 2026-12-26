@@ -6,6 +6,7 @@ disagree on what is asked or how an answer is checked.
 
 from __future__ import annotations
 
+import copy
 from collections import Counter
 from datetime import UTC, datetime
 
@@ -14,7 +15,7 @@ from django.utils.translation import gettext_lazy as _
 
 from georiva.core.models import Catalog, Collection, Variable
 from georiva.organisations.ownership import rows_of
-from georiva.processing import products
+from georiva.processing import lineage, products
 from georiva.processing.products import run_modes
 
 
@@ -125,6 +126,33 @@ def name_taken(organisation, name: str, *, product=None) -> bool:
     return found.exists()
 
 
+def makers_offered(organisation, asked: dict, *, but=None) -> dict:
+    """``{step: (name, products)}`` for each step of ``asked``, ``{step: (name, template)}``, reading what a product
+    made from ``template`` makes: the organisation's such products a step can read, never ``but``, the product
+    reading them."""
+    from georiva.processing.models import DerivedProduct
+
+    found = {}
+    for node_id, (name, template) in asked.items():
+        made = rows_of(organisation, DerivedProduct.objects.filter(template=template)).order_by("name")
+        if but is not None:
+            made = made.exclude(pk=but.pk)
+        found[node_id] = (name, [product for product in made if not products.read_refusal(product)])
+    return found
+
+
+def inputs_initial(entries, makers) -> dict:
+    """What each of ``entries`` (``ProductInput``) reads, as :class:`InputsForm` asks it: the product making it
+    where ``makers`` has it, else its Variable."""
+    initial = {}
+    for entry in entries:
+        if entry.node_id in makers and entry.maker is not None:
+            initial[entry.node_id] = f"{PRODUCT_CHOICE}{entry.maker.pk}"
+        elif entry.variable is not None:
+            initial[entry.node_id] = entry.variable.pk
+    return initial
+
+
 #: The answer to an input another product makes: make that product first.
 MAKE_FIRST = "new"
 PRODUCT_CHOICE = "product:"
@@ -168,6 +196,9 @@ class InputsForm(forms.Form):
             if node_id not in self.makers:
                 match = input_match(matches.get(node_id), run_mode) if run_mode else matches.get(node_id)
                 offered = suitable(readable, match=match)
+                current = self._variables.get(self.initial.get(node_id))
+                if current is not None and current not in offered:
+                    offered.append(current)  # what it reads already stays offered
                 grouped = grouped_choices(offered, organisation, match, only_fitting=only_fitting, scope=scope)
                 choices = [("", "---------"), *grouped]
                 self.fields[node_id] = forms.TypedChoiceField(
@@ -205,11 +236,11 @@ def _midnight(day) -> str:
 class RangeForm(forms.Form):
     """When a fixed product runs: once, over a range (ADR 0066 §9)."""
 
-    start = forms.DateField(label=_("From"), widget=forms.DateInput(attrs={"type": "date"}))
+    start = forms.DateField(label=_("From"), widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}))
     end = forms.DateField(
         label=_("Up to"),
         help_text=_("Not included: a range of January is from 1 January up to 1 February."),
-        widget=forms.DateInput(attrs={"type": "date"}),
+        widget=forms.DateInput(format="%Y-%m-%d", attrs={"type": "date"}),
     )
 
     def clean(self):
@@ -317,7 +348,8 @@ class OutputsForm(forms.Form):
     """What the product is called, and where its output collection is made (ADR 0066 §14).
 
     Once its output collection exists, where it is and its address name are fixed:
-    only the name is asked.
+    only the name is asked. While another product reads what it will make, a change
+    of either is refused, naming the reader (``lineage.address_problem``).
     """
 
     name = forms.CharField(label=_("Name"), max_length=255)
@@ -374,4 +406,9 @@ class OutputsForm(forms.Form):
                 )
                 % {"catalog": catalog.name, "slug": slug, "free": free},
             )
+        if self.product is not None and catalog is not None and slug:
+            changed = copy.copy(self.product)
+            changed.slug, changed.output_catalog = slug, catalog
+            if problem := lineage.address_problem(self.product, changed):
+                self.add_error(None, problem)
         return cleaned

@@ -79,12 +79,12 @@ class AFileOfARunsStartTests(TestCase):
         plugin = MagicMock()
         plugin.get_timestamps.return_value = timestamps
         handler = MagicMock()
-        handler.process_timestamp.side_effect = lambda **kw: (MagicMock(pk=1), [MagicMock(pk=1)], None, [])
+        asset = MagicMock(pk=1, variable_id=1)
+        handler.process_timestamp.side_effect = lambda **kw: (MagicMock(pk=1), [asset], None, [])
         with (
             patch("georiva.ingestion.service.storage"),
             patch("georiva.ingestion.service.format_registry") as registry,
             patch("georiva.ingestion.service.IngestionHandler", return_value=handler),
-            patch.object(IngestionService, "_get_first_variable_name", return_value="rain"),
         ):
             registry.get.return_value = plugin
             service = IngestionService()

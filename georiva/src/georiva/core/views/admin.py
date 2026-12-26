@@ -8,6 +8,7 @@ from wagtail.admin.paginator import WagtailPaginator
 from wagtail.admin.views.generic import IndexView
 from wagtail.admin.widgets.button import HeaderButton
 
+from georiva.core import feed_permissions, raster_crs, retention
 from georiva.core.models import Catalog, Collection, Item, Variable
 from georiva.events.history import AdminLog, build_history
 from georiva.organisations.access import get_org_object_or_404, org_role
@@ -34,7 +35,9 @@ class CatalogIndexView(IndexView):
 
     @cached_property
     def header_buttons(self):
-        # The one way to make a Catalog or a Collection (ADR 0059 §1), open to whoever the admin lets in.
+        # The one way to make a Catalog or a Collection (ADR 0059 §1), for whoever may add a feed.
+        if not feed_permissions.may_add_any(self.request.user):
+            return []
         return [HeaderButton(_("Add data"), url=reverse("add_data"), icon_name="plus")]
 
     def get_queryset(self):
@@ -46,7 +49,7 @@ class CatalogIndexView(IndexView):
 
         context = super().get_context_data(*args, **kwargs)
         context["tree"] = catalog_tree(self.request)
-        context["add_data_url"] = reverse("add_data")
+        context["add_data_url"] = reverse("add_data") if feed_permissions.may_add_any(self.request.user) else None
         return context
 
 
@@ -218,6 +221,9 @@ def collection_items_list(request, collection_pk):
     context = {
         "breadcrumbs_items": _collection_breadcrumbs(collection),
         "collection": collection,
+        # Its feed's harvest carries its forecast settings out, not the cleanup (ADR 0042 §14).
+        "is_harvested": retention.is_harvested(collection),
+        "crs_labels": raster_crs.labels_of_collection(collection),
         # Shown only to someone the Settings tabs would let in (ADR 0059).
         "settings_url": collection_settings.settings_url(collection) if settings_links else None,
         "settings_links": settings_links,
@@ -365,7 +371,13 @@ def plugin_list(request):
 
 
 def add_data_select(request):
-    """The Add Data front door: route to the setup wizard matching how the data arrives."""
+    """The Add Data front door: route to the setup wizard matching how the data arrives, for whoever
+    may add that kind of feed."""
+    from georiva.harvest.models import HarvestFeed
+    from georiva.ingestion.models import PushFeed
+
+    user = request.user
+    feed_permissions.require(feed_permissions.may_add_any(user))
     return render(
         request,
         "core/add_data.html",
@@ -377,8 +389,8 @@ def add_data_select(request):
             ],
             "header_title": _("Add Data"),
             "header_icon": "plus",
-            "automated_url": reverse("data_feed_add_select"),
-            "upload_url": reverse("upload_wizard_step1"),
-            "harvest_url": reverse("harvest_wizard_step1"),
+            "automated_url": reverse("data_feed_add_select") if feed_permissions.may_add_pull_feed(user) else None,
+            "upload_url": reverse("upload_wizard_step1") if feed_permissions.may_add(user, PushFeed) else None,
+            "harvest_url": reverse("harvest_wizard_step1") if feed_permissions.may_add(user, HarvestFeed) else None,
         },
     )

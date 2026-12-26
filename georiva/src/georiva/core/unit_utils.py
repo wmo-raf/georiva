@@ -1,6 +1,7 @@
 # This file is heavily inspired by the MetPy (metpy.units) library, which is licensed under the BSD 3-Clause License.
 
 import contextlib
+import math
 import re
 from dataclasses import dataclass
 
@@ -8,6 +9,7 @@ import numpy as np
 import pint
 from django.core.exceptions import ValidationError
 from django.utils.translation import gettext_lazy as _
+from pint.util import ParserHelper
 
 _base_unit_of_dimensionality = {
     "[pressure]": "Pa",
@@ -27,12 +29,24 @@ def _fix_udunits_div(string):
     return "s**-1" if string == "/s" else string
 
 
+def _fix_zero_to_one(string):
+    """GRIB's unit of a fraction, "(0 - 1)", is a range: not a subtraction, which would be a factor of -1."""
+    return "dimensionless" if _ZERO_TO_ONE.fullmatch(string) else string
+
+
+_ZERO_TO_ONE = re.compile(r"\s*(0\s*-\s*1|\(\s*0\s*-\s*1\s*\))\s*")
+
 # Fix UDUNITS-style powers, percent signs, and ill-defined units
 _UDUNIT_POWER = re.compile(
     r"(?<=[A-Za-z\)])(?![A-Za-z\)])"
     r"(?<![0-9\-][eE])(?<![0-9\-])(?=[0-9\-])"
 )
-_unit_preprocessors = [_fix_udunits_powers, lambda string: string.replace("%", "percent"), _fix_udunits_div]
+_unit_preprocessors = [
+    _fix_zero_to_one,
+    _fix_udunits_powers,
+    lambda string: string.replace("%", "percent"),
+    _fix_udunits_div,
+]
 
 
 def setup_registry(reg):
@@ -113,18 +127,59 @@ def setup_registry(reg):
 
 
 # Make our modifications using pint's application registry--which allows us to better
-# interoperate with other libraries using Pint.
-ureg = setup_registry(pint.get_application_registry())
+# interoperate with other libraries using Pint. It is held itself, not through pint's wrapper,
+# which stands for whatever registry was set last: xclim sets its own while it is imported,
+# and a conversion in another thread meanwhile would find none of ours (#1077).
+ureg = setup_registry(pint.get_application_registry().get())
+
+
+class NotAUnit(ValueError):
+    """A symbol no value can be in. ``str()`` of it is an operator-readable reason."""
+
+
+@dataclass(frozen=True)
+class StatedUnit:
+    """What a unit symbol says: a value ``x`` in it is ``x · factor`` in ``unit``.
+
+    CF and UDUNITS allow a factor in a unit, as in "0.1 mm" or "1e-3 kg m-2". It is
+    kept apart from the pint unit, never multiplied into a Quantity: with an offset
+    unit (°C) pint would go through kelvin.
+    """
+
+    factor: float
+    unit: pint.Unit
+
+    @classmethod
+    def of(cls, symbol: str) -> "StatedUnit":
+        """What ``symbol`` says; :class:`NotAUnit` when it names no unit, or has a
+        factor that is not a positive number."""
+        try:
+            text = symbol
+            for preprocessor in ureg.preprocessors:
+                text = preprocessor(text)
+            parsed = ParserHelper.from_string(text, ureg.non_int_type)
+            if parsed.scale == 1:
+                unit = ureg.parse_units(symbol)
+            else:
+                unit = ureg.parse_units(" * ".join(f"({name}) ** ({power})" for name, power in parsed.items()))
+        except Exception as e:  # Whatever pint and Python's tokenizer raise for text that is no unit.
+            raise NotAUnit(f"'{symbol}' is not a unit pint knows ({e}).") from None
+        factor = float(parsed.scale)
+        if not (factor > 0 and math.isfinite(factor)):
+            raise NotAUnit(f"'{symbol}' has a factor of {factor:g}; only a positive factor makes a unit.")
+        return cls(factor, unit)
+
+    def __str__(self):
+        return str(self.unit) if self.factor == 1 else f"{significant(self.factor):.12g} {self.unit}"
 
 
 def validate_unit(unit):
     """Check if a unit is valid."""
     try:
-        ureg(unit)
-    except pint.errors.UndefinedUnitError:
+        StatedUnit.of(unit)
+    except NotAUnit as e:
         raise ValidationError(
-            _("'%(unit)s' is not defined in the unit registry"),
-            params={"unit": unit},
+            _("'%(unit)s' cannot be used as a unit: %(why)s"), params={"unit": unit, "why": str(e)}
         ) from None
 
 
@@ -238,7 +293,8 @@ def affine_conversion(source_symbol: str, served_symbol: str, *, water: bool = F
     """The :class:`Conversion` such that ``served = raw·scale + offset`` (ADR 0046 §4).
 
     Computed with pint as ``offset = f(0)`` and ``scale = f(1) − f(0)``, and
-    checked with ``f(2) = offset + 2·scale``. Refused — :class:`ConversionRefused`
+    checked with ``f(2) = offset + 2·scale``, between the units without their
+    factors; a factor in either symbol ("0.1 mm") then scales the result. Refused — :class:`ConversionRefused`
     — when the units are of different dimensions, when the conversion is not
     affine (dBZ), when the scale is not positive, and when it is ``kg m-2 ↔ mm``
     (or a rate of them) and ``water`` is not set. ``water`` enables the
@@ -247,12 +303,12 @@ def affine_conversion(source_symbol: str, served_symbol: str, *, water: bool = F
     if source_symbol == served_symbol:
         return Conversion(1.0, 0.0, served_symbol)
     try:
-        source, served = ureg(source_symbol).units, ureg(served_symbol).units
-    except (pint.errors.PintError, AttributeError, TypeError, ValueError) as e:
-        raise ConversionRefused(f"'{source_symbol}' or '{served_symbol}' is not a unit pint knows ({e}).") from None
+        source, served = StatedUnit.of(source_symbol), StatedUnit.of(served_symbol)
+    except NotAUnit as e:
+        raise ConversionRefused(str(e)) from None
 
     def f(x):
-        return float(ureg.Quantity(x, source).to(served).magnitude)
+        return float(ureg.Quantity(x, source.unit).to(served.unit).magnitude)
 
     def at_0_1_2():
         return f(0), f(1), f(2)
@@ -286,6 +342,7 @@ def affine_conversion(source_symbol: str, served_symbol: str, *, water: bool = F
         raise ConversionRefused(
             f"{source_symbol} → {served_symbol} has a scale of {scale:g}; only a positive scale can be served."
         )
+    scale, offset = scale * source.factor / served.factor, offset / served.factor
     # Rounded where it is made, so every reader — the read module, Titiler,
     # Martin's SQL, STAC and CF — gets 1.8 and 32 rather than 1.7999999999999972.
     return Conversion(significant(scale), significant(offset), served_symbol)
@@ -303,8 +360,8 @@ def same_quantity_conversion(source_symbol: str, unit_symbol: str, *, water: boo
     Variable's — must not cross it.
     """
     try:
-        source, served = ureg(source_symbol).units, ureg(unit_symbol).units
-    except (pint.errors.PintError, AttributeError, TypeError, ValueError):
+        source, served = StatedUnit.of(source_symbol).unit, StatedUnit.of(unit_symbol).unit
+    except NotAUnit:
         source = served = None  # affine_conversion says why
     if source is not None and source.dimensionality != served.dimensionality:
         across = (source / served).dimensionality
@@ -343,6 +400,16 @@ def proposes_water(*names: str) -> bool:
     return any(_WATER_WORDS.search(re.sub(r"[_/.\-]+", " ", name.lower())) for name in names if name)
 
 
+def is_angle(symbol) -> bool:
+    """Whether ``symbol`` is a plain angle's: degrees or radians. GRIB's "Degree true", clockwise from
+    north, is one; a latitude's or longitude's own degrees (``degrees_north``) are not."""
+    said = re.sub(r"[\s_]+true$", "", str(symbol or "").strip().lower())
+    try:
+        return StatedUnit.of(said).unit in (ureg.degree, ureg.radian)
+    except NotAUnit:
+        return False
+
+
 #: Symbols of a quantity with no unit: a legend or a summary prints nothing for them.
 UNITLESS = frozenset({"", "1", "-", "dimensionless", "none", "unitless"})
 
@@ -354,16 +421,49 @@ def shown_unit(symbol) -> str:
     return "" if symbol.lower() in UNITLESS else symbol
 
 
+def same_unit(a: str, b: str) -> bool:
+    """Whether two unit symbols name the same unit ('kelvin' and 'K' do; '0.1 mm' and 'mm' do not)."""
+    try:
+        one, other = StatedUnit.of(a), StatedUnit.of(b)
+        return one.unit == other.unit and math.isclose(one.factor, other.factor)
+    except NotAUnit:
+        return a.strip().lower() == b.strip().lower()
+
+
+def has_factor(symbol: str) -> bool:
+    """Whether a unit symbol carries a factor, as "0.1 mm" does; not for one that names no unit."""
+    try:
+        return StatedUnit.of(symbol).factor != 1
+    except NotAUnit:
+        return False
+
+
+def differ_in_size(a: str, b: str) -> bool:
+    """Whether two symbols are units of one quantity in different sizes: Mm and mm, but not K and kelvin,
+    nor two symbols of which either is no unit or which measure different things."""
+    try:
+        conversion = affine_conversion(a, b)
+    except ConversionRefused:
+        return False
+    return not math.isclose(conversion.scale, 1.0)
+
+
 def difference_unit(symbol: str) -> str:
     """The unit a difference of values in ``symbol`` is in (ADR 0046 §7).
 
     A unit with an offset from its base — °C, °F — has a delta unit of its own
-    (``delta_degC``), which converts by scale alone. Any other unit is its own
+    (``delta_degC``), which converts by scale alone; a factor stays ("0.1 °C"
+    differs in "0.1 delta_degree_Celsius"). Any other unit is its own
     difference unit: a difference of K is K, of mm is mm. A symbol pint does not
     know is returned as it is.
     """
     try:
-        zero = ureg.Quantity(0, symbol).to_base_units().magnitude
-    except (pint.errors.PintError, AttributeError, TypeError, ValueError):
+        stated = StatedUnit.of(symbol)
+        zero = ureg.Quantity(0, stated.unit).to_base_units().magnitude
+    except (NotAUnit, pint.errors.PintError):
         return symbol
-    return symbol if zero == 0 else f"delta_{symbol}"
+    if zero == 0:
+        return symbol
+    if stated.factor == 1:
+        return f"delta_{symbol}"
+    return str(StatedUnit(stated.factor, ureg.Unit(f"delta_{stated.unit}")))

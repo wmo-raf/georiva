@@ -1,5 +1,5 @@
 {% extends "core/feeds/page/base.html" %}
-{% load i18n wagtailadmin_tags %}
+{% load i18n tz wagtailadmin_tags %}
 
 
 {% block extra_css %}
@@ -162,6 +162,7 @@
 {% endblock %}
 
 {% block tab_content %}
+    {% if may_change %}
     <div class="ging-actions">
         <form method="post" action="{% url 'data_feed_ingestions' feed_pk=feed.pk %}">
             {% csrf_token %}
@@ -174,6 +175,7 @@
             <button class="button" type="submit">{% trans "Ingest now" %}</button>
         </form>
     </div>
+    {% endif %}
 
     {% if check_results is not None %}
         <div class="ging-check">
@@ -221,8 +223,8 @@
                 <thead>
                     <tr>
                         <th class="ging-select">
-                            <input type="checkbox" id="ging-select-all"
-                                   aria-label="{% trans 'Select all failed records' %}">
+                            {% if may_change %}<input type="checkbox" id="ging-select-all"
+                                   aria-label="{% trans 'Select all failed records' %}">{% endif %}
                         </th>
                         <th>{% trans "Status" %}</th>
                         <th>{% trans "File" %}</th>
@@ -239,14 +241,14 @@
                     {% for record in records %}
                         <tr>
                             <td class="ging-select">
-                                {% if record.status == "failed" %}
+                                {% if may_change and record.status == "failed" %}
                                     <input type="checkbox" name="record_ids"
                                            value="{{ record.pk }}"
                                            aria-label="{% trans 'Select record for reingestion' %}">
                                 {% endif %}
                             </td>
                             <td>
-                                <span class="ging-badge ging-badge--{{ record.status }}">{{ record.get_status_display }}</span>
+                                <span class="ging-badge ging-badge--{{ record.status }}">{{ record.status_label }}</span>
                             </td>
                             <td><span class="ging-mono">{{ record.file_path }}</span></td>
                             <td>
@@ -259,7 +261,7 @@
                             <td class="ging-num">{{ record.retry_count }}</td>
                             <td class="ging-num">{{ record.items_created }}</td>
                             <td class="ging-num">{{ record.assets_created }}</td>
-                            <td class="ging-meta">{{ record.updated_at|default:"—" }}</td>
+                            <td class="ging-meta">{{ record.updated_at|utc|date:"Y-m-d H:i:s e"|default:"—" }}</td>
                             <td>
                                 {% if record.error %}
                                     <div class="ging-error">{{ record.error|truncatechars:200 }}</div>
@@ -268,7 +270,7 @@
                                 {% endif %}
                             </td>
                             <td>
-                                {% if record.status == "failed" %}
+                                {% if may_change and record.status == "failed" %}
                                     <button class="button button-small button-secondary"
                                             type="submit" name="reingest_id"
                                             value="{{ record.pk }}">{% trans "Reingest" %}</button>
@@ -278,11 +280,11 @@
                     {% endfor %}
                 </tbody>
             </table>
-            <div class="ging-bulk">
+            {% if may_change %}<div class="ging-bulk">
                 <button class="button" type="submit" name="action" value="reingest_selected">
                     {% trans "Reingest selected" %}
                 </button>
-            </div>
+            </div>{% endif %}
         </form>
 
         {% if page.paginator.num_pages > 1 %}

@@ -5,9 +5,10 @@ but the map gets complete values, and hands this service the outline to crop the
 map to. The outline arrives in the tile config as GeoJSON in EPSG:4326, already
 simplified; nothing here measures with it.
 
-Two operations, both pure: which pixels of a tile are inside, and whether one
-longitude/latitude is. They have to agree, because a click on a blank part of
-the map must answer "no data" exactly where the tile drew nothing.
+One question is asked here: which pixels of a picture are inside. A pixel the
+outline only crosses is. A click is answered from the mask its tile is drawn
+with (:func:`inside_mask`) and never by where its longitude and latitude fall,
+or the pixels along the outline would be drawn and yet say "no data" (#1080).
 """
 
 import json
@@ -59,36 +60,3 @@ def crop(img, geometry: dict | None):
     inside = inside_mask(geometry, img.bounds, img.crs, (img.height, img.width))
     img.array = np.ma.masked_array(img.array.data, mask=np.ma.getmaskarray(img.array) | ~inside)
     return img
-
-
-def contains(geometry: dict, lon: float, lat: float) -> bool:
-    """Whether a longitude/latitude lies inside a (Multi)Polygon, holes honoured.
-
-    Ray casting over the GeoJSON rings: no geometry library is needed for a
-    point, and this service does not otherwise depend on one.
-    """
-    kind = geometry.get("type")
-    if kind == "Polygon":
-        polygons = [geometry["coordinates"]]
-    elif kind == "MultiPolygon":
-        polygons = geometry["coordinates"]
-    else:
-        return False
-
-    for rings in polygons:
-        if _in_ring(rings[0], lon, lat) and not any(_in_ring(hole, lon, lat) for hole in rings[1:]):
-            return True
-    return False
-
-
-def _in_ring(ring, lon: float, lat: float) -> bool:
-    inside = False
-    count = len(ring)
-    j = count - 1
-    for i in range(count):
-        xi, yi = ring[i][0], ring[i][1]
-        xj, yj = ring[j][0], ring[j][1]
-        if (yi > lat) != (yj > lat) and lon < (xj - xi) * (lat - yi) / (yj - yi) + xi:
-            inside = not inside
-        j = i
-    return inside

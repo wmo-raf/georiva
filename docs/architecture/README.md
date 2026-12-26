@@ -406,9 +406,13 @@ collection, with a **`FetchedFile`** per planned request; an operator's "Run now
   hypertable bought it nothing but planning cost and the loss of a primary key. `BoundaryZonalStats`, written per
   boundary per timestep, is the one TimescaleDB hypertable
   ([ADR-0047](../adr/0047-item-is-a-plain-table-only-zonal-stats-is-a-hypertable.md)).
-- **Footprints are plain columns:** An Item's extent is `bounds` (a four-float array, west/south/east/north) and, for
+- **Footprints are plain columns:** An Item's extent is `bounds` (a four-float array, west/south/east/north, in longitude
+  and latitude whatever the raster's CRS, covering all its Assets) and, for
   a non-rectangular footprint, `geometry` (GeoJSON in a JSON column). Neither is a PostGIS column; PostGIS serves the
   administrative boundaries used for clipping and zonal statistics.
+- **The grid is the Asset's:** Several files on different grids can fill one Item, so each Asset records its raster's
+  own edges and CRS (`raster_bounds`, `crs`, beside `width` and `height`). The Item says a grid only where all its
+  Assets share it. The rule, and the fallback for Assets that record none, are in `core/grids.py`.
 - **JSONB for extensibility:** `extra_fields` and `properties` columns use PostgreSQL JSONB to accommodate STAC
   extensions and custom metadata without schema migrations.
 - **Variable as a first-class entity:** Standard STAC does not have a Variable concept. GeoRiva introduces it to hold
@@ -427,6 +431,10 @@ GeoRiva exposes a standards-compliant STAC API (`/api/stac/`) for data discovery
 (including the bundled STAC Browser) to search, filter, and browse the data catalog. The API is generated from the
 internal data model with minimal translation since the models are STAC-aligned by design.
 
+Each Variable is a STAC Collection, with the id `{catalog}/{collection}/{variable}`. Its Items are those that hold an
+asset for it. A search returns a Feature for each Variable searched that an Item holds, so one Item can appear several
+times, each under its own Collection ([ADR-0072](../adr/0072-a-stac-collection-id-names-its-catalog.md)).
+
 ### 5.1a EDR API
 
 Alongside STAC, GeoRiva exposes an **Environmental Data Retrieval (EDR) API** (`/api/edr/`, OGC API – EDR 1.1). EDR is
@@ -438,8 +446,8 @@ exposes the status of long-running loader and processing jobs.
 > (core, collections, oas30, html, geojson), collection list, and collection detail. The detail
 > document is the GetCapabilities equivalent — it advertises spatial/temporal extents, the explicit
 > timestep list, `parameter_names` with units and WeatherLayers palette hints (under an `x-georiva`
-> extension), the advertised `data_queries`, and a canonical cross-link to the matching STAC
-> collection. Collection ID = `{catalog}.{collection}`; a bare slug redirects to it while it names one
+> extension), the advertised `data_queries`, and a `related` link to the STAC Collection of each
+> variable. Collection ID = `{catalog}.{collection}`; a bare slug redirects to it while it names one
 > collection, and is a 404 listing the ids when it names several
 > ([ADR-0045](../adr/0045-an-edr-collection-id-is-catalog-dot-collection.md)).
 >
@@ -503,6 +511,9 @@ stack:
   advertised layers exactly as their login would.
 - **`GetTile`** — the KVP shim in `titiler-app` at `/titiler/{org}/wmts?REQUEST=GetTile`, which translates WMTS
   parameters onto the same tile machinery every other raster request uses.
+- **Outside the data** — a tile the data does not reach is an empty picture (`200`, `Cache-Control: no-cache`) on the
+  XYZ, REST and KVP addresses alike, and a point there has no value: a map is panned past a regional layer all the time.
+  A tile the grid does not have is an error: `404`, or `TileOutOfRange` on the KVP endpoint.
 
 The organisation appears both in the dialled host and in the path, and the host is the authority — the path may only
 agree with it ([ADR-0013](../adr/0013-org-in-the-path-on-the-machine-plane.md)). A mismatch is reported as *absent*,
@@ -527,8 +538,8 @@ draws on a map and still appears in STAC, but its href is the **Download gate**
 (`/api/downloads/{catalog}/{collection}/{item}/{asset}/`), which checks the caller holds a live **Download grant**
 (`DownloadGrant`, to a person or an access group), records the request in the `DownloadLog` (one row
 per caller and file an hour), and redirects to a short-lived
-presigned URL. The assets bucket's anonymous-read policy is generated from the database and excludes restricted
-prefixes, and Titiler reads those COGs with the service's own keys, so restricting a download does not stop the layer
+presigned URL. The assets bucket's anonymous-read policy is generated from the database and excludes the prefixes of
+what is restricted, not public or inactive, and Titiler reads those COGs with the service's own keys, so restricting a download does not stop the layer
 drawing. `downloads/access.py` is the one resolver; nothing else reads the `download_access` fields.
 
 ---
@@ -644,7 +655,8 @@ These are the building blocks that all higher-level analysis modules can rely on
 >
 > **Time-series (`analysis/timeseries/`)** — reads each asset in the window through `core.values` (Direct read,
 > §7.4). Two endpoints:
-> - `GET /api/analysis/timeseries/point/` — nearest-grid-cell series for a lat/lon (synchronous).
+> - `GET /api/analysis/timeseries/point/` — nearest-grid-cell series for a lat/lon (synchronous). With
+>   `around=<time>`, a range over a step cap is answered by the steps nearest that time that fit (ADR 0058 §13).
 > - `POST /api/analysis/timeseries/area/` — zonal series over an arbitrary GeoJSON polygon: `core.values`
     > reads the window under the polygon and masks it with `rasterio.features.rasterize`, then
     > `mean`/`sum`/`min`/`max`/`std` aggregation (synchronous).
@@ -660,7 +672,8 @@ These are the building blocks that all higher-level analysis modules can rely on
 > the one cell it lies in, with a `count` of 0 —
 > (`geoprocessing.zonal`) and skipping an asset whose rows are up to date, writing `mean/min/max/sum/std/count` per (Item × Variable × AdminBoundary) into the
 > `BoundaryZonalStats` TimescaleDB hypertable. Levels come from `Collection.boundary_stats_levels` and
-> the `adminboundarymanager` package; a `compute_boundary_stats` command backfills history. These
+> the `adminboundarymanager` package; a `compute_boundary_stats` command backfills history, and
+> `restore_boundary_stats` computes again what a boundary load deleted. These
 > stats are served to the frontend as **vector tiles via Martin** (a generated PostgreSQL function,
 > `create_martin_function`, exposed at `/martin/boundary_stats/{z}/{x}/{y}`). That function requires
 > `org`, `catalog`, `collection` and `variable` query params — Martin sees no Host, so the
@@ -933,7 +946,7 @@ are drawn; every worker and consumer also reads and writes the database and obje
 | Web Proxy (`...-web-proxy`)               | Nginx                                 | Reverse proxy, static & media, **and the `auth_request` tile auth gateway**|
 | Database (`...-db`)                       | PostgreSQL 18 + TimescaleDB + PostGIS | Models, the zonal-stats hypertable, spatial data                          |
 | Connection Pooler (`...-pgbouncer`)       | PgBouncer                             | Pools DB connections for the app and Martin                               |
-| Cache / Broker (`...-redis`)              | Redis                                 | Celery broker, application cache, and Bucket-notification bus                     |
+| Cache / Broker (`...-redis`)              | Redis                                 | Celery broker, application cache, and Bucket-notification bus. Its data is in the named volume `georiva-redis`, so queued work survives `docker compose down` |
 | Object Storage (`...-minio`)              | MinIO                                 | S3-compatible storage for all binary assets                               |
 | Plugin Installer (`...-plugins`)          | App image, one-shot                   | Installs the source plugins listed in `plugins.toml` into a shared volume, then exits ([ADR-0035](../adr/0035-source-plugins-install-once-into-a-shared-volume.md)) |
 

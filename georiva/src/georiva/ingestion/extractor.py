@@ -7,7 +7,8 @@ from typing import TYPE_CHECKING
 import numpy as np
 
 from georiva.core.models import Variable
-from georiva.formats.base import BaseFormatPlugin
+from georiva.formats.base import BaseFormatPlugin, UnsupportedGridError
+from georiva.formats.grid import described, same_grid
 from georiva.geoprocessing import wind_from_direction
 
 if TYPE_CHECKING:
@@ -97,7 +98,10 @@ class VariableExtractor:
         timestamp: datetime = None,
     ) -> dict:
         """
-        Get spatial metadata for a Variable from its primary source.
+        The grid of a Variable, which is that of every source it is computed from.
+
+        Sources on grids of their own (WRF has u and v half a cell apart) are refused: their
+        cells are not of the same places, whether or not there are as many of each.
 
         Returns:
             dict with 'width', 'height', 'bounds', 'crs'
@@ -106,19 +110,49 @@ class VariableExtractor:
         if not sources:
             raise ValueError(f"Variable '{variable.slug}' has no sources")
 
-        # Vector variables have no primary block; both components share a grid
+        # Vector variables have no primary block
         try:
-            primary = self._get_primary_source(sources)
+            read = [self._get_primary_source(sources)]
         except ValueError:
-            primary = self._get_source_by_role(sources, "u_component")
-        kwargs = self._build_plugin_kwargs(primary)
+            read = [self._get_source_by_role(sources, role) for role in ("u_component", "v_component")]
 
-        return self.plugin.get_metadata_for_variable(
-            file_path=file_path,
-            variable_name=primary["source_name"],
-            timestamp=timestamp,
-            **kwargs,
-        )
+        grids = [
+            self.plugin.get_metadata_for_variable(
+                file_path=file_path,
+                variable_name=source["source_name"],
+                timestamp=timestamp,
+                **self._build_plugin_kwargs(source),
+            )
+            for source in read
+        ]
+        for source, grid in zip(read[1:], grids[1:], strict=True):
+            if not same_grid(grids[0], grid):
+                raise UnsupportedGridError(
+                    f"it is computed from fields on two grids: '{read[0]['source_name']}' has {described(grids[0])}, "
+                    f"'{source['source_name']}' has {described(grid)}. Put both on one grid before sending the file."
+                )
+        return grids[0]
+
+    def valid_times(self, variable: "Variable", file_path: Path, named_time: datetime | None = None) -> list[datetime]:
+        """The times the file holds the Variable at: every field it is read or computed from.
+
+        An empty list when the file does not hold it. ``named_time`` is the one time of a file whose name
+        states it, which every variable in it then has. Raises when the file holds the Variable and its
+        times, or which of several fields it is, cannot be told.
+        """
+        held: set[datetime] | None = None
+        for block in variable.sources:
+            name, kwargs = block.value["source_name"], self._build_plugin_kwargs(block.value)
+            if not self.plugin.holds(file_path, name, **kwargs):
+                return []
+            if named_time is not None:
+                times = [named_time]
+            else:
+                times = self.plugin.get_timestamps(file_path, name, **kwargs)
+                if not times and self.plugin.time_from_filename:
+                    raise ValueError(f"No timestamps found in the name of {Path(file_path).name}")
+            held = set(times) if held is None else held & set(times)
+        return sorted(held or ())
 
     # =========================================================================
     # Source Helpers
@@ -145,9 +179,8 @@ class VariableExtractor:
         """
         Build format-specific kwargs from a source StructValue.
 
-        For GRIB sources, passes a VariableKey built from vertical_dimension
-        and vertical_value if present — enables deterministic message selection
-        when multiple levels exist in the same GRIB file.
+        For a source at a level, passes a VariableKey built from its vertical_dimension
+        and vertical_value: which of the levels a GRIB or NetCDF file holds it is.
 
         Returns:
             Dict of kwargs passed to plugin methods via **kwargs.
@@ -193,14 +226,21 @@ class VariableExtractor:
         return np.asarray(extracted.data, dtype=np.float32)
 
     def _read_source(self, source, file_path: Path, timestamp: datetime, window: tuple = None):
-        """The format plugin's ExtractedVariable for one source StructValue: its values and what the file says."""
-        return self.plugin.extract_variable(
+        """The format plugin's ExtractedVariable for one source StructValue: its values and what the file says.
+
+        One 2D grid: what a plugin gives of more is refused, whichever plugin it is, or its first
+        grid would be served for the rest (#1074)."""
+        extracted = self.plugin.extract_variable(
             file_path=file_path,
             variable_name=source["source_name"],
             timestamp=timestamp,
             window=window,
             **self._build_plugin_kwargs(source),
         )
+        shape = np.shape(extracted.data)
+        if len(shape) != 2:
+            raise ValueError(f"'{source['source_name']}' was read as an array of {shape}, not as one grid")
+        return extracted
 
     # =========================================================================
     # Transform Implementations

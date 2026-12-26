@@ -18,9 +18,13 @@ from django.test import SimpleTestCase
 
 from georiva.core.time_statistic import Declared
 from georiva.harvest import upstream
+from georiva.harvest.survey import store_fields
 from georiva.harvest.upstream import (
+    CubeArray,
+    CubeDimension,
     HeldStep,
     StoreField,
+    UpstreamCube,
     UpstreamUnreachable,
     list_held_steps,
     read_held_steps,
@@ -33,6 +37,8 @@ TEMPERATURE = StoreField("temperature_2m", FORECAST)
 WIND = StoreField("wind_u_10m", FORECAST)
 #: An average over the hours before each step: never held at a run's first step.
 CLOUD = StoreField("total_cloud_cover_atmosphere", FORECAST)
+#: An array of a group of the store, which may have coordinates of its own.
+PRESSURE_LEVEL = StoreField("pl/temperature", FORECAST)
 EVERYTHING = (None, None)
 RUN_TOTAL = Declared("sum", "run_start")
 
@@ -63,11 +69,12 @@ class StoreFixture:
         session.commit("build")
 
     @staticmethod
-    def coordinates(store, runs=RUNS, leads=LEADS):
-        """Allocated whole, ahead of any data, as a store's coordinates are."""
+    def coordinates(store, runs=RUNS, leads=LEADS, group=""):
+        """Allocated whole, ahead of any data, as a store's coordinates are. Those of
+        a `group`, such as `pl/`, are its own arrays'."""
         init = zarr.create_array(
             store,
-            name="init_time",
+            name=f"{group}init_time",
             shape=(len(runs),),
             dtype="i8",
             dimension_names=("init_time",),
@@ -76,7 +83,7 @@ class StoreFixture:
         init[:] = [seconds(run) for run in runs]
         lead = zarr.create_array(
             store,
-            name="lead_time",
+            name=f"{group}lead_time",
             shape=(len(leads),),
             dtype="i8",
             dimension_names=("lead_time",),
@@ -85,12 +92,13 @@ class StoreFixture:
         lead[:] = [int(step.total_seconds()) for step in leads]
 
     @staticmethod
-    def forecast(store, name="temperature_2m", shape=SHAPE, names=RUN_STEP_GRID, chunks=None):
+    def forecast(store, name="temperature_2m", shape=SHAPE, names=RUN_STEP_GRID, chunks=None, shards=None):
         return zarr.create_array(
             store,
             name=name,
             shape=shape,
             chunks=chunks or (1, 1, *shape[2:]),
+            shards=shards,
             dtype="f8",
             dimension_names=names,
         )
@@ -135,6 +143,7 @@ class HeldStepsOfAForecastTests(StoreFixture, SimpleTestCase):
                     reference_time=datetime(2026, 3, 1, 6, tzinfo=UTC),
                     arrays=frozenset({"temperature_2m"}),
                     run_steps=len(LEADS),
+                    run_reach=LEADS[-1],
                     array_steps={"temperature_2m": frozenset(LEADS)},
                 )
             ],
@@ -510,6 +519,26 @@ class AStoreThatCannotBeListedTests(StoreFixture, SimpleTestCase):
         with self.assertRaisesRegex(UpstreamUnreachable, "one map per time step"):
             self.listed()
 
+    def test_a_store_that_keeps_several_steps_in_one_file_is_said_so(self):
+        # Asked by file, the wrong steps would read as held and the rest as gone (#1077).
+        def build(store):
+            self.coordinates(store)
+            self.forecast(store, shards=(1, 4, *GRID))[0] = 1.0
+
+        self.commit(build)
+
+        with self.assertRaisesRegex(UpstreamUnreachable, "one map per time step"):
+            self.listed()
+
+    def test_a_store_whose_files_each_hold_one_step_is_listed(self):
+        def build(store):
+            self.coordinates(store)
+            self.forecast(store, shards=(1, 1, *GRID))[1, 2:] = 1.0
+
+        self.commit(build)
+
+        self.assertEqual(self.steps(), [(1, 2), (1, 3)])
+
     def test_a_store_with_no_coordinate_for_its_runs_is_said_so(self):
         self.commit(lambda store: self.forecast(store))
 
@@ -534,6 +563,20 @@ class AnArraysExpectedStepsTests(StoreFixture, SimpleTestCase):
             for path, leads in step.array_steps.items():
                 found[(RUNS.index(step.reference_time), path)] = leads
         return found
+
+    def test_a_step_says_how_far_its_run_reaches_over_every_array_asked_about(self):
+        """Not only over those held at it: another may be published for longer, and not be there yet (#1077)."""
+
+        def build(store):
+            self.coordinates(store)
+            self.coordinates(store, leads=LEADS[:2], group="pl/")
+            self.forecast(store)
+            self.forecast(store, "pl/temperature", shape=(3, 2, 4, 8))[0, 0] = 1.0
+
+        self.commit(build)
+
+        (step,) = self.held(TEMPERATURE, PRESSURE_LEVEL)
+        self.assertEqual((step.run_steps, step.run_reach), (len(LEADS), LEADS[-1]))
 
     @staticmethod
     def expected_forecast_length(store, hours):
@@ -618,6 +661,38 @@ class AnArraysExpectedStepsTests(StoreFixture, SimpleTestCase):
             {(0, "temperature_2m"): frozenset(LEADS), (1, "temperature_2m"): frozenset(LEADS)},
         )
 
+    def groups(self, *, hold_root=True):
+        """A store whose `pl/` group has lead times of its own: every other one of the root's."""
+
+        def build(store):
+            self.coordinates(store)
+            self.coordinates(store, leads=LEADS[::2], group="pl/")
+            root = self.forecast(store)
+            if hold_root:
+                root[0] = 1.0
+            self.forecast(store, PRESSURE_LEVEL.path, shape=(len(RUNS), 2, *GRID))[0] = 1.0
+
+        self.commit(build)
+
+    def test_arrays_of_groups_with_their_own_lead_times_are_each_expected_at_their_own(self):
+        self.groups()
+
+        for order in ((TEMPERATURE, PRESSURE_LEVEL), (PRESSURE_LEVEL, TEMPERATURE)):
+            self.assertEqual(
+                self.expected(*order),
+                {
+                    (0, "temperature_2m"): frozenset(LEADS),
+                    (0, PRESSURE_LEVEL.path): frozenset({LEADS[0], LEADS[2]}),
+                },
+            )
+            self.assertEqual({step.run_steps for step in self.held(*order)}, {len(LEADS)})
+
+    def test_a_run_expects_the_steps_of_an_array_it_holds_nothing_of_yet(self):
+        self.groups(hold_root=False)
+
+        for order in ((TEMPERATURE, PRESSURE_LEVEL), (PRESSURE_LEVEL, TEMPERATURE)):
+            self.assertEqual([step.run_steps for step in self.held(*order)], [len(LEADS)] * 2)
+
 
 class AnArraysDeclaredTimeStatisticTests(StoreFixture, SimpleTestCase):
     """What a store array declares of its time statistic travels with its Held
@@ -666,7 +741,7 @@ P90 = StoreField("temperature_2m", ("run", "statistic", "step", "y", "x"), (("st
 class HeldStepsAtASelectionTests(StoreFixture, SimpleTestCase):
     """An array with an extra axis is asked about at the selected value of it only."""
 
-    def build(self, statistics=STATISTICS, chunks=None):
+    def build(self, statistics=STATISTICS, chunks=None, shards=None):
         def build(store):
             self.coordinates(store)
             statistic = zarr.create_array(
@@ -674,7 +749,8 @@ class HeldStepsAtASelectionTests(StoreFixture, SimpleTestCase):
             )
             statistic[:] = np.array(statistics)
             shape = (len(RUNS), len(statistics), len(LEADS), *GRID)
-            array = self.forecast(store, shape=shape, names=STATISTIC_GRID, chunks=chunks or (1, 1, 1, *GRID))
+            spans = chunks or (1, 1, 1, *GRID)
+            array = self.forecast(store, shape=shape, names=STATISTIC_GRID, chunks=spans, shards=shards)
             array[0, :, :] = 1.0  # the first run whole, every statistic
             array[1, statistics.index("mean"), 0] = 1.0  # the second run: only its mean, at its first step
 
@@ -712,3 +788,35 @@ class HeldStepsAtASelectionTests(StoreFixture, SimpleTestCase):
             self.assertRaisesRegex(UpstreamUnreachable, "statistic"),
         ):
             list_held_steps(STORE, [MEAN], EVERYTHING)
+
+    def test_a_store_that_keeps_several_values_in_one_file_is_said_so(self):
+        self.build(shards=(1, 3, 1, *GRID))
+
+        with (
+            mock.patch.object(icechunk, "http_storage", return_value=self.storage),
+            self.assertRaisesRegex(UpstreamUnreachable, "statistic"),
+        ):
+            list_held_steps(STORE, [MEAN], EVERYTHING)
+
+    def test_a_collection_that_lists_the_axes_in_another_order_is_read_in_the_stores(self):
+        # The survey judged the store by its own order; the harvest has only the collection's description (#1077).
+        self.build()
+        cube = UpstreamCube(
+            dimensions={
+                "init_time": CubeDimension("init_time", kind="temporal"),
+                "lead_time": CubeDimension("lead_time", kind="other"),
+                "statistic": CubeDimension("statistic", kind="other", values=tuple(STATISTICS)),
+                "latitude": CubeDimension("latitude", kind="spatial", axis="y"),
+                "longitude": CubeDimension("longitude", kind="spatial", axis="x"),
+            },
+            arrays={
+                "temperature_2m": CubeArray(
+                    "temperature_2m", ("init_time", "lead_time", "statistic", "latitude", "longitude")
+                )
+            },
+        )
+
+        mean, p90 = store_fields(cube, [MEAN.key, P90.key])
+
+        self.assertEqual(self.steps(mean), [(0, 0), (0, 1), (0, 2), (0, 3), (1, 0)])
+        self.assertEqual(self.steps(p90), [(0, 0), (0, 1), (0, 2), (0, 3)])

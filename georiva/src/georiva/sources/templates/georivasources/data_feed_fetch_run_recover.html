@@ -1,5 +1,5 @@
 {% extends "core/feeds/page/base.html" %}
-{% load i18n wagtailadmin_tags %}
+{% load i18n tz wagtailadmin_tags %}
 
 
 {% block extra_css %}
@@ -91,7 +91,11 @@
         <p class="frr-warning-title">
             {% trans "Only recover this run if you are sure its stuck." %}
         </p>
-        {% if real_feed.fetches_files %}
+        {% if cancel_asked %}
+            <p class="frr-warning-intro">
+                {% trans "This run was asked to stop, and does so by itself if its worker is alive. Recovering ends it cancelled now, records its unfinished files as failed, and queues no retry." %}
+            </p>
+        {% elif real_feed.fetches_files %}
             <p class="frr-warning-intro">
                 {% trans "If the run is actually still in progress, recovering will start a duplicate fetch that races it. Files already stored are skipped by the resume, but anything in flight may be downloaded twice." %}
             </p>
@@ -116,7 +120,7 @@
         </tr>
         <tr>
             <th>{% trans "Started" %}</th>
-            <td>{{ run.started_at }} ({{ run.started_at|timesince }} {% trans "ago" %})</td>
+            <td>{{ run.started_at|utc|date:"Y-m-d H:i:s e" }} ({{ run.started_at|timesince }} {% trans "ago" %})</td>
         </tr>
         {# A harvest's counts are written when it ends: a running one has no progress to show. #}
         {% if real_feed.fetches_files %}

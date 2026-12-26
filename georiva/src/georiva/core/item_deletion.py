@@ -9,7 +9,7 @@ receiver:
 
 - the model runs it reached are dropped or reopened (``RunIngestion.items_deleted``);
 - a derived item it deleted is recomputed (``processing.input_deletion.recompute_deleted``);
-- each source file it emptied is marked ``force_reingest``, so the Sweep ingests
+- each source file that filled a deleted item is marked ``force_reingest``, so the Sweep ingests
   it again even when other items of the file are left. A file no longer in
   ``sources`` or ``incoming`` is never found by the Sweep, and the mark does nothing;
 - it is written to the audit log.
@@ -52,7 +52,7 @@ class DeletionPlan:
     remote_asset_count: int = 0
     variable_count: int = 0
     origins: Counter = field(default_factory=Counter)
-    #: Derived products that run again, by label: the items' own units, and units fed by them.
+    #: Derived products that run again, by name: the items' own units, and units fed by them.
     recomputed: Counter = field(default_factory=Counter)
     runs_dropped: list[datetime] = field(default_factory=list)
     runs_reopened: list[datetime] = field(default_factory=list)
@@ -104,8 +104,9 @@ def plan(collection, items) -> DeletionPlan:
     for pk, _time, _ref, source_file, harvested_by_id in rows:
         result.origins[_origin(pk, source_file, harvested_by_id, produced_item_ids)] += 1
 
-    result.recomputed.update(label for _, label in produced)
-    result.recomputed.update(label for _, label in _runs_fed_by(ids, exclude=set(ids)))
+    labels = Counter(label for _, label in [*produced, *_runs_fed_by(ids, exclude=set(ids))])
+    for label, count in labels.items():
+        result.recomputed[_product_name(label)] += count
 
     reference_times = {ref for _, _, ref, *_ in rows if ref is not None}
     if reference_times:
@@ -128,6 +129,7 @@ def plan(collection, items) -> DeletionPlan:
 def delete(collection, items, *, user=None) -> int:
     """Delete ``items`` (a queryset of ``collection``'s items) and set in motion
     what brings them back. Returns how many items were deleted."""
+    from georiva.harvest import drops as harvest_drops
     from georiva.ingestion.models import FileIngestion, RunIngestion
     from georiva.processing.input_deletion import recompute_deleted, runs_producing
 
@@ -138,14 +140,18 @@ def delete(collection, items, *, user=None) -> int:
 
     with transaction.atomic():
         produced_runs = runs_producing(ids)
+        # An Item names the last file that filled it; another may have written it too.
+        filled = Q(pk__in=FileIngestion.that_filled(collection, [(ref, time) for _, time, ref, _ in rows]))
         source_files = _source_file_q({source_file for *_, source_file in rows if source_file})
-        if source_files:
-            FileIngestion.objects.filter(source_files).update(force_reingest=True)
+        FileIngestion.objects.filter(filled | source_files if source_files else filled).update(force_reingest=True)
 
+        runs = {ref for _, _, ref, _ in rows if ref is not None}
+        harvest_drops.strike_held(collection, runs)
         single = items.model.objects.get(pk=ids[0]) if len(ids) == 1 else None
         items.model.objects.filter(pk__in=ids).delete_locked()
 
-        RunIngestion.items_deleted(collection, {ref for _, _, ref, _ in rows if ref is not None})
+        RunIngestion.items_deleted(collection, runs)
+        harvest_drops.items_deleted(collection, runs)
         _audit(collection, rows, single, user)
         if produced_runs:
             transaction.on_commit(lambda: recompute_deleted(produced_runs))
@@ -171,6 +177,14 @@ def _origin(pk, source_file, harvested_by_id, produced_item_ids) -> str:
 
 def _run_label(run) -> str:
     return run.origin or run.engine_type
+
+
+def _product_name(label: str) -> str:
+    """The name of the product a run's label (``product:<pk>``) is of; the label itself where there is none."""
+    from georiva.processing.models import DerivedProduct
+
+    product = DerivedProduct.for_origin(label)
+    return product.name if product is not None else label
 
 
 def _producing_runs(item_ids) -> list[tuple[int, str]]:

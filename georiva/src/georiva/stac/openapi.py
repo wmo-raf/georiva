@@ -2,14 +2,17 @@
 GeoRiva STAC API OpenAPI Schema
 
 Generates OpenAPI 3.0 specification for the STAC API.
-Access via: GET /stac/api
+Access via: GET /stac/openapi/, the landing page's `service-desc` link
 """
 
-from rest_framework.decorators import api_view
+from rest_framework.decorators import api_view, renderer_classes
 from rest_framework.request import Request
 from rest_framework.response import Response
 
 from georiva.core.utils import get_base_stac_api_url
+
+from .filters import GEOMETRY_TYPES
+from .renderers import OpenAPIRenderer, STACJSONRenderer
 
 
 def get_openapi_schema(request: Request) -> dict:
@@ -52,7 +55,7 @@ def get_openapi_schema(request: Request) -> dict:
                     },
                 }
             },
-            "/conformance": {
+            "/conformance/": {
                 "get": {
                     "tags": ["Core"],
                     "summary": "Conformance Classes",
@@ -65,7 +68,7 @@ def get_openapi_schema(request: Request) -> dict:
                     },
                 }
             },
-            "/collections": {
+            "/collections/": {
                 "get": {
                     "tags": ["Collections"],
                     "summary": "List Collections",
@@ -78,7 +81,7 @@ def get_openapi_schema(request: Request) -> dict:
                     },
                 }
             },
-            "/collections/{catalogId}/{collectionId}/{variableId}": {
+            "/collections/{catalogId}/{collectionId}/{variableId}/": {
                 "get": {
                     "tags": ["Collections"],
                     "summary": "Get Collection",
@@ -97,7 +100,7 @@ def get_openapi_schema(request: Request) -> dict:
                     },
                 }
             },
-            "/collections/{catalogId}/{collectionId}/{variableId}/items": {
+            "/collections/{catalogId}/{collectionId}/{variableId}/items/": {
                 "get": {
                     "tags": ["Items"],
                     "summary": "List Items",
@@ -106,9 +109,11 @@ def get_openapi_schema(request: Request) -> dict:
                         {"$ref": "#/components/parameters/catalogId"},
                         {"$ref": "#/components/parameters/collectionId"},
                         {"$ref": "#/components/parameters/variableId"},
+                        {"$ref": "#/components/parameters/ids"},
                         {"$ref": "#/components/parameters/limit"},
                         {"$ref": "#/components/parameters/datetime"},
                         {"$ref": "#/components/parameters/bbox"},
+                        {"$ref": "#/components/parameters/intersects"},
                         {"$ref": "#/components/parameters/token"},
                     ],
                     "responses": {
@@ -117,11 +122,12 @@ def get_openapi_schema(request: Request) -> dict:
                             "content": {
                                 "application/geo+json": {"schema": {"$ref": "#/components/schemas/ItemCollection"}}
                             },
-                        }
+                        },
+                        "400": {"description": "A parameter cannot be read or is not supported"},
                     },
                 }
             },
-            "/collections/{catalogId}/{collectionId}/{variableId}/items/{itemId}": {
+            "/collections/{catalogId}/{collectionId}/{variableId}/items/{itemId}/": {
                 "get": {
                     "tags": ["Items"],
                     "summary": "Get Item",
@@ -141,16 +147,18 @@ def get_openapi_schema(request: Request) -> dict:
                     },
                 }
             },
-            "/search": {
+            "/search/": {
                 "get": {
                     "tags": ["Search"],
                     "summary": "Search Items (GET)",
                     "operationId": "searchItemsGet",
                     "parameters": [
                         {"$ref": "#/components/parameters/collections"},
+                        {"$ref": "#/components/parameters/ids"},
                         {"$ref": "#/components/parameters/limit"},
                         {"$ref": "#/components/parameters/datetime"},
                         {"$ref": "#/components/parameters/bbox"},
+                        {"$ref": "#/components/parameters/intersects"},
                         {"$ref": "#/components/parameters/token"},
                     ],
                     "responses": {
@@ -159,7 +167,8 @@ def get_openapi_schema(request: Request) -> dict:
                             "content": {
                                 "application/geo+json": {"schema": {"$ref": "#/components/schemas/ItemCollection"}}
                             },
-                        }
+                        },
+                        "400": {"description": "A parameter cannot be read or is not supported"},
                     },
                 },
                 "post": {
@@ -176,7 +185,8 @@ def get_openapi_schema(request: Request) -> dict:
                             "content": {
                                 "application/geo+json": {"schema": {"$ref": "#/components/schemas/ItemCollection"}}
                             },
-                        }
+                        },
+                        "400": {"description": "A parameter cannot be read or is not supported"},
                     },
                 },
             },
@@ -223,7 +233,10 @@ def get_openapi_schema(request: Request) -> dict:
                     "in": "query",
                     "required": False,
                     "schema": {"type": "string"},
-                    "description": "Datetime filter (RFC 3339). Single datetime or range: start/end",
+                    "description": (
+                        "Datetime filter (RFC 3339). Single datetime or range: start/end. A day with no time "
+                        "(2024-01-31) is the whole of that day, in UTC"
+                    ),
                     "example": "2024-01-01T00:00:00Z/2024-01-31T23:59:59Z",
                 },
                 "bbox": {
@@ -231,7 +244,10 @@ def get_openapi_schema(request: Request) -> dict:
                     "in": "query",
                     "required": False,
                     "schema": {"type": "string"},
-                    "description": "Bounding box filter: west,south,east,north",
+                    "description": (
+                        "Bounding box filter: west,south,east,north, or six numbers with heights, which are not used. "
+                        "A west past the east crosses 180 degrees"
+                    ),
                     "example": "-10,35,5,45",
                 },
                 "token": {
@@ -239,16 +255,35 @@ def get_openapi_schema(request: Request) -> dict:
                     "in": "query",
                     "required": False,
                     "schema": {"type": "string"},
-                    "description": "Pagination token (datetime of last item)",
+                    "description": "Which page, taken from the `next` link; not to be built by hand",
                 },
                 "collections": {
                     "name": "collections",
                     "in": "query",
                     "required": False,
                     "schema": {"type": "array", "items": {"type": "string"}},
-                    "description": "Collection IDs to search",
+                    "description": (
+                        "Collection IDs to search: `{catalog}/{collection}/{variable}`, or a catalog's own id for all "
+                        "of its variables"
+                    ),
                     "style": "form",
-                    "explode": True,
+                    "explode": False,
+                },
+                "ids": {
+                    "name": "ids",
+                    "in": "query",
+                    "required": False,
+                    "schema": {"type": "array", "items": {"type": "string"}},
+                    "description": "Item IDs to find; one that names no item finds nothing",
+                    "style": "form",
+                    "explode": False,
+                },
+                "intersects": {
+                    "name": "intersects",
+                    "in": "query",
+                    "required": False,
+                    "content": {"application/json": {"schema": {"$ref": "#/components/schemas/Intersects"}}},
+                    "description": "GeoJSON geometry, matched by its bounding box",
                 },
             },
             "schemas": {
@@ -321,7 +356,10 @@ def get_openapi_schema(request: Request) -> dict:
                         "type": {"type": "string", "enum": ["FeatureCollection"]},
                         "features": {"type": "array", "items": {"$ref": "#/components/schemas/Item"}},
                         "links": {"type": "array", "items": {"$ref": "#/components/schemas/Link"}},
-                        "numberMatched": {"type": "integer"},
+                        "numberMatched": {
+                            "type": "integer",
+                            "description": "Features matching over all pages, counted when the first was read",
+                        },
                         "numberReturned": {"type": "integer"},
                         "context": {
                             "type": "object",
@@ -370,6 +408,7 @@ def get_openapi_schema(request: Request) -> dict:
                         "type": {"type": "string"},
                         "title": {"type": "string"},
                         "method": {"type": "string", "enum": ["GET", "POST"]},
+                        "body": {"type": "object", "description": "What to send, when the method is POST"},
                     },
                 },
                 "Provider": {
@@ -380,6 +419,15 @@ def get_openapi_schema(request: Request) -> dict:
                         "roles": {"type": "array", "items": {"type": "string"}},
                     },
                 },
+                "Intersects": {
+                    "type": "object",
+                    "description": "GeoJSON geometry, matched by its bounding box",
+                    "required": ["type", "coordinates"],
+                    "properties": {
+                        "type": {"type": "string", "enum": list(GEOMETRY_TYPES)},
+                        "coordinates": {"type": "array", "items": {}},
+                    },
+                },
                 "SearchBody": {
                     "type": "object",
                     "properties": {
@@ -388,7 +436,11 @@ def get_openapi_schema(request: Request) -> dict:
                         "bbox": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 6},
                         "datetime": {"type": "string"},
                         "limit": {"type": "integer", "default": 100, "maximum": 1000},
-                        "intersects": {"type": "object", "description": "GeoJSON Geometry"},
+                        "intersects": {"$ref": "#/components/schemas/Intersects"},
+                        "token": {
+                            "type": "string",
+                            "description": "Which page, taken from the body of the `next` link",
+                        },
                     },
                 },
             },
@@ -397,6 +449,7 @@ def get_openapi_schema(request: Request) -> dict:
 
 
 @api_view(["GET"])
+@renderer_classes([OpenAPIRenderer, STACJSONRenderer])
 def openapi_view(request: Request) -> Response:
     """Serve OpenAPI schema."""
     schema = get_openapi_schema(request)

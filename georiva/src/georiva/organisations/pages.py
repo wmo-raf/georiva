@@ -10,20 +10,22 @@ Organisation.
 ``ownership`` calls it for every page-shaped model and for everything that
 delegates to one. What the dispatcher cannot reach is Wagtail's own page views,
 which take a pk from the URL and expose no queryset to narrow — so this module
-stays the pages-shaped equivalent for four of the five seams:
+stays the pages-shaped equivalent for these seams:
 
 * the explorer listing and the sidebar's page explorer, via Wagtail's
   ``construct_explorer_page_queryset`` hook;
 * the page chooser, via ``construct_page_chooser_queryset``;
-* page search, whose view is scoped by subclassing (Wagtail offers no hook);
-* every admin URL naming a page by id — edit, delete, move, copy, history,
+* page search and the "pages of this type" and "pages using this workflow"
+  listings, whose views are scoped by subclassing (Wagtail offers no hook);
+* every admin request naming a page by id — edit, delete, move, copy, history,
   add-child and the rest — via :class:`OrgPageTreeMiddleware`, because Wagtail's
   page views resolve their pk directly and expose no queryset to narrow.
 
-The fifth is the admin dashboard, in ``dashboard.py``. It is separate because it
-is the one page surface where Wagtail resolves pages with neither a queryset to
-hook nor a page id in the URL — a panel does it inside a context method — which
-is exactly why all four mechanisms above missed it.
+Three more have modules of their own. The admin dashboard, in ``dashboard.py``,
+resolves pages with neither a queryset to hook nor a page id in the URL: a panel
+does it inside a context method. The admin's pages API, in ``pages_api.py``, does
+have a queryset, and takes its destinations from the request body. Bulk actions,
+in ``bulk_actions.py``, are one route for pages and snippets alike.
 
 Wagtail's own page permissions (each org's group holds page permissions over its
 own root, granted at provisioning) already stop a member editing a tree they have
@@ -32,11 +34,14 @@ institutions, and a superuser who belongs to all of them, still see exactly one
 organisation's pages on one organisation's host.
 """
 
+from django.apps import apps
 from django.conf import settings
 from django.contrib.auth import get_user_model
 from django.http import Http404
 from django.urls import Resolver404, resolve
 from wagtail.admin.views.pages.search import SearchView
+from wagtail.admin.views.pages.usage import ContentTypeUseView
+from wagtail.admin.views.workflows import WorkflowUsageView
 from wagtail.models import Page, PageLogEntry, Site
 
 from .access import require_active_org
@@ -47,16 +52,22 @@ from .access import require_active_org
 PAGE_ID_URL_KWARGS = frozenset(
     {
         "page_id",
+        "page_pk",
         "parent_page_id",
         "page_to_move_id",
         "destination_id",
     }
 )
 
-#: The bulk-action route, the one page surface that names its pages in the query
-#: string instead of the path (``/admin/bulk/wagtailcore/page/delete/?id=…``).
-BULK_ACTION_URL_NAME = "wagtail_bulk_action"
-BULK_ACTION_ID_PARAM = "id"
+#: The namespace of Wagtail's page routes. A route under it that names its page
+#: by position rather than by a kwarg names it first (comparing revisions does).
+PAGE_ROUTES_NAMESPACE = "wagtailadmin_pages"
+
+#: Form fields by which a page route is told where to put its page.
+PAGE_ID_FORM_FIELDS = frozenset({"new_parent_page", "parent_page"})
+
+#: The page chooser's route that takes the chosen pages from the query string.
+CHOSEN_PAGES_URL_NAME = "wagtailadmin_choose_page_chosen_multiple"
 
 #: Routes that may name the tree's own root node. Listing it is how a superuser's
 #: explorer starts and how the chooser browses in — and what it *contains* is
@@ -216,8 +227,45 @@ class OrgScopedPageSearchView(SearchView):
         return super().annotate_queryset(scope_pages(self.request, pages))
 
 
+def page_type_or_404(app_name, model_name):
+    """The page type a path names, or a 404 when it names nothing or something that is no page."""
+    try:
+        model = apps.get_model(app_name, model_name)
+    except LookupError as e:
+        raise Http404 from e
+    if not issubclass(model, Page):
+        raise Http404("Not a page type.")
+    return model
+
+
+class OrgScopedPageTypeUseView(ContentTypeUseView):
+    """The pages of one type, narrowed to this organisation's tree.
+
+    Linked from the page types usage report. Like page search it runs no hook,
+    and its route is claimed in ``config/urls.py`` for the same reason.
+    """
+
+    def get(self, request, *, content_type_app_name, content_type_model_name):
+        page_type_or_404(content_type_app_name, content_type_model_name)
+        return super().get(
+            request,
+            content_type_app_name=content_type_app_name,
+            content_type_model_name=content_type_model_name,
+        )
+
+    def get_base_queryset(self):
+        return scope_pages(self.request, super().get_base_queryset())
+
+
+class OrgScopedWorkflowUsageView(WorkflowUsageView):
+    """The pages a workflow applies to, narrowed to this organisation's tree."""
+
+    def get_base_queryset(self):
+        return scope_pages(self.request, super().get_base_queryset())
+
+
 class OrgPageTreeMiddleware:
-    """Refuses an admin URL that names a page outside this organisation's tree.
+    """Refuses an admin request that names a page outside this organisation's tree.
 
     Must run after :class:`OrganisationMiddleware`, which is what put
     ``active_org`` on the request.
@@ -245,8 +293,8 @@ class OrgPageTreeMiddleware:
             match = resolve(request.path_info)
         except Resolver404:
             return
-        ids = {value for name, value in match.kwargs.items() if name in PAGE_ID_URL_KWARGS and value is not None}
-        ids |= _bulk_action_page_ids(request, match)
+        _refuse_a_type_that_is_no_page(match)
+        ids = _named_page_ids(request, match)
         if not ids:
             return
 
@@ -259,17 +307,31 @@ class OrgPageTreeMiddleware:
         # Ids that matched no page are left to the view, which 404s them itself.
 
 
-def _bulk_action_page_ids(request, match):
-    """The pages a bulk action was asked to act on, named in its query string.
+def _refuse_a_type_that_is_no_page(match):
+    """Refuses a page route whose path names a model that is not a page type.
 
-    The one page route that does not carry its subjects in the path — deleting,
-    moving or publishing several pages at once posts to
-    ``/admin/bulk/wagtailcore/page/<action>/`` with ``?id=`` repeated. Without
-    this the whole bulk surface would sit outside the guard, and outside the URL
-    sweep that generates its targets from path kwargs.
+    Wagtail's preview of a page being added builds whatever model the path names, and
+    fails with a server error on one that has no place in the tree.
     """
-    if match.url_name != BULK_ACTION_URL_NAME:
-        return set()
-    if match.kwargs.get("model_name", "").lower() != "page":
-        return set()
-    return {value for value in request.GET.getlist(BULK_ACTION_ID_PARAM) if value.isdigit()}
+    if PAGE_ROUTES_NAMESPACE not in match.namespaces or "content_type_model_name" not in match.kwargs:
+        return
+    page_type_or_404(match.kwargs["content_type_app_name"], match.kwargs["content_type_model_name"])
+
+
+def _named_page_ids(request, match):
+    """Every page id the request carries: in its path, its query or its form."""
+    ids = [value for name, value in match.kwargs.items() if name in PAGE_ID_URL_KWARGS]
+    if PAGE_ROUTES_NAMESPACE in match.namespaces:
+        ids += match.args[:1]
+        ids += [value for name in PAGE_ID_FORM_FIELDS for value in request.POST.getlist(name)]
+    if match.url_name == CHOSEN_PAGES_URL_NAME:
+        ids += request.GET.getlist("id")
+    return {pk for pk in map(_as_pk, ids) if pk is not None}
+
+
+def _as_pk(value):
+    """``value`` as Django would read it into an id, or ``None``: it names no page, and the view says so."""
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None

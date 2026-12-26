@@ -60,7 +60,7 @@
     {% elif health.total %}
         <p class="gr-panel__band gr-feed-health__clear">{% icon name="check" %}{% trans "No feed needs attention." %}</p>
     {% else %}
-        <p class="gr-panel__band gr-feed-health__clear gr-feed-health__clear--none">{% trans "No feeds yet." %} <a href="{% url 'add_data' %}">{% trans "Add your first feed" %}</a></p>
+        <p class="gr-panel__band gr-feed-health__clear gr-feed-health__clear--none">{% trans "No feeds yet." %}{% if may_add %} <a href="{% url 'add_data' %}">{% trans "Add your first feed" %}</a>{% endif %}</p>
     {% endif %}
 
     {% if health.orphans %}

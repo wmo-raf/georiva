@@ -12,26 +12,39 @@ of ours, and that takes it out of the Mirror's Jurisdiction for good.
 The Upstream is the fake, and our storage a writer that keeps what it is given.
 """
 
+import shutil
+import tempfile
+from pathlib import Path
 from unittest import mock
 
 import numpy
+import rasterio
 from django.core.cache import cache
 from django.db import connection
-from django.test import TestCase
+from django.test import TestCase, override_settings
 from django.urls import reverse
 from django_redis import get_redis_connection
+from rasterio.crs import CRS
+from rasterio.enums import ColorInterp
+from rasterio.io import MemoryFile
+from rasterio.transform import Affine
+from rasterio.warp import transform_bounds
 from wagtail import hooks
 
+from georiva.core import values
 from georiva.core.models import Asset, Item
 from georiva.core.storage.asset_location import AssetLocation
+from georiva.formats.tests.published import FolderBucket, place, place_in
 from georiva.harvest import tasks
 from georiva.harvest.materialize import (
+    CHANGED,
     LEFT,
     MATERIALIZE_CLAIM,
     MATERIALIZE_CLAIM_LONGEST,
     MATERIALIZE_LANE_LEASE,
     MATERIALIZED,
     NOT_DUE,
+    PAUSED,
     REFUSED,
     UNREACHABLE,
     UNRESOLVED_MARK,
@@ -42,10 +55,20 @@ from georiva.harvest.materialize import (
     refusals,
 )
 from georiva.harvest.upstream import UpstreamAsset
+from georiva.ingestion.asset_writer import AssetWriter
 from georiva.ingestion.constants import GEORIVA_AFTER_SAVE_ASSET
+from georiva.ingestion.materialization import AssetMaterializer
 from georiva.organisations.testing import make_organisation
 
-from .support import ASSET_HOST, HarvestFeedMixin, RemoteCollectionMixin, day, rain_href, stamp
+from .support import (
+    ASSET_HOST,
+    HarvestFeedMixin,
+    RemoteCollectionMixin,
+    assert_its_version_is_published,
+    day,
+    rain_href,
+    stamp,
+)
 
 
 class KeptBucket:
@@ -83,7 +106,17 @@ class KeptWriter:
         self.versions: dict[str, int] = {}
         self.bucket = KeptBucket(self.written, self.versions)
 
-    def write_cog(self, data, output_path, bounds, crs="EPSG:4326", nodata=None):
+    def write_cog(
+        self,
+        data,
+        output_path,
+        bounds,
+        crs="EPSG:4326",
+        nodata=None,
+        overview_resampling="average",
+        before_put=lambda: None,
+    ):
+        before_put()
         self.depths.append(len(connection.savepoint_ids))
         self.written[output_path] = numpy.array(data)
         self.nodata[output_path] = nodata
@@ -321,6 +354,19 @@ class AFeedMaterializesOneAssetAtATimeTests(MaterializeMixin, TestCase):
 
         self.assertEqual(self.sent, [self.asset_on(3).pk])
 
+    def test_a_task_whose_worker_is_stopped_keeps_the_lane_for_its_message(self):
+        """It goes back to the queue: sent on as well, the feed would have two in its lane."""
+        self.harvest()
+        stopped = self.sent[0]
+
+        with mock.patch("georiva.harvest.materialize.materialize", side_effect=SystemExit):
+            with self.assertRaises(SystemExit):
+                self.materialize_sent()
+        self.assertEqual(self.sent, [])
+
+        self.assertEqual(self.run_in_lane(stopped, self.lanes[stopped]), MATERIALIZED)
+        self.assertEqual(self.sent, [self.asset_on(3).pk])
+
     def test_a_harvest_that_could_not_send_closes_the_lane_it_opened(self):
         with mock.patch("georiva.harvest.materialize._send_next", side_effect=RuntimeError("database went away")):
             self.harvest()
@@ -329,6 +375,17 @@ class AFeedMaterializesOneAssetAtATimeTests(MaterializeMixin, TestCase):
         self.harvest()
 
         self.assertEqual(self.sent, [self.asset_on(4).pk])
+
+    def test_a_lane_that_could_not_be_passed_on_is_opened_by_the_next_harvest(self):
+        """Left taken, it would keep every harvest from sending anything until its lease lapsed (#1077)."""
+        self.harvest()
+        with mock.patch("georiva.harvest.materialize._send_next", side_effect=RuntimeError("database went away")):
+            self.assertEqual(self.materialize_sent(), [MATERIALIZED])
+        self.assertEqual(self.sent, [])
+
+        self.harvest()
+
+        self.assertEqual(self.sent, [self.asset_on(3).pk])
 
     def test_a_task_sent_without_a_lane_sends_nothing_on(self):
         """One sent before lanes existed, still on the queue as they are deployed."""
@@ -346,6 +403,90 @@ class AFeedMaterializesOneAssetAtATimeTests(MaterializeMixin, TestCase):
         self.harvest()
 
         self.assertEqual(self.sent, [Asset.objects.get(harvested_by_id=self.feed.pk, item__time=day(4)).pk])
+
+
+class APausedFeedMakesNoLocalCopiesTests(MaterializeMixin, TestCase):
+    """Pausing a feed stops its local copies too; they carry on once it is active again (#1077)."""
+
+    def setUp(self):
+        super().setUp()
+        self.feed.materialize_start = day(1)
+        self.feed.save()
+
+    def set_active(self, active):
+        self.feed.is_active = active
+        self.feed.save()
+
+    def test_an_asset_already_queued_is_not_fetched_and_nothing_is_sent_after_it(self):
+        self.harvest()
+        self.set_active(False)
+
+        self.assertEqual(self.materialize_sent(), [PAUSED])
+
+        self.assertEqual(self.upstream.fetched, [])
+        self.assertEqual(self.writer.written, {})
+        self.assertTrue(self.asset_on(4).location.is_remote)
+        self.assertEqual(self.sent, [])
+
+    def test_a_feed_paused_while_an_asset_is_fetched_sends_nothing_after_it(self):
+        self.harvest()
+        fetch = self.upstream.fetch_asset
+
+        def paused_meanwhile(href, dest, *, addresses):
+            self.set_active(False)
+            return fetch(href, dest, addresses=addresses)
+
+        with mock.patch.object(self.upstream, "fetch_asset", side_effect=paused_meanwhile):
+            self.materialize_sent()
+
+        self.assertEqual(self.sent, [])
+
+    def test_an_operators_own_run_of_a_paused_feed_sends_nothing(self):
+        self.set_active(False)
+
+        self.harvest()
+
+        self.assertEqual(self.sent, [])
+        self.assertTrue(self.asset_on(4).location.is_remote)
+
+    def test_the_copies_carry_on_once_the_feed_is_active_again(self):
+        """At its next harvest, the asset that was queued as it was paused first: neither the
+        feed's lane nor that asset's claim is left taken."""
+        self.harvest()
+        self.set_active(False)
+        self.materialize_sent()
+        self.set_active(True)
+
+        self.harvest()
+
+        self.assertEqual(self.drain(), [self.asset_on(n).pk for n in (4, 3, 2, 1)])
+        self.assertFalse(Asset.objects.filter(item__collection=self.feed.collection, href__startswith="https").exists())
+
+
+class ACopyThatFailedTests(MaterializeMixin, TestCase):
+    """The asset is still drawn from its Upstream, whatever became of our object: the tile server goes by the version
+    of that data again (#1080)."""
+
+    def setUp(self):
+        super().setUp()
+        self.harvest()
+
+    def fails(self):
+        with self.assertRaises(OSError):
+            self.materialize(self.asset_on(4).pk)
+        assert_its_version_is_published(self, self.asset_on(4))
+
+    def test_as_it_was_put_in_storage(self):
+        def lost(*args, before_put, **kwargs):
+            before_put()
+            raise OSError
+
+        self.writer.write_cog = lost
+        self.fails()
+
+    def test_as_its_row_was_rewritten(self):
+        with mock.patch.object(AssetMaterializer, "record_cog", side_effect=OSError):
+            self.fails()
 
 
 class AMaterializedAssetIsTheSameAssetMadeLocalTests(MaterializeMixin, TestCase):
@@ -451,6 +592,307 @@ class AMaterializedCopyHoldsWhatTheUpstreamFileHeldTests(MaterializeMixin, TestC
         self.copy_of(data)
 
         self.assertEqual((self.asset.stats_min, self.asset.stats_max), (18, 73))
+
+
+class TheCopyHoldsRealValuesTests(MaterializeMixin, TestCase):
+    """A packed file (integers with a scale and an offset) is saved as the values it stands for, and a
+    file's mask becomes nodata, so every reader finds the same values in the copy (#1077)."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.enterContext(override_settings(GEORIVA_TEMP_DIR=str(self.root)))
+        self.writer = AssetWriter(FolderBucket(self.root / "assets"))
+
+    def copy_of(self, *bands, scales=None, offsets=None, nodata=None, valid=None, colorinterp=None):
+        """The materialized asset of a file holding ``bands`` as stored; ``valid`` is its internal mask."""
+        bands = numpy.stack(bands)
+        self.file = self.root / "upstream.tif"
+        with (
+            rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True),
+            rasterio.open(
+                self.file,
+                "w",
+                driver="GTiff",
+                width=bands.shape[2],
+                height=bands.shape[1],
+                count=len(bands),
+                dtype=bands.dtype,
+                crs="EPSG:4326",
+                nodata=nodata,
+                transform=Affine(1, 0, 33, 0, -1, 5),
+            ) as out,
+        ):
+            if colorinterp:
+                out.colorinterp = colorinterp
+            out.write(bands)
+            if scales:
+                out.scales, out.offsets = scales, offsets
+            if valid is not None:
+                out.write_mask(valid)
+        self.upstream.files[rain_href(3)] = self.file.read_bytes()
+        self.harvest()
+        asset = self.asset_on(3)
+        self.assertEqual(self.materialize(asset.pk), MATERIALIZED)
+        asset.refresh_from_db()
+        return asset
+
+    def opened(self, asset):
+        return rasterio.open(self.root / "assets" / asset.href)
+
+    def field(self, path):
+        """What the platform's own value reader finds in the file at ``path``."""
+        with mock.patch.object(AssetLocation, "open_raster", lambda location: rasterio.open(path)):
+            return values.field(AssetLocation("https://data.upstream.example/rain.tif", Asset.Format.COG)).data
+
+    def test_a_packed_file_is_saved_as_the_values_it_stands_for(self):
+        packed = numpy.full((10, 9), 2500, dtype="int16")
+        packed[0, 0], packed[0, 1] = -9999, 100
+
+        asset = self.copy_of(packed, scales=(0.01,), offsets=(5.0,), nodata=-9999)
+
+        with self.opened(asset) as src:
+            self.assertEqual((src.scales, src.offsets), ((1.0,), (0.0,)))
+            copied = src.read(1, masked=True)
+        # The cell without data stays without: it is not -9999 scaled into a value.
+        self.assertTrue(copied.mask[0, 0])
+        self.assertEqual(copied.mask.sum(), 1)
+        self.assertAlmostEqual(float(copied[0, 1]), 6.0, places=5)
+        self.assertAlmostEqual(float(copied[5, 5]), 30.0, places=5)
+        self.assertAlmostEqual(asset.stats_min, 6.0, places=5)
+        self.assertAlmostEqual(asset.stats_max, 30.0, places=5)
+
+    def test_the_copy_reads_as_the_remote_file_did(self):
+        packed = numpy.arange(90, dtype="int16").reshape(10, 9)
+
+        asset = self.copy_of(packed, scales=(0.1,), offsets=(-20.0,), nodata=0)
+
+        remote, local = self.field(self.file), self.field(self.root / "assets" / asset.href)
+        self.assertAlmostEqual(float(remote[0, 5]), -19.5, places=5)
+        numpy.testing.assert_allclose(local, remote, atol=1e-5)
+
+    def test_each_band_is_scaled_by_its_own(self):
+        asset = self.copy_of(
+            numpy.full((10, 9), 100, dtype="int16"),
+            numpy.full((10, 9), 100, dtype="int16"),
+            scales=(1.0, 0.5),
+            offsets=(0.0, 3.0),
+        )
+
+        with self.opened(asset) as src:
+            self.assertEqual([float(band[0, 0]) for band in src.read()], [100.0, 53.0])
+
+    def test_large_packed_integers_keep_their_digits(self):
+        asset = self.copy_of(numpy.full((10, 9), 123_456_789, dtype="int32"), scales=(0.001,), offsets=(0.0,))
+
+        with self.opened(asset) as src:
+            self.assertAlmostEqual(float(src.read(1)[0, 0]), 123456.789, places=6)
+
+    def test_cells_an_internal_mask_hides_hold_no_value(self):
+        # 0 is a value here, so nothing but the mask says which cells have none.
+        data = numpy.zeros((10, 9), dtype="uint8")
+        data[5:], data[:2] = 40, 99
+        valid = numpy.ones((10, 9), dtype=bool)
+        valid[:2] = False
+
+        asset = self.copy_of(data, valid=valid)
+
+        numpy.testing.assert_array_equal(numpy.isnan(self.field(self.root / "assets" / asset.href)), ~valid)
+        self.assertEqual((asset.stats_min, asset.stats_max), (0, 40))
+
+    def test_cells_a_mask_hides_are_given_the_nodata_the_file_declares(self):
+        data = numpy.full((10, 9), 40, dtype="int16")
+        valid = numpy.ones((10, 9), dtype=bool)
+        valid[:2] = False
+        data[9, 8] = -1
+
+        asset = self.copy_of(data, nodata=-1, valid=valid)
+
+        with self.opened(asset) as src:
+            self.assertEqual((src.dtypes[0], src.nodata), ("int16", -1))
+            self.assertTrue((src.read(1)[:2] == -1).all())
+            self.assertEqual((src.read(1) == 40).sum(), 71)
+
+    def test_a_masked_packed_file(self):
+        data = numpy.full((10, 9), 2500, dtype="int16")
+        valid = numpy.ones((10, 9), dtype=bool)
+        valid[:2] = False
+
+        asset = self.copy_of(data, scales=(0.01,), offsets=(0.0,), valid=valid)
+
+        copied = self.field(self.root / "assets" / asset.href)
+        self.assertTrue(numpy.isnan(copied[:2]).all())
+        numpy.testing.assert_allclose(copied[2:], 25.0)
+
+    def test_cells_an_alpha_band_makes_transparent_hold_no_value(self):
+        self.assert_alpha_hides("uint8")
+
+    def test_cells_an_alpha_band_of_floats_makes_transparent_hold_no_value(self):
+        # GDAL makes no mask of this one.
+        self.assert_alpha_hides("float32")
+
+    def assert_alpha_hides(self, dtype):
+        data = numpy.full((10, 9), 40, dtype=dtype)
+        alpha = numpy.full((10, 9), 255, dtype=dtype)
+        alpha[:2] = 0
+
+        asset = self.copy_of(data, alpha, colorinterp=(ColorInterp.gray, ColorInterp.alpha))
+
+        copied = self.field(self.root / "assets" / asset.href)
+        self.assertTrue(numpy.isnan(copied[:2]).all())
+        self.assertTrue((copied[2:] == 40).all())
+
+
+class ASouthUpUpstreamFileIsKeptTheRightWayUpTests(MaterializeMixin, TestCase):
+    """A file whose first row is its southernmost is copied north up, over the
+    same box, every band (#1074, bug 7)."""
+
+    def test_each_cell_of_the_copy_holds_its_own_place(self):
+        root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, root, ignore_errors=True)
+        self.enterContext(override_settings(GEORIVA_TEMP_DIR=str(root)))
+        self.writer = AssetWriter(FolderBucket(root / "assets"))
+        lats, lons = numpy.arange(-9.5, 10.0), numpy.arange(20.5, 50.0)
+        bands = numpy.stack([place(lats, lons), -place(lats, lons)])
+        with MemoryFile() as file:
+            with file.open(
+                driver="GTiff",
+                width=30,
+                height=20,
+                count=2,
+                dtype="float32",
+                crs="EPSG:4326",
+                transform=Affine(1, 0, 20, 0, 1, -10),
+            ) as out:
+                out.write(bands)
+            self.upstream.files[rain_href(3)] = file.read()
+        self.harvest()
+        asset = self.asset_on(3)
+
+        self.assertEqual(self.materialize(asset.pk), MATERIALIZED)
+
+        asset.refresh_from_db()
+        with rasterio.open(root / "assets" / asset.href) as src:
+            self.assertEqual(src.transform[:6], (1, 0, 20, 0, -1, 10))
+            numpy.testing.assert_array_equal(src.read(), bands[:, ::-1])
+
+
+class TheCopyIsPlacedAsTheUpstreamFileIsTests(MaterializeMixin, TestCase):
+    """A copy differs from the Remote file in nothing but the href: its CRS and the edges of its cells too
+    (#1074, bug 10). Only the Collection's extent is in longitude and latitude."""
+
+    def setUp(self):
+        super().setUp()
+        self.root = Path(tempfile.mkdtemp())
+        self.addCleanup(shutil.rmtree, self.root, ignore_errors=True)
+        self.enterContext(override_settings(GEORIVA_TEMP_DIR=str(self.root)))
+        self.writer = AssetWriter(FolderBucket(self.root / "assets"))
+
+    def upstream_file(self, crs, transform, height, width):
+        """Cells holding their own place, wherever ``crs`` puts them."""
+        ys = transform.f + (numpy.arange(height) + 0.5) * transform.e
+        xs = transform.c + (numpy.arange(width) + 0.5) * transform.a
+        data = place_in(crs or "EPSG:4326", ys, xs)
+        with MemoryFile() as file:
+            with file.open(
+                driver="GTiff", width=width, height=height, count=1, dtype="float32", crs=crs, transform=transform
+            ) as out:
+                out.write(data, 1)
+            self.upstream.files[rain_href(3)] = file.read()
+        return data
+
+    def assert_copied(self, crs, transform, height, width, extent):
+        data = self.upstream_file(crs, transform, height, width)
+        self.harvest()
+        asset = self.asset_on(3)
+        collection = asset.item.collection
+        type(collection).objects.filter(pk=collection.pk).update(bounds=None)
+
+        self.assertEqual(self.materialize(asset.pk), MATERIALIZED)
+
+        asset.refresh_from_db()
+        with rasterio.open(self.root / "assets" / asset.href) as src:
+            self.assertEqual(src.crs, CRS.from_user_input(crs))
+            numpy.testing.assert_allclose(src.transform[:6], transform[:6], rtol=1e-12)
+            numpy.testing.assert_array_equal(src.read(1), data)
+        self.assertEqual(asset.item.crs, crs)
+        collection.refresh_from_db()
+        numpy.testing.assert_allclose(collection.bounds, extent, atol=1e-6)
+
+    def test_a_projected_file(self):
+        # The equal-area grid of an Africa-wide product, 50 km cells.
+        transform = Affine(50_000, 0, -2_000_000, 0, -50_000, 4_500_000)
+        extent = transform_bounds("EPSG:6933", "EPSG:4326", -2_000_000, -4_000_000, 5_000_000, 4_500_000)
+
+        self.assert_copied("EPSG:6933", transform, 170, 140, extent)
+
+    def test_a_file_on_0_to_360(self):
+        self.assert_copied("EPSG:4326", Affine(2.5, 0, 0, 0, -2.5, 90), 72, 144, [-180, -90, 180, 90])
+
+    def test_a_global_file_with_cells_centred_on_the_poles(self):
+        self.assert_copied("EPSG:4326", Affine(2.5, 0, -181.25, 0, -2.5, 91.25), 73, 144, [-180, -90, 178.75, 90])
+
+    def test_copies_on_two_grids_in_one_item_each_say_their_own(self):
+        """A projected file beside one in degrees, of one upstream item (#1074)."""
+        self.map_variable("humidity", "humidity")
+        rain, humidity = rain_href(3), rain_href(3).replace(".tif", "-humidity.tif")
+        self.upstream.items = [item for item in self.upstream.items if item.datetime != day(3)]
+        self.upstream.add_item(day(3), {"rainfall": rain, "humidity": humidity}, crs="EPSG:4326")
+        self.upstream_file("EPSG:6933", Affine(50_000, 0, 3_000_000, 0, -50_000, 1_000_000), 20, 30)
+        projected = self.upstream.files.pop(rain)
+        degrees = self.upstream_file("EPSG:4326", Affine(1, 0, 33, 0, -1, 5), 10, 9)
+        self.upstream.files[humidity] = projected
+        self.harvest()
+        item = Item.objects.get(time=day(3))
+        stated = item.bounds
+
+        by_slug = {asset.variable.slug: asset for asset in item.assets.select_related("variable")}
+        self.assertIsNone(by_slug["rain"].grid)  # Remote: its own file says it
+        self.assertEqual(self.materialize(by_slug["rain"].pk), MATERIALIZED)
+        item.refresh_from_db()
+        self.assertEqual((item.crs, item.bounds, item.width), ("EPSG:4326", stated, None))
+        self.assertEqual(self.materialize(by_slug["humidity"].pk), MATERIALIZED)
+
+        item.refresh_from_db()
+        for asset in item.assets.select_related("variable"):
+            with rasterio.open(self.root / "assets" / asset.href) as src:
+                self.assertEqual(asset.raster_bounds, list(src.bounds))
+                self.assertEqual((asset.crs, asset.width, asset.height), (src.crs.to_string(), src.width, src.height))
+                if asset.variable.slug == "rain":
+                    numpy.testing.assert_array_equal(src.read(1), degrees)
+        self.assertEqual((item.crs, item.width, item.raster_bounds), ("", None, None))
+        humid = item.assets.get(variable__slug="humidity").extent
+        # What the Upstream stated of the item stands, widened to what its files turned out to cover.
+        both = [*map(min, stated[:2], humid[:2]), *map(max, stated[2:], humid[2:])]
+        self.assertEqual(item.bounds, both)
+        self.assertLess(humid[0], stated[0])
+
+    def test_an_item_moved_upstream_goes_on_covering_the_copy(self):
+        self.map_variable("humidity", "humidity")
+        item = next(item for item in self.upstream.items if item.datetime == day(3))
+        self.upstream.items.remove(item)
+        assets = {"rainfall": rain_href(3), "humidity": rain_href(3).replace(".tif", "-humidity.tif")}
+        self.upstream.add_item(day(3), assets, updated=day(20))
+        self.upstream_file("EPSG:4326", Affine(1, 0, 33, 0, -1, 5), 10, 9)
+        self.harvest()
+        self.assertEqual(self.materialize(self.asset_on(3).pk), MATERIALIZED)
+
+        self.upstream.items = [item for item in self.upstream.items if item.datetime != day(3)]
+        self.upstream.add_item(day(3), assets, updated=day(21), bbox=[36.0, 0.0, 45.0, 2.0], crs="EPSG:32737")
+        self.harvest()
+
+        item = Item.objects.get(time=day(3))
+        self.assertEqual(item.bounds, [33.0, -5.0, 45.0, 5.0])
+        self.assertEqual(item.crs, "EPSG:4326")  # of the one file that was read
+
+    def test_a_file_in_metres_that_says_no_crs_is_left_remote(self):
+        self.upstream_file(None, Affine(50_000, 0, 200_000, 0, -50_000, 4_500_000), 10, 10)
+        self.harvest()
+
+        self.assertEqual(self.materialize(self.asset_on(3).pk), UNREACHABLE)
+
+        self.assertTrue(self.asset_on(3).location.is_remote)
 
 
 class AMaterializedAssetKeepsItsUpstreamAsHistoryTests(MaterializeMixin, TestCase):
@@ -743,11 +1185,11 @@ class AMarkAndAHarvestWriteTheRowWithoutLosingEachOthersFieldsTests(MaterializeM
 
         resync = _Jurisdiction.resync
 
-        def refused_meanwhile(jurisdiction, mine, asset, item):
+        def refused_meanwhile(jurisdiction, mine, asset, item, key):
             self.upstream.addresses["stac.upstream.example"] = ["10.0.0.7"]
             self.materialize(self.asset.pk)
             del self.upstream.addresses["stac.upstream.example"]
-            return resync(jurisdiction, mine, asset, item)
+            return resync(jurisdiction, mine, asset, item, key)
 
         self.upstream.items = [item for item in self.upstream.items if item.datetime != day(3)]
         self.upstream.add_item(day(3), {"rainfall": rain_href(3)}, updated=day(10))
@@ -865,6 +1307,59 @@ class OnlyWhatIsStillDueIsMaterializedTests(MaterializeMixin, TestCase):
         self.assertEqual(self.materialize(self.asset.pk), MATERIALIZED)
 
         self.assertEqual(self.writer.depths, [depth])
+
+
+class AnAssetRepublishedWhileItsBytesAreFetchedTests(MaterializeMixin, TestCase):
+    """A harvest re-syncs an asset while its file is being fetched: the bytes in hand are the
+    superseded file's, and are not kept as the new one's (#1077)."""
+
+    FINAL = f"{ASSET_HOST}/final/rain.tif"
+
+    def setUp(self):
+        super().setUp()
+        self.upstream.rasters[rain_href(4)] = numpy.full((8, 8), 1.0, dtype="float32")
+        self.publish(rain_href(4), updated=day(10))
+        self.harvest()
+        self.asset = self.asset_on(4)
+
+    def publish(self, href, updated):
+        self.upstream.drop_item(day(4))
+        self.upstream.add_item(day(4), {"rainfall": href}, updated=updated)
+
+    def republished_during_the_fetch(self, href):
+        """Run the queued asset, its item republished at `href` and harvested again once the old bytes are read."""
+        fetch = self.upstream.fetch_asset
+
+        def fetched_then_republished(old_href, dest, *, addresses):
+            fetch(old_href, dest, addresses=addresses)
+            self.upstream.rasters[href] = numpy.full((8, 8), 2.0, dtype="float32")
+            self.publish(href, updated=day(20))
+            self.harvest()
+
+        with mock.patch.object(self.upstream, "fetch_asset", side_effect=fetched_then_republished):
+            return self.materialize_sent()
+
+    def assert_stands_down_and_is_fetched_again(self, href):
+        self.assertEqual(self.republished_during_the_fetch(href), [CHANGED])
+
+        self.asset.refresh_from_db()
+        self.assertEqual(self.asset.href, href)
+        self.assertEqual(self.writer.written, {}, "the superseded copy is left behind")
+        self.assertEqual(self.sent, [self.asset.pk], "still due, and the newest: it is the next one sent")
+
+        self.assertEqual(self.materialize_sent(), [MATERIALIZED])
+        self.asset.refresh_from_db()
+        self.assertFalse(self.asset.location.is_remote)
+        self.assertEqual(self.asset.stats_min, 2.0)
+        self.assertEqual(numpy.max(self.writer.written[self.asset.href]), 2.0)
+        self.assertEqual(self.asset.extra_fields["upstream"]["href"], href)
+        self.assertEqual(self.asset.extra_fields["upstream"]["updated"], day(20).isoformat())
+
+    def test_at_another_href(self):
+        self.assert_stands_down_and_is_fetched_again(self.FINAL)
+
+    def test_at_the_same_href(self):
+        self.assert_stands_down_and_is_fetched_again(rain_href(4))
 
 
 class ALocalAssetIsBookkeptAsAnyIngestedAssetTests(MaterializeMixin, TestCase):

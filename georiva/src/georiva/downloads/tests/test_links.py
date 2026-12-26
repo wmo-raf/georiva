@@ -171,3 +171,18 @@ class AdminPreviewLinksTests(GateTestCase):
         response = self.client.get(reverse("item_preview", args=[asset.item.pk]))
         self.assertContains(response, f'href="{download_gate_path(asset)}"')
         self.assertContains(response, f'href="{self.open_asset.url}"')
+
+
+class InactiveCollectionLinksTests(GateTestCase):
+    def test_an_inactive_collections_file_is_linked_through_the_gate_which_finds_it_only_once_active(self):
+        collection = self.open_asset.variable.collection
+        gate = download_gate_path(self.open_asset)
+        self.client.force_login(self.member)
+        Collection.objects.filter(pk=collection.pk).update(is_active=False)
+
+        self.assertEqual(Asset.objects.get(pk=self.open_asset.pk).url, gate)
+        self.assertEqual(self.client.get(gate).status_code, 404)
+
+        Collection.objects.filter(pk=collection.pk).update(is_active=True)
+        self.assertNotEqual(Asset.objects.get(pk=self.open_asset.pk).url, gate)
+        self.assertNotEqual(self.client.get(gate).status_code, 404)

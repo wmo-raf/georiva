@@ -21,7 +21,7 @@ register_snippet(RunIngestionViewSet)
 
 @hooks.register("register_admin_urls")
 def register_ingestion_urls():
-    from .activity_views import ingestion_activity_feed
+    from .activity_views import ingestion_activity_feed, ingestion_job_cancel
     from .run_views import file_ingestion_detail, file_ingestion_history, run_ingestion_detail, run_ingestion_history
     from .sse_views import ingestion_events_sse
 
@@ -39,6 +39,7 @@ def register_ingestion_urls():
             name="file_ingestion_detail",
         ),
         path("ingestion/activity/", ingestion_activity_feed, name="ingestion_activity_feed"),
+        path("ingestion/jobs/<int:job_id>/cancel/", ingestion_job_cancel, name="ingestion_job_cancel"),
         path("api/ingestion/events/", ingestion_events_sse, name="ingestion_events_sse"),
     ]
 
@@ -50,7 +51,7 @@ def register_ingestion_urls():
 @hooks.register("register_admin_urls")
 def register_push_feed_urls():
     from .add_from_sample import push_feed_add_sample, push_feed_add_sample_collections, push_feed_add_sample_scan
-    from .push_feed_tabs import push_feed_collections, push_feed_page, push_feed_senders
+    from .push_feed_tabs import push_feed_page, push_feed_senders, push_feed_settings_collections
     from .push_feed_views import (
         delivery_retry,
         georiva_push_download,
@@ -67,6 +68,7 @@ def register_push_feed_urls():
         push_feed_complete,
         push_feed_extract_times,
         push_feed_prepare,
+        push_feed_sign,
         push_feed_submit,
         push_feed_upload,
     )
@@ -93,10 +95,15 @@ def register_push_feed_urls():
         path("push-feeds/<int:pk>/", push_feed_page, name="push_feed_page"),
         path("push-feeds/<int:pk>/upload/", push_feed_upload, name="push_feed_upload"),
         path("push-feeds/<int:pk>/senders/", push_feed_senders, name="push_feed_senders"),
-        path("push-feeds/<int:pk>/collections/", push_feed_collections, name="push_feed_collections"),
+        path(
+            "push-feeds/<int:pk>/settings/collections/",
+            push_feed_settings_collections,
+            name="push_feed_settings_collections",
+        ),
         path("push-feeds/<int:pk>/extract-times/", push_feed_extract_times, name="push_feed_extract_times"),
         path("push-feeds/<int:pk>/submit/", push_feed_submit, name="push_feed_submit"),
         path("push-feeds/<int:pk>/prepare/", push_feed_prepare, name="push_feed_prepare"),
+        path("push-feeds/<int:pk>/sign/", push_feed_sign, name="push_feed_sign"),
         path("push-feeds/<int:pk>/complete/", push_feed_complete, name="push_feed_complete"),
         path("push-feeds/<int:pk>/deliveries/<int:delivery_pk>/retry/", delivery_retry, name="delivery_retry"),
         path("push-feeds/<int:pk>/senders/add/", push_sender_add, name="push_sender_add"),
@@ -129,10 +136,12 @@ def register_upload_wizard_urls():
 
 
 @hooks.register("register_permissions")
-def register_push_sender_permission():
+def register_push_feed_permissions():
+    """Who sets push feeds up, changes and runs them, and deletes them (``core/feed_permissions.py``);
+    and who manages their machine senders (ADR 0034 §4)."""
     from django.contrib.auth.models import Permission
 
     return Permission.objects.filter(
         content_type__app_label="georivaingestion",
-        codename="manage_push_senders",
+        codename__in=["add_pushfeed", "change_pushfeed", "delete_pushfeed", "manage_push_senders"],
     )

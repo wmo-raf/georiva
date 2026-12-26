@@ -11,13 +11,26 @@ import re
 #: override it from the environment.
 GDAL_DISABLE_READDIR_ON_OPEN = os.environ.setdefault("GDAL_DISABLE_READDIR_ON_OPEN", "EMPTY_DIR")
 
+
+def storage_login(environ) -> tuple[str, str]:
+    """The storage's access key and secret, the same the app settles on (``config/settings/base.py``).
+
+    Compose fills in the bundled storage's login for whichever of the two ``.env``
+    leaves out. Its password goes with its user only, so a key set without a secret
+    is left aside (#1085).
+    """
+    secret_key = environ.get("MINIO_SECRET_KEY", "")
+    if secret_key and secret_key == environ.get("MINIO_ROOT_PASSWORD"):
+        return environ.get("MINIO_ROOT_USER", ""), secret_key
+    return environ.get("MINIO_ACCESS_KEY", ""), secret_key
+
+
 #: Where our own COGs are read: the internal MinIO endpoint, signed with the
 #: credentials below (``app.assets``, ADR 0057 §6). A directory instead of a
 #: URL is read as files — what the test harness does.
 MINIO_HOST = os.getenv("MINIO_HOST", "http://georiva-minio:9000")
 MINIO_BUCKET_NAME = os.getenv("MINIO_BUCKET_NAME", "georiva-assets")
-MINIO_ACCESS_KEY = os.getenv("MINIO_ACCESS_KEY", "")
-MINIO_SECRET_KEY = os.getenv("MINIO_SECRET_KEY", "")
+MINIO_ACCESS_KEY, MINIO_SECRET_KEY = storage_login(os.environ)
 MINIO_REGION_NAME = os.getenv("MINIO_REGION_NAME", "us-east-1")
 REDIS_URL = os.getenv("REDIS_URL", "redis://georiva-redis:6379/0")
 DJANGO_BASE_URL = os.getenv("DJANGO_BASE_URL", "http://georiva:8000")
@@ -30,6 +43,11 @@ PALETTE_KEY_PREFIX = "georiva:palette"
 #: word. Spelled to match ``georiva/core/machine_plane/remote_assets.py``.
 REMOTE_ASSETS_KEY_PREFIX = "georiva:remote-assets"
 REMOTE_ASSETS_PUBLISHED_FIELD = "published"
+#: Where Django publishes the version of each timestep's data (#1080): one hash
+#: per variable. Spelled to match ``georiva/core/machine_plane/data_versions.py``.
+DATA_VERSIONS_KEY_PREFIX = "georiva:data-versions"
+#: In place of a version while a timestep's COG is being rewritten.
+DATA_BEING_REWRITTEN = "rewriting"
 #: Where Django says the stores it publishes have changed (#706): each worker
 #: listens, and reads the hashes again. Spelled to match ``STORES_CHANNEL`` in
 #: ``georiva/core/machine_plane/remote_assets.py``.

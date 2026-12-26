@@ -28,6 +28,11 @@ SET_LINE = re.compile(r"\s*(set(\s+-\S+)+(\s+\w+)?|exit\s+0)\s*")
 STAMP = "stamp"
 INSTALLED = "installed.json"
 
+#: Inside the site directory, a whole site directory of its own: ``deploy/deploy.sh`` installs a
+#: release's plugins there before it stops anything (#1085), and the run in ``up`` swaps it in.
+#: That script names it, ``STAMP`` and ``INSTALLED`` too: change both sides at once.
+PREPARED = ".prepared"
+
 #: The installer's last line. ``deploy/deploy.sh plugins`` restarts the backend
 #: only when it reads the first, so these are a contract: change both sides at once.
 INSTALLED_LINE = "install-plugins: installed"
@@ -175,10 +180,15 @@ def install(
         # would uninstall everything, so stop and say what happened.
         raise InstallError(f"{manifest} is a directory: create the file (cp plugins.toml.sample plugins.toml)")
     stamp = stamp_for(manifest, tag)
-    stamp_file = site / STAMP
     previous = _read_installed(site)
-    if not force and stamp_file.is_file() and stamp_file.read_text().strip() == stamp:
+    if not force and _is_stamped(site, stamp):
         return Result(installed=False, changes=_diff(previous, previous))
+
+    prepared = site / PREPARED
+    if not force and _is_stamped(prepared, stamp) and all((prepared / name).is_dir() for name in ("src", "lib")):
+        installed = _read_installed(prepared)
+        _go_live(prepared, site, installed, stamp)
+        return Result(installed=True, changes=_diff(previous, installed))
 
     # Built beside the live install and swapped in, so a failed run leaves the old one standing.
     staging = site / ".staging"
@@ -219,15 +229,26 @@ def install(
         shutil.rmtree(staging, ignore_errors=True)
         raise
 
+    _go_live(staging, site, installed, stamp)
+    return Result(installed=True, warnings=warnings, changes=_diff(previous, installed))
+
+
+def _is_stamped(site: Path, stamp: str) -> bool:
+    stamp_file = site / STAMP
+    return stamp_file.is_file() and stamp_file.read_text().strip() == stamp
+
+
+def _go_live(built: Path, site: Path, installed: dict, stamp: str) -> None:
+    """Swap ``built``'s ``src`` and ``lib`` into ``site``, and record what is now installed."""
     # Old aside, new in, old deleted: at no point is a directory missing for a service that is reading it.
     for name in ("src", "lib"):
         aside = site / f".old-{name}"
         shutil.rmtree(aside, ignore_errors=True)
         if (site / name).exists():
             (site / name).rename(aside)
-        (staging / name).rename(site / name)
+        (built / name).rename(site / name)
         shutil.rmtree(aside, ignore_errors=True)
-    shutil.rmtree(staging, ignore_errors=True)
     (site / INSTALLED).write_text(json.dumps(installed, indent=2, sort_keys=True) + "\n")
-    stamp_file.write_text(stamp + "\n")
-    return Result(installed=True, warnings=warnings, changes=_diff(previous, installed))
+    (site / STAMP).write_text(stamp + "\n")
+    shutil.rmtree(built, ignore_errors=True)
+    shutil.rmtree(site / PREPARED, ignore_errors=True)

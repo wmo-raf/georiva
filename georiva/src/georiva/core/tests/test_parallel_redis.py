@@ -18,6 +18,7 @@ from django_redis import get_redis_connection
 from georiva.config.test_runner import (
     REDIS_BLOCK_SIZE,
     check_redis_block,
+    forget_cached_jobs,
     redis_database,
     use_redis_database,
     worker_redis_url,
@@ -91,6 +92,22 @@ class UseRedisDatabaseTests(SimpleTestCase):
         raw = get_redis_connection("default")
         self.assertEqual(raw.connection_pool.connection_kwargs["db"], redis_database(self.other))
         self.assertTrue(any(b"parallel-redis-probe" in key for key in raw.keys("*parallel-redis-probe*")))
+
+    def test_job_states_an_earlier_run_cached_are_forgotten_and_nothing_else(self):
+        from task_ferry.models import JOB_CANCELLED, Job
+
+        use_redis_database(self.other)
+        stale = Job(id=987654321, state=JOB_CANCELLED)
+        stale._write_cache()
+        self.addCleanup(stale.clear_cache)
+        cache.set("parallel-redis-probe", "here", timeout=30)
+        self.addCleanup(cache.delete, "parallel-redis-probe")
+        self.assertTrue(Job(id=stale.id).is_cancelled)
+
+        forget_cached_jobs(self.other)
+
+        self.assertFalse(Job(id=stale.id).is_cancelled)
+        self.assertEqual(cache.get("parallel-redis-probe"), "here")
 
 
 class ThisProcessTests(SimpleTestCase):

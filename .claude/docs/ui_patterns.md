@@ -57,6 +57,7 @@ Four parts, top to bottom:
    - an **activity list**: outcome chips that count the whole set and filter it (`?outcome=`), then a listing table
      of When / Outcome / What happened / a figure, paginated (`?p=`) — `core/object_page/_activity_list.html` with
      `object_page.activity()`. `?day=YYYY-MM-DD` narrows it, chips too, to one UTC day, shown as a chip clearing it;
+     When is in UTC and says so, whatever the reader's time zone;
    - a **month calendar** of the same activity, behind a List | Calendar switch (`?view=calendar&month=YYYY-MM`,
      `_activity_views.html`): one square a day, its colour how the day went and its strength how busy it was against
      the schedule, a cross on a failed day and a dot on a mixed one; hovering says what the day held, clicking opens
@@ -65,7 +66,9 @@ Four parts, top to bottom:
      what a day holds is its caller's (a feed's: `core/views/feed_calendar.py`). Another calendar brings its own
      outcomes and their groups, not a new way of judging a day;
    - a grid of **cards**, one per thing it holds — `gr-object-cards` / `gr-object-card`, or
-     `core/object_page/_collection_cards.html` for collections;
+     `core/object_page/_collection_cards.html` for collections being set up (a feed's Collections step). A tab that only
+     shows them (a feed's Collections tab, `core/views/feed_collections.py`) links each to its page, and has one button
+     to where they are changed;
    - an **empty state** that says what would fill it (`gr-object-empty`).
 4. **Pages under a tab** — one run, a form, a confirmation — keep the header panel and the tab strip, with their tab
    marked current and the breadcrumbs running through it (`shell_context(..., trail=[...], title=...)`). The ⋯ menu
@@ -138,3 +141,8 @@ Creating something step by step, where each step's choices depend on the last. R
 Step pills along the top, one step per page with Back and Next, and a last step that saves everything together or
 nothing. A wizard creates; it is not used to change something that exists (that is Settings tabs). The three wizards
 each carry their own frame CSS today; a new wizard copies the Harvest one's frame (`wizard_base.html`).
+
+A wizard kept in the session is one wizard however many tabs it is open in. In the Harvest one a step's form says what it was opened on
+(`includes/wizard_page.html`), and the step refuses one sent after another tab moved on, says so, and shows the wizard
+as it now stands; a step that reads something slowly takes up the session again before it saves
+(`read_session_again`).

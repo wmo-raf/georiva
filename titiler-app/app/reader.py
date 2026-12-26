@@ -13,17 +13,21 @@ upstream store into memory and read from there (ADR 0044 §9).
 
 That is a fine thing to answer *not yet* to. What it must not do is make the
 answer permanent, which is what happens when GDAL is left to cache the failed
-lookup (see :mod:`app.vsicurl`). So a failed open is always followed by
+lookup (see :mod:`app.vsicurl`). Nor may a success be: a COG rewritten at its
+key is read again once Django says its data changed (:mod:`app.freshness`). So a failed open is always followed by
 dropping GDAL's memory of it, and the reader here is the one place that
 happens — it is the seam every route already shares.
 """
 
 import logging
 
+from rasterio._err import CPLE_BaseError
 from rasterio.errors import RasterioIOError
+from rio_tiler.constants import WGS84_CRS
+from rio_tiler.errors import PointOutsideBounds
 from rio_tiler.io import Reader
 
-from app import store, vsicurl
+from app import freshness, longitudes, store, vsicurl
 
 # Not merely a setting this module happens to read: no read below is correct
 # without it, because GDAL would otherwise cache a listing of the directory
@@ -81,15 +85,46 @@ class ResilientReader(Reader):
     *file property* — does this object exist, how big is it — which is settled
     at open; a range read that fails afterwards fails this request and leaves
     nothing behind to poison the next one.
+
+    What it reads are values: a file packed as integers with a scale and an
+    offset is read with them applied, after its missing cells are masked, as
+    Django's own reader (``core.values``) reads it (#1077). A file declaring
+    neither is read in its own dtype, as it is.
+
+    A map kept on longitudes 0..360 is read from 180 west, so a place west of
+    Greenwich is on it, and one that says no projection as latitudes and
+    longitudes (:mod:`app.longitudes`).
     """
 
     def __attrs_post_init__(self):
+        try:
+            self._prepare()
+        except BaseException:
+            # Nobody holds a reader that failed to open, to close it.
+            self._ctx_stack.close()
+            raise
+
+    def _prepare(self):
+        self._open()
+        view, self._from_180_west = self._ctx_stack.enter_context(longitudes.from_180_west(self.dataset))
+        if view is not None:
+            self.dataset = view
+            super().__attrs_post_init__()
+        if any(scale != 1.0 for scale in self.dataset.scales) or any(self.dataset.offsets):
+            # rio-tiler's own: every read made through this reader takes it.
+            self.options = {"unscale": True, **self.options}
+
+    def _open(self):
         if isinstance(self.input, store.StoreSlice):
             # Not a file: the field is read from the store, and what is
             # tiled is that field held in memory. Nothing for GDAL to cache.
             self.dataset = self._ctx_stack.enter_context(store.open_field(self.input))
             super().__attrs_post_init__()
             return
+
+        if isinstance(self.input, freshness.CogSource):
+            source, self.input = self.input, self.input.address
+            self._ctx_stack.enter_context(freshness.reading(source))
 
         try:
             super().__attrs_post_init__()
@@ -101,3 +136,15 @@ class ResilientReader(Reader):
             logger.warning("Retrying %s after a transient storage failure: %s", self.input, exc)
 
         super().__attrs_post_init__()
+
+    def point(self, lon, lat, coord_crs=WGS84_CRS, **kwargs):
+        # Laid out from 180 west, the cell centred on 180 is the first: its western half is just short of 180 east.
+        if self._from_180_west and coord_crs == WGS84_CRS and self.bounds[2] < lon <= 180:
+            lon -= 360
+        try:
+            return super().point(lon, lat, coord_crs=coord_crs, **kwargs)
+        except CPLE_BaseError as exc:
+            if "outside of projection domain" not in str(exc):
+                raise
+            # A satellite's grid has no coordinates for the far side of the Earth: the point is off the raster.
+            raise PointOutsideBounds(str(exc)) from exc

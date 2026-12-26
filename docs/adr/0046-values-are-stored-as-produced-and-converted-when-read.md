@@ -60,6 +60,13 @@ for — the Variable's served unit unless the reader names another.**
    dBZ), one pint cannot make (a rate to an amount), or one with `scale ≤ 0` is refused. A positive scale keeps every
    stored minimum a minimum and every ordering an ordering, which rules 14 and 15 depend on.
 
+   *Amended (#1079):* a unit may carry a factor, as CF and UDUNITS allow (`0.1 mm`, `1e-3 kg m-2`), and the factor is
+   part of the conversion: a raw 50 in `0.1 mm` is 5 mm. pint's `.units` drops it, so a symbol is read with
+   `StatedUnit.of`, which keeps the factor beside the unit; a temperature is scaled first and offset after
+   (215 in `0.1 degC` is 21.5 °C). `0.1 mm` is a unit of its own, never matched to `mm`, nor is a symbol whose letter
+   case is its size (`Mm`) matched to the other (`mm`). A factor that is not a positive number is no unit and is refused.
+   GRIB's `(0 - 1)` is a fraction, not a factor of −1.
+
 5. **The Variable stores its `scale` and `offset`**, recomputed on save from `source_unit → unit`. They are how
    readers outside Django apply the conversion — Martin's SQL, tile-config's clients — with arithmetic and no unit
    library. pint lives in Django only.
@@ -88,6 +95,9 @@ for — the Variable's served unit unless the reader names another.**
    unit only. An Upstream that declares none is asked for both, the source unit worded as describing the Upstream's
    bytes. The value range a sample read estimates is in the source unit, like every other stored number.
 
+   *Amended (#1077):* where the Upstream declares no unit, the range shown is in the unit the operator says its values
+   are in, whether left as read or typed over, and the page says so. It was taken to be in the served unit.
+
 ### Reading values
 
 10. **One read module in core, by asset, wherever its bytes are.** A local COG (a windowed read from our bucket), a
@@ -96,6 +106,14 @@ for — the Variable's served unit unless the reader names another.**
     a window, a point or area over time, a whole field. Each returns north-up float32 with NaN for nodata — the
     contract `processing/raster_io.read_north_up` holds today — in a stated unit. It sits beside
     `core/storage/asset_location.py`, which still answers *where*; this answers *what values*.
+
+    *Since #1077* a field kept on longitudes 0..360 is returned from 180 west, whichever kind of asset holds it
+    (ADR 0044 §9). The grid an Asset records stays its file's own cells, as STAC says them of the file; whoever sets
+    it beside values that were read asks for it as they are read (`asset.grid.as_read`). A cell a file's mask or alpha
+    band hides has no value (`formats/mask.py`, asked by ingestion too), so a file reads the same before and after a
+    harvest copies it (ADR 0042 §8). A place the
+    raster's projection does not reach has no value: a point is NaN, a window empty, and an area any part of which is
+    past it NaN.
 
 11. **The served unit by default; `in_unit` on request.** A reader that names `in_unit` gets `source_unit → in_unit`
     in one conversion, refused up front if rule 4 refuses it. A program with a contract of its own names its unit

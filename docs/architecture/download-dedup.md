@@ -3,11 +3,12 @@
 |             |            |
 |-------------|------------|
 | **Status**  | Current    |
-| **Version** | 1.1        |
-| **Date**    | 2026-12-14 |
+| **Version** | 1.2        |
+| **Date**    | 2026-12-24 |
 
 Version 1.1 rewrote sections 1–3 against the code as it stands: `FileIngestion`, `FetchRun` /
 `FetchedFile`, `run_data_feed_loader`, the sources bucket and org-first keys. The idea is unchanged.
+Version 1.2: a sibling's file is copied only when it was fetched by a request for the same content (#1076).
 
 ---
 
@@ -40,8 +41,8 @@ There are two reasons to attach multiple Collections to one DataFeed:
 2. **Deduplication** — when multiple Collections need the **same raw file**, the second collection
    copies from the first instead of re-downloading. This is the cross-collection dedup path.
 
-The dedup mechanism is filename-based. It only triggers when two Collections request a file with
-the **same name**. When files have different names (different URLs, different periods), each
+It only triggers when two Collections request a file with the **same name** and the **same content**
+([3.2](#32-tier-2--cross-collection-copy)). When files have different names (different URLs, different periods), each
 Collection downloads its own files independently — Tier 1 dedup still prevents re-downloads on
 repeated runs within the same collection, but no cross-collection copy occurs.
 
@@ -96,6 +97,19 @@ bucket** (`Loader._bucket`).
 expected for *this* collection. If it does, the request is skipped (`files_skipped`, its
 `FetchedFile` marked skipped, no I/O). This handles re-runs and idempotent scheduling.
 
+A file whose ingestion failed for good stays in the bucket. It does not count as held for ever: a download may have
+been cut short, or the provider may have corrected it. Its source is asked for it again a day after it failed, and then
+each time after as long as it has been failing (1, 2, 4, 8 days and so on), so a file that never gets better costs a
+handful of downloads. Each copy is ingested with all its attempts. A file with attempts left, or one an operator
+cancelled, is not downloaded again (`FileIngestion.may_be_fetched_again`).
+
+A file already ingested is no longer in the bucket, so a source that plans it again has it downloaded again. What was
+downloaded is then compared with what was ingested: a changed file is ingested, an unchanged one is deleted
+(`ingestion/rewrites.py`; [A file that comes again](../plugins/storage.md#a-file-that-comes-again)). The one
+exception is a run's retry: it leaves out what a later run of the collection has fetched since, by that run's
+`FetchedFile` rows (`FetchRun.retry_plan`). The Loader asks
+before it marks the file stored, so a model run published again is not closed on its old files as the fetch ends.
+
 ### 3.2 Tier 2 — Cross-Collection Copy
 
 If the file is not in the current collection, `Loader._find_existing_catalog_path()` checks
@@ -105,11 +119,25 @@ strategies are tried in order:
 1. **A `FileIngestion` query (fast, no storage I/O).** It looks for a row in the sources
    bucket, under the catalog's `{org}/{catalog}/` prefix, whose path ends in the filename and is
    not under this collection, with status `PENDING` or `PROCESSING`. `COMPLETED` is excluded
-   because `SourceFileManager.cleanup()` deletes a source file once it has ingested; a completed
+   because `SourceFileManager.settle()` deletes a source file once it has ingested; a completed
    row names a path that no longer exists.
 2. **A direct existence check (fallback).** For each other link in `collection_links`, it asks
    the sources bucket for `{org}/{catalog}/{sibling}/{filename}`. This catches a file that is in
-   storage with no `FileIngestion` row: a dropped event, or a consumer restart.
+   storage with no `FileIngestion` row: a dropped event, or a consumer restart. A sibling's copy whose
+   ingestion failed for good is left alone, and the file is downloaded.
+
+A file of the same name is not yet a match: a source may choose a file's content per collection. ECMWF
+IFS names a step's file the same for every collection and fetches only the GRIB messages each one
+needs. So the Loader compares the request that last fetched the sibling's file (`request_payload` on its
+`FetchedFile`) with its own, and goes on to the next sibling when they ask for different content:
+
+- **The fetch strategy fetches a file whole** (it declares `whole_file_param`, as `HTTPFetchStrategy` does with
+  `url` and `FTPFetchStrategy` with `remote_path`) and the source has no `post_process_fetched_file` of its own: the
+  two must name the same address. Which variables each collection reads of the file does not matter (ECMWF AIFS).
+- **Otherwise** the two requests must be equal in every part.
+
+A file with no such record (put there by hand, or its run deleted), or whose last fetch did not end as stored,
+is of unknown content and is downloaded.
 
 When a match is found, the Loader issues a server-side copy in the sources bucket instead of an HTTP
 fetch, and the request's `FetchedFile` is marked stored with zero bytes transferred. If the copy
@@ -133,8 +161,8 @@ Filename follows `build_filename()` (`core/storage/filename.py`):
 | Yes (forecast)        | `GR--{YYYYMMDDTHHMM}--{original_name}` | `GR--20250115T0600--gfs_025.grib2` |
 | No (observation)      | `{original_name}` (unchanged)          | `chirps-v2.0.2025.01.01.tif`       |
 
-Cross-collection dedup relies on **filename matching**, which is why sibling collections with the
-same original filename (and the same `reference_time`, if any) are considered candidates.
+Sibling collections with the same original filename (and the same `reference_time`, if any) are the
+candidates for a cross-collection copy; their requests then decide.
 
 The full run loop — plan, triage, fetch, store, settle — is drawn in
 [`runtime-flow.md`](runtime-flow.md), Phase 2.
@@ -198,11 +226,16 @@ Step 1: ecmwf-aifs-surface loader runs
 Step 2: ecmwf-aifs-pressure-levels loader runs
   → requests the same filename
   → Tier 1: not at its own path → miss
-  → Tier 2: _find_existing_catalog_path() finds the PENDING FileIngestion from step 1
+  → Tier 2: _find_existing_catalog_path() finds the PENDING FileIngestion from step 1,
+            fetched whole from the same URL
   → the sources bucket's copy(src, dst)  ← server-side copy, no re-download
 ```
 
-The file is downloaded once per forecast step, regardless of how many Collections need it.
+The file is downloaded once per forecast step, however many Collections need it, while the first copy is still
+waiting to be ingested.
+
+**ECMWF IFS** splits its collections the same way but fetches a selection of each step's messages per
+collection, so its files differ under one name and each collection fetches its own.
 
 ### 4.2 Collections by Period — different files, dedup does not apply cross-collection
 
@@ -246,7 +279,7 @@ one job to monitor per run.
 **First question: do multiple Collections need the same file?**
 
 ```
-Same filename across collections?
+Same file (name and content) across collections?
     │
     ├── Yes → "by level" / "by variable group" pattern
     │           Cross-collection copy dedup applies.

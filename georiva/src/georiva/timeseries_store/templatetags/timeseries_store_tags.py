@@ -37,7 +37,9 @@ def timeseries_store_panel(context, collection):
     from ..layout import period_end
     from ..models import TimeseriesStore
     from ..periods import keeps_periods
+    from ..refusals import left_out
     from ..views import discard_url, may_discard
+    from ..writer import blocked_reason
 
     full_zarr = collection.keeps_timeseries_store
     store = TimeseriesStore.objects.filter(collection=collection).first()
@@ -55,7 +57,10 @@ def timeseries_store_panel(context, collection):
         return context
     if store is None:
         context["by_period"] = keeps_periods(collection)
+        context["blocked_because"] = blocked_reason(collection)
         return context
+    if store.refused:
+        context["left_out"] = left_out(store)
 
     chunk_shape = " × ".join(str(n) for n in store.chunk_shape) if store.chunk_shape else ""
     if store.period:

@@ -6,16 +6,17 @@ works is proven the only way that matters: the grantee downloads through the
 gate, or is refused.
 """
 
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, date, datetime, time, timedelta
 
 from django.contrib.auth import get_user_model
 from django.test import override_settings
 from django.urls import reverse
 from django.utils import timezone
+from wagtail.users.models import UserProfile
 
 from georiva.accounts.models import ApiKey
 from georiva.downloads.access import download_gate_path
-from georiva.downloads.models import DataUserLink, DownloadGrant
+from georiva.downloads.models import AccessGroup, DataUserLink, DownloadGrant
 from georiva.organisations.models import OrganisationMembership
 from georiva.organisations.tests.factories import PASSWORD, add_member, make_user
 
@@ -100,6 +101,24 @@ class GrantingToAPersonTests(GrantingTestCase):
         self.assertTrue(response.json()["no_account"])
         self.assertFalse(DownloadGrant.objects.exists())
 
+    def test_a_person_hired_as_a_member_elsewhere_can_still_be_granted_access(self):
+        # Kenya's admin tries to make the partner a second account for the same address (#1083).
+        self.client.post(
+            reverse("organisation_member_add"),
+            {
+                "create": "1",
+                "username": "partner2",
+                "email": self.partner.email.lower(),
+                "password1": "a-long-enough-passphrase",
+                "password2": "a-long-enough-passphrase",
+                "role": OrganisationMembership.Role.MEMBER,
+            },
+        )
+
+        response = self.grant(self.licensed)
+
+        self.assertEqual(response.status_code, 200, response.content)
+
     def test_an_email_that_is_only_part_of_an_address_finds_nobody(self):
         response = self.grant(self.licensed, email="researcher@university")
 
@@ -162,6 +181,54 @@ class GrantEndsAndWindowsTests(GrantingTestCase):
         self.assertFalse(DownloadGrant.objects.exists())
 
 
+class ShownEndTests(GrantingTestCase):
+    """The end of a grant is shown as the day the admin typed, not the day after it (#1083)."""
+
+    END = date(2099, 6, 30)
+
+    def setUp(self):
+        super().setUp()
+        self.login(self.admin)
+
+    def read_in(self, zone):
+        """Have the admin read, and grant, in ``zone``."""
+        UserProfile.objects.update_or_create(user=self.admin, defaults={"current_time_zone": zone})
+
+    def test_every_list_of_grants_shows_the_day_it_was_granted_until(self):
+        self.read_in("Africa/Nairobi")
+        self.grant(self.licensed, ends_on=self.END.isoformat())
+
+        for url in (
+            reverse("data_access_grants"),
+            reverse("data_access_user", args=[self.partner.pk]),
+            reverse("data_access_collection", args=[self.licensed.pk]),
+        ):
+            with self.subTest(url=url):
+                response = self.client.get(url)
+                self.assertContains(response, "2099-06-30")
+                self.assertNotContains(response, "2099-07-01")
+
+    def test_a_group_page_shows_it_too(self):
+        group = AccessGroup.objects.create(organisation=self.kenya, name="Researchers")
+        self.grant(self.licensed, email="", group=group.pk, ends_on=self.END.isoformat())
+
+        self.assertContains(self.client.get(reverse("data_access_group", args=[group.pk])), "2099-06-30")
+
+    def test_a_day_that_ends_at_a_clock_change_is_still_that_day(self):
+        # Cairo's clocks go from 00:00 to 01:00 on Friday 24 April 2026: that day has no midnight.
+        self.read_in("Africa/Cairo")
+        grant_row(self.partner, self.licensed, ends_at=datetime(2026, 4, 23, 22, tzinfo=UTC))
+
+        self.assertContains(self.client.get(reverse("data_access_grants")), "2026-04-23")
+
+    def test_a_reader_whose_day_ends_at_another_moment_is_told_the_moment(self):
+        self.read_in("Africa/Nairobi")
+        self.grant(self.licensed, ends_on=self.END.isoformat())
+        self.read_in("UTC")
+
+        self.assertContains(self.client.get(reverse("data_access_grants")), "2099-06-30 21:00 UTC")
+
+
 class DuplicateGrantsTests(GrantingTestCase):
     """An exact repeat (same grantee, node, end and window) is refused; a grant
     that differs in its end or its window is a second grant."""
@@ -213,8 +280,6 @@ class DuplicateGrantsTests(GrantingTestCase):
         self.assertEqual(DownloadGrant.objects.count(), 1)
 
     def test_the_same_group_grant_twice_is_refused(self):
-        from georiva.downloads.models import AccessGroup
-
         group = AccessGroup.objects.create(organisation=self.kenya, name="Researchers")
         self.grant(self.licensed, email="", group=group.pk)
 
@@ -285,6 +350,41 @@ class FindingAPersonTests(GrantingTestCase):
         self.login(self.member)
 
         self.assertEqual(self.find(self.partner.email).status_code, 403)
+
+
+class AnAddressNoAccountCanUseTests(GrantingTestCase):
+    """A deactivated account's email, or one several accounts share: neither granted to nor given an account (#1083)."""
+
+    CANNOT = "That email cannot be used here. Ask the instance admin."
+    EMAILS = ("left@example.test", "twin@example.test")
+
+    def setUp(self):
+        super().setUp()
+        make_user("left", is_active=False)
+        make_user("twin")
+        get_user_model().objects.filter(pk=make_user("other-twin").pk).update(email="TWIN@example.test")
+        self.login(self.admin)
+
+    def test_finding_it_does_not_offer_to_create_a_data_user(self):
+        for email in self.EMAILS:
+            with self.subTest(email=email):
+                response = self.client.get(reverse("data_access_find_user"), {"email": email})
+                self.assertEqual(response.json(), {"found": False, "error": self.CANNOT})
+
+    def test_granting_to_it_says_so(self):
+        for email in self.EMAILS:
+            for create in ({}, NEW_PERSON):
+                with self.subTest(email=email, create=bool(create)):
+                    response = self.grant(self.licensed, **{**create, "email": email})
+                    self.assertEqual(response.status_code, 400)
+                    self.assertEqual(response.json(), {"error": self.CANNOT})
+
+    def test_adding_it_as_a_data_user_says_so(self):
+        for email in self.EMAILS:
+            with self.subTest(email=email):
+                response = self.client.post(reverse("data_access_user_add"), {"email": email})
+                self.assertContains(response, self.CANNOT)
+                self.assertNotContains(response, 'name="password1"')
 
 
 NEW_PERSON = {
@@ -545,6 +645,29 @@ class DataUsersTabTests(GrantingTestCase):
         response = self.client.get(reverse("data_access_user", args=[self.uganda_partner.pk]))
 
         self.assertEqual(response.status_code, 404)
+
+
+class LastTieGoneTests(GrantingTestCase):
+    """Taking away the last thing a person has here does not lead to a page that is not found (#1083)."""
+
+    def test_revoking_their_last_grant_from_their_page_goes_to_the_data_users(self):
+        grant = grant_row(self.partner, self.licensed)
+        self.login(self.admin)
+        page = reverse("data_access_user", args=[self.partner.pk])
+
+        response = self.client.post(reverse("data_access_revoke", args=[grant.pk]), {"next": page})
+
+        self.assertRedirects(response, reverse("data_access_users"))
+
+    def test_revoking_one_of_two_stays_on_their_page(self):
+        grant = grant_row(self.partner, self.licensed)
+        grant_row(self.partner, self.rainfall)
+        self.login(self.admin)
+        page = reverse("data_access_user", args=[self.partner.pk])
+
+        response = self.client.post(reverse("data_access_revoke", args=[grant.pk]), {"next": page})
+
+        self.assertRedirects(response, page)
 
 
 class PasswordResetTests(GrantingTestCase):

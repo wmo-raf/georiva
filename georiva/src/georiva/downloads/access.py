@@ -78,7 +78,7 @@ def is_gated(variable, parts=None) -> bool:
     when:
 
     - its collection is denied whole (:func:`collection_is_denied`): effectively
-      Restricted, or not ``public``. Even an Open variable under it (a teaser)
+      Restricted, not ``public``, or inactive. Even an Open variable under it (a teaser)
       links through the gate, which then lets anyone who can see it through;
     - it is effectively Restricted itself;
     - it is a vector and either of its u and v is effectively Restricted: its
@@ -103,21 +103,36 @@ def collection_is_denied(collection) -> bool:
     and the holders of a grant that lets them see it, still take its Open files
     there.
 
-    It reads ``visibility`` itself, not through ``visible_to``: the bucket has no
+    When it is inactive too, or its catalog is: it is served to nobody, so neither
+    are its files. The gate finds no such collection then, for members as well,
+    until it is active again.
+
+    It reads these fields itself, not through ``visible_to``: the bucket has no
     request to ask about, only whether a file may be anyone's.
     """
+    if not collection.is_active or not collection.catalog.is_active:
+        return True
     if collection.visibility != Collection.Visibility.PUBLIC:
         return True
     return effective_download_access(collection).is_restricted
 
 
-def download_asks_who(variable) -> bool:
+def download_asks_who(variable, parts=None) -> bool:
     """Whether taking ``variable``'s files depends on who asks, given they can see it.
 
     Narrower than :func:`is_gated`: an Open variable under a Restricted
-    collection goes through the gate, which lets anyone take it.
+    collection goes through the gate, which lets anyone take it. ``parts`` is
+    :func:`vector_parts`'s answer, as there.
     """
-    return any(effective_download_access(node).is_restricted for node in (variable, *vector_parts(variable)))
+    return effective_download_access(variable).is_restricted or bool(restricted_parts(variable, parts))
+
+
+def restricted_parts(variable, parts=None) -> list[Variable]:
+    """The u and v of a vector ``variable`` that are effectively Restricted: each
+    restricts it whatever its own setting, and whoever takes its files must be let
+    take theirs too (ADR 0057 §1). ``parts`` is :func:`vector_parts`'s answer."""
+    parts = vector_parts(variable) if parts is None else parts
+    return [part for part in parts if effective_download_access(part).is_restricted]
 
 
 def owning_organisation(asset):
@@ -161,19 +176,51 @@ def vector_parts(variable) -> list[Variable]:
     it names as u or v. A part no Variable stands for has no file to protect and
     is not asked about. Empty for a Variable that is not a vector.
     """
-    vector = variable.vector_components
-    if vector is None:
+    if variable.vector_components is None:
         return []
     mapping = variable.collection.store_mapping()
-    if mapping is not None:
-        return [mapping[name] for name in vector.arrays if name in mapping]
-    by_source = {}
-    for sibling in variable.collection.variables.exclude(pk=variable.pk):
-        if sibling.vector_components is None:
-            primary = sibling._named_sources().get("primary")
-            if primary:
-                by_source.setdefault(primary, sibling)
-    return [by_source[name] for name in vector.arrays if name in by_source]
+    # Read as a whole, so that a caller asking for many files can prefetch them.
+    siblings = variable.collection.variables.all() if mapping is None else []
+    return _named_parts(variable, siblings, mapping)
+
+
+def vector_parts_among(variables) -> dict[int, list[Variable]]:
+    """:func:`vector_parts` of every vector in ``variables``, by its pk, in no more
+    queries for many than for one.
+
+    ``variables`` holds each of its collections whole. A part is the very object
+    among them, so a setting tried on it in memory counts.
+    """
+    vectors = [v for v in variables if v.vector_components is not None]
+    if not vectors:
+        return {}
+    held = {v.pk: v for v in variables}
+    siblings = {}
+    for variable in variables:
+        siblings.setdefault(variable.collection_id, []).append(variable)
+    mappings = Collection.store_mappings({v.collection_id: v.collection for v in vectors}.values())
+    return {
+        vector.pk: [
+            held.get(part.pk, part)
+            for part in _named_parts(vector, siblings[vector.collection_id], mappings.get(vector.collection_id))
+        ]
+        for vector in vectors
+    }
+
+
+def _named_parts(variable, siblings, mapping) -> list[Variable]:
+    """The u and v a vector ``variable`` names, in its store's ``mapping`` or, with none, among its ``siblings``."""
+    names = variable.vector_components.arrays
+    if mapping is None:
+        mapping = {}
+        # The first made, when two read the same band, whatever order the siblings come in.
+        # One being created, which the bucket policy measures before it is saved, has no pk and comes last.
+        for sibling in sorted(siblings, key=lambda s: (s.pk is None, s.pk)):
+            if sibling.vector_components is None:
+                primary = sibling._named_sources().get("primary")
+                if primary:
+                    mapping.setdefault(primary, sibling)
+    return [mapping[name] for name in names if name in mapping]
 
 
 def download_gate_path(asset) -> str:

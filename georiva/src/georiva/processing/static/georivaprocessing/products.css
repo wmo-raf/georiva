@@ -183,7 +183,8 @@
     margin-inline-start: auto;
 }
 .gr-product-step__preview + .gr-product-step__actions { margin-inline-start: 0.5rem; }
-.gr-product-step__problems { margin: 0.5rem 0 0; }
+.gr-product-step__problems,
+.gr-product-step__advice { margin: 0.5rem 0 0; }
 .gr-product-step__problems ul { margin: 0; padding-inline-start: 1rem; }
 .gr-product-step__fields { margin-top: 0.75rem; }
 .gr-product-step__after { margin-top: 0.75rem; }

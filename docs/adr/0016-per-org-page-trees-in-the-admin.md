@@ -11,7 +11,7 @@ a group holding page permissions over that root (#266). That makes pages
 org-owned — but through the Site → root-page link, not through a field, so at the
 time they declared `NOT_ORM_SCOPABLE` and the choke point in ADR 0011 could not
 scope them. (They now declare `PAGE_TREE`, and the dispatcher #296 added does
-scope them; the four mechanisms below are still what closes Wagtail's own page
+scope them; the mechanisms below are still what closes Wagtail's own page
 views, which take a pk and expose no queryset to narrow.)
 Nothing else did either: the page explorer, the page chooser, page search and
 every `/admin/pages/<id>/…` view resolved pages with no reference to the host's
@@ -31,9 +31,8 @@ themselves: no base queryset to narrow, no viewset to mix into.
 
 ## Decision
 
-**The org's root page is the whole of its admin's page world**, and five seams
-enforce it. They are five because Wagtail resolves pages in five different ways,
-and each needs its own:
+**The org's root page is the whole of its admin's page world**, and one seam
+enforces it for each way Wagtail resolves pages:
 
 - **Listings** — the `construct_explorer_page_queryset` hook, which both the
   explorer and the sidebar's page browser (through the admin API) run every
@@ -46,21 +45,37 @@ and each needs its own:
   its results are a search-backend object that cannot be filtered afterwards, so
   the narrowing happens in `annotate_queryset` — the last point the view holds a
   queryset. The `register_admin_urls` hook appends and therefore cannot replace a
-  URL, which is why this one route is claimed in the project's URLconf.
-- **Every page-id URL** — `OrgPageTreeMiddleware`, which resolves the request,
-  reads the ids it carries (`page_id`, `parent_page_id`, `page_to_move_id`,
-  `destination_id`) and 404s any page outside the tree. One check at the request
-  boundary covers edit, delete, move, copy, history, add-child and the rest,
-  including views a future Wagtail adds, as long as it keeps naming pages the
-  same way. Bulk actions are the one page route that names its subjects in the
-  query string rather than the path, so the same guard reads `?id=` there.
+  URL, which is why the route is claimed in the project's URLconf. The listing of
+  one page type's pages (`/admin/pages/usage/<app>/<model>/`) and of the pages a
+  workflow applies to (`/admin/workflows/usage/<pk>/`) run no hook either and are
+  claimed the same way.
+- **Every page-id request** — `OrgPageTreeMiddleware`, which resolves the request,
+  reads the ids it carries and 404s any page outside the tree. It reads the path
+  (`page_id`, `page_pk`, `parent_page_id`, `page_to_move_id`, `destination_id`,
+  and the unnamed id of the revision comparison), the parent a page form posts
+  (`new_parent_page`), and the ids the page chooser is asked to resolve. One check
+  at the request boundary covers edit, delete, move, copy, history, add-child and
+  the rest, including views a future Wagtail adds, as long as it keeps naming
+  pages the same way.
+- **The admin's pages API** — `OrgScopedPagesAdminAPIViewSet`, registered over
+  Wagtail's own through the `construct_admin_api` hook. Its base queryset is the
+  organisation's tree, so listing, detail and every action find no other page; an
+  action's destination is checked as well, including "beside the root", which
+  would leave the tree, and the place a translation would take: under its parent's
+  translation, wherever that is or would be made.
+- **Bulk actions** — `/admin/bulk/<app>/<model>/<action>/` is one route for pages
+  and snippets, and is claimed in the URLconf by a dispatcher that scopes whichever
+  action class it runs. `?id=all` means every row *of this organisation*, and is
+  refused for a listing under a filter the action does not apply (page actions apply
+  the search and the parent page). A foreign id is a 404, and a form's choices (where
+  to move the pages) are narrowed too.
 - **The admin dashboard** — the `construct_homepage_panels` hook, which swaps
   each of Wagtail's four page-resolving panels (recent edits, locked pages and
   the two workflow moderation queues) for a scoped subclass, in place. This one
   was added later (#295), and the reason it was missed is the reason it needs its
   own seam: a panel resolves its pages *inside a context method*, with no
   queryset to hook and no page id in the URL, so it was unreachable by all four
-  mechanisms above. The panels filter by who the signed-in user is and never by
+  mechanisms there were then. The panels filter by who the signed-in user is and never by
   which host they dialled, so a user belonging to two institutions was shown one
   institution's page titles on the other's dashboard.
 
@@ -105,8 +120,8 @@ the request-aware callables django-filter already supports.
 - One residual is accepted: a superuser exploring `/admin/pages/<tree-root>/`
   sees the tree root itself — nobody's page, whose children are filtered to the
   host's organisation.
-- The search route is the one place the project's URLconf shadows a Wagtail URL.
-  A Wagtail upgrade that moves or renames `/admin/pages/search/` leaves the
-  override serving a stale view; the page-tree tests exercise the real route by
-  its Wagtail URL name, so that shows up as a failure rather than as a silent
+- The project's URLconf shadows several Wagtail URLs: page search, pages of one
+  type or workflow, bulk actions and the reports. A Wagtail upgrade that moves or renames one
+  leaves the override serving a stale view; the tests exercise the real routes by
+  their Wagtail URL names, so that shows up as a failure rather than as a silent
   un-scoping.

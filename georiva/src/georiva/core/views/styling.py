@@ -19,10 +19,12 @@ Its Area map view, the statistic and colours of the item page's area map
 """
 
 import json
+import math
 from urllib.parse import urlencode
 
 from django import forms
 from django.core.exceptions import ValidationError
+from django.db.models import prefetch_related_objects
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -31,7 +33,7 @@ from wagtail.admin import messages
 from wagtail.admin.utils import get_valid_next_url_from_request
 
 from georiva.core import style_application
-from georiva.core.machine_plane import titiler_encoded_preview_url
+from georiva.core.machine_plane import texture_bounds, titiler_encoded_preview_url
 from georiva.core.machine_plane.colour_table import colour_table
 from georiva.core.machine_plane.legend import legend
 from georiva.core.machine_plane.render_contract import render_contract
@@ -65,6 +67,7 @@ START_SCRATCH = "scratch"
 #: styling page at exactly the moment it is not one.
 PREVIEW_NO_DATA = "no-data"
 PREVIEW_NO_BOUNDS = "no-bounds"
+PREVIEW_SWITCHED_OFF = "switched-off"
 
 
 class VariableRangeForm(forms.Form):
@@ -183,7 +186,9 @@ def parse_stops(post):
         try:
             value = float(row["value"])
         except ValueError:
-            raise ValidationError({"stops": _("Not a number: %(value)s") % {"value": row["value"]}}) from None
+            value = math.nan
+        if not math.isfinite(value):  # "inf" and "nan" are floats to Python, and no stop
+            raise ValidationError({"stops": _("Not a number: %(value)s") % {"value": row["value"]}})
         entries.append({"value": value, "color": row["color"]})
     return entries
 
@@ -351,6 +356,9 @@ def _preview_context(variable):
     clipped color; the panel says so rather than letting the operator read the
     clipping as a broken ramp.
     """
+    if not variable.is_active:
+        # The tile server draws nothing for it (#1080).
+        return {"unavailable": PREVIEW_SWITCHED_OFF, "config": None}
     item = Item.objects.latest_for_variable(variable)
     if item is None:
         return {"unavailable": PREVIEW_NO_DATA, "config": None}
@@ -378,10 +386,13 @@ def _preview_frame(item, variable):
     them, so the page never reformats a timestamp in another locale or zone. They
     are the public pages' dates, for the Collection's time resolution and in UTC.
     """
+    # Read once, for both its address and its bounds.
+    prefetch_related_objects([item], "assets")
     return {
         "itemPk": item.pk,
         "textureUrl": titiler_encoded_preview_url(item, variable),
-        "bounds": list(item.bounds) if item.bounds else None,
+        # The texture is the asset's whole raster, which may cover less than its Item does.
+        "bounds": texture_bounds(item, variable),
         "itemUrl": reverse("item_preview", args=[item.pk]),
         "time": item.display_time_utc(variable.collection.time_resolution),
         "referenceTime": item.display_reference_time_utc,
@@ -927,6 +938,7 @@ def variable_styling(request, collection_pk, variable_pk):
         # The preview bar's legend comes from here too, data or none (#812).
         "colours_url": reverse("variable_style_colours", args=[collection.pk, variable.pk]),
         "new_style_url": style_url(),
+        "cancel_url": style_url(selected) if selected else None,
         "grayscale_gradient": GRAYSCALE_GRADIENT,
         "default_stepped_classes": DEFAULT_STEPPED_CLASSES,
         "mode_choices": VariableStyle.Mode.choices,

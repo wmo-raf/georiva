@@ -307,34 +307,6 @@ def shapes_of_level(level: int) -> Shapes:
 
 
 # ---------------------------------------------------------------------------
-# Retention — one rule, read by the pruner and the recovery sweep
-# ---------------------------------------------------------------------------
-
-
-def retained_items_q(collection, now, latest_reference_time, prefix: str = "item__"):
-    """
-    The ``Q`` over an Item's time fields matching what the collection's forecast
-    retention keeps; ``None`` when it keeps everything.
-
-    ``sweep_stale_boundary_stats`` deletes what this excludes and
-    ``sweep_missing_boundary_stats`` recomputes only what this keeps, so the two
-    cannot fight over a row.  ``latest_reference_time`` is the caller's notion of
-    "the latest run" (the pruner's: runs with stats; the sweep's: runs with items).
-    """
-    from django.db.models import Q
-
-    if not collection.is_forecast:
-        return None
-
-    kept = Q()
-    if not collection.retain_past_forecasts:
-        kept &= Q(**{f"{prefix}time__gte": now})
-    if collection.retain_latest_run_only and latest_reference_time:
-        kept &= Q(**{f"{prefix}reference_time": latest_reference_time})
-    return kept or None
-
-
-# ---------------------------------------------------------------------------
 # Availability — what a viewer is offered
 # ---------------------------------------------------------------------------
 
@@ -416,7 +388,8 @@ def small_areas(collection) -> list[SmallAreas]:
     The boundary levels, of all those loaded, with areas too small for
     ``collection``'s grid, lowest first. Empty too where its grid is not known.
 
-    Counted on the grid of its newest Item. A harvested Item, virtual ones
+    Counted on the grid of its newest Item to record one, or the coarsest of
+    them where its Variables are on several. A harvested Item, virtual ones
     included, does not record its grid, and a store is slow to open, so there it
     is read from the statistics computed at each level: nothing is said of a
     level until it has some, and an area whose one cell has no value is not
@@ -438,19 +411,38 @@ def small_areas(collection) -> list[SmallAreas]:
 
 
 def _grid_of(collection) -> Band | None:
-    """The grid of ``collection``'s newest Item to record it, every cell of it 0; None without one."""
+    """The grid ``collection``'s newest Item to record one is read on (``Grid.as_read``), every cell of it 0; None
+    without one. Of an Item whose Assets are on several, the coarsest: an area too small on any is too small on
+    that one."""
+    from django.db.models import Exists, OuterRef, Q
     from rasterio.transform import from_bounds
 
+    from georiva.core.grids import Grid
+    from georiva.core.models import Asset
+
+    recorded = Exists(Asset.objects.filter(item=OuterRef("pk"), raster_bounds__isnull=False, width__gt=0))
     item = (
-        collection.items.filter(width__gt=0, height__gt=0, bounds__isnull=False)
-        .only("width", "height", "bounds", "crs")
+        # Kept copies of an Upstream's files aside, as every harvested Item.
+        collection.items.filter(Q(width__gt=0, height__gt=0) | Q(recorded, harvested_by__isnull=True))
+        .exclude(bounds=None)
         .order_by("-time")
         .first()
     )
     if item is None:
         return None
-    zeros = np.broadcast_to(np.float32(0), (item.height, item.width))  # one cell in memory, however fine the grid
-    return Band(data=zeros, transform=from_bounds(*item.bounds, item.width, item.height), crs=item.crs)
+    if item.width:
+        grid = Grid(tuple(item.grid_bounds), item.crs or "EPSG:4326", item.width, item.height)
+    else:
+        grid = min((a.grid for a in item.assets.all() if a.grid is not None), key=_cells_per_degree)
+    grid = grid.as_read
+    zeros = np.broadcast_to(np.float32(0), (grid.height, grid.width))  # one cell in memory, however fine the grid
+    return Band(data=zeros, transform=from_bounds(*grid.bounds, grid.width, grid.height), crs=grid.crs)
+
+
+def _cells_per_degree(grid) -> float:
+    """How many of the grid's cells lie in a square degree, on average."""
+    west, south, east, north = grid.extent
+    return grid.width * grid.height / ((east - west) * (north - south))
 
 
 def _small_on_grid(grid: Band, level: int) -> int:

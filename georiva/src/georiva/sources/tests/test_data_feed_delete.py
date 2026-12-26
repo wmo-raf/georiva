@@ -75,8 +75,6 @@ class ConfirmationPageTests(DataFeedDeleteBase):
         self.assertContains(response, "CHIRPS")
         self.assertContains(response, "Rainfall Monthly")
         self.assertContains(response, "Rainfall Anomaly")
-        # Live item counts, not the denormalised Collection.item_count field
-        # (which stays 0 for directly-created rows).
         self.assertContains(response, "2 items")
         self.assertContains(response, "1 item")
 
@@ -94,11 +92,11 @@ class ConfirmationPageTests(DataFeedDeleteBase):
 
         soup = BeautifulSoup(self.client.get(self._url()).content, "html.parser")
 
-        losing = soup.select_one(".dfd-products-outputs").get_text(" ", strip=True)
+        losing = soup.select_one(".gr-losing-products__outputs").get_text(" ", strip=True)
         self.assertIn("Rainfall anomaly", losing)
         self.assertIn("Rainfall Anomaly", losing)
         self.assertNotIn("Drought index", losing)
-        inputs = soup.select_one(".dfd-products-inputs").get_text(" ", strip=True)
+        inputs = soup.select_one(".gr-losing-products__inputs").get_text(" ", strip=True)
         self.assertIn("Drought index", inputs)
         self.assertIn("Rainfall Monthly", inputs)
         self.assertNotIn("will not be removed, but they will stop updating", soup.get_text(" ", strip=True))

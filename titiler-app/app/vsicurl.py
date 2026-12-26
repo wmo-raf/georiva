@@ -134,3 +134,8 @@ def forget(path: str) -> bool:
     clear(name.encode())
     logger.debug("Dropped GDAL's cached lookup for %s", name)
     return True
+
+
+def drop(path: str) -> bool:
+    """:func:`forget`, returning whether GDAL now remembers nothing of ``path``: true too of one it never would."""
+    return forget(path) or _vsi_name(path) is None

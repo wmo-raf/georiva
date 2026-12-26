@@ -1,5 +1,5 @@
 {% extends "core/feeds/page/base.html" %}
-{% load i18n wagtailadmin_tags events_tags %}
+{% load i18n tz wagtailadmin_tags events_tags %}
 
 
 {% block extra_css %}
@@ -91,6 +91,7 @@
 
         .gaqd-badge--cancelled,
         .gaqd-badge--skipped,
+        .gaqd-badge--not_published,
         .gaqd-badge--pending {
             background: transparent;
             color: var(--w-color-text-meta);
@@ -264,6 +265,11 @@
             color: var(--w-color-text-meta);
         }
 
+        .gr-run-progress-panel__action {
+            align-self: center;
+            margin-left: auto;
+        }
+
         .gr-run-progress-heard {
             margin: 0;
             padding: 0.7em 1.5em;
@@ -275,6 +281,11 @@
         .gr-run-progress-quiet {
             color: var(--w-color-text-label);
             background: var(--w-color-warning-100);
+        }
+
+        .gr-run-progress-cancel {
+            font-weight: 600;
+            color: var(--w-color-text-label);
         }
 
         .gr-run-progress-stages {
@@ -377,11 +388,11 @@
         </tr>
         <tr>
             <th>{% trans "Started" %}</th>
-            <td class="gaqd-meta">{{ run.started_at|default:"—" }}</td>
+            <td class="gaqd-meta">{{ run.started_at|utc|date:"Y-m-d H:i:s e"|default:"—" }}</td>
         </tr>
         <tr>
             <th>{% trans "Finished" %}</th>
-            <td class="gaqd-meta">{{ run.finished_at|default:"—" }}</td>
+            <td class="gaqd-meta">{{ run.finished_at|utc|date:"Y-m-d H:i:s e"|default:"—" }}</td>
         </tr>
         <tr>
             <th>{% trans "Duration" %}</th>
@@ -391,9 +402,15 @@
             <tr>
                 <th>{% trans "Files" %}</th>
                 <td>
-                    {% blocktrans with requested=run.files_requested fetched=run.files_fetched skipped=run.files_skipped failed=run.files_failed %}
+                    {% blocktrans with requested=run.files_requested fetched=run.files_fetched skipped=run.files_skipped failed=files_failed %}
                         {{ requested }} requested · {{ fetched }} fetched · {{ skipped }} skipped · {{ failed }} failed
                     {% endblocktrans %}
+                    {% if files_not_attempted %}
+                        {% blocktrans with untried=files_not_attempted %}· {{ untried }} not attempted{% endblocktrans %}
+                    {% endif %}
+                    {% if run.files_not_published %}
+                        {% blocktrans with waiting=run.files_not_published %}· {{ waiting }} not published yet{% endblocktrans %}
+                    {% endif %}
                 </td>
             </tr>
             <tr>
@@ -409,7 +426,7 @@
                         <div class="gaqd-meta">
                             {% trans "Rejected assets were not indexed: their link is not https, names a host outside the asset host allowlist, or resolves to a private address." %}
                         </div>
-                        {% if feed.recheck_url %}
+                        {% if may_change and feed.recheck_url %}
                             <div class="gaqd-meta">
                                 {% trans "If the upstream has moved its files, re-check it and confirm where they now are:" %}
                                 <a href="{{ feed.recheck_url }}">{% trans "Re-check upstream" %}</a>
@@ -445,8 +462,8 @@
                 <thead>
                 <tr>
                     <th class="gaqd-select">
-                        <input type="checkbox" id="gaqd-select-all"
-                               aria-label="{% trans 'Select all retryable files' %}">
+                        {% if may_change %}<input type="checkbox" id="gaqd-select-all"
+                               aria-label="{% trans 'Select all retryable files' %}">{% endif %}
                     </th>
                     <th>{% trans "Status" %}</th>
                     <th>{% trans "File" %}</th>
@@ -461,26 +478,28 @@
                 {% for row in files %}
                     <tr>
                         <td class="gaqd-select">
-                            {% if row.retryable %}
+                            {% if may_change and row.retryable %}
                                 <input type="checkbox" name="file_ids"
                                        value="{{ row.file.pk }}"
                                        aria-label="{% trans 'Select file for retry' %}">
                             {% endif %}
                         </td>
                         <td>
-                            <span class="gaqd-badge gaqd-badge--{{ row.file.status }}">{{ row.file.get_status_display }}</span>
+                            {% if not row.untried %}
+                                <span class="gaqd-badge gaqd-badge--{{ row.file.status }}">{{ row.file.get_status_display }}</span>
+                            {% endif %}
                             {% if row.file.failure_scope %}
                                 <span class="gaqd-badge gaqd-badge--scope-{{ row.file.failure_scope }}"
                                       title="{% trans 'Failure scope' %}">{{ row.file.get_failure_scope_display }}</span>
                             {% endif %}
                         </td>
                         <td><span class="gaqd-mono">{{ row.file.file_path }}</span></td>
-                        <td class="gaqd-meta">{{ row.file.started_at|default:"—" }}</td>
-                        <td class="gaqd-meta">{{ row.file.completed_at|default:"—" }}</td>
+                        <td class="gaqd-meta">{{ row.file.started_at|utc|date:"Y-m-d H:i:s e"|default:"—" }}</td>
+                        <td class="gaqd-meta">{{ row.file.completed_at|utc|date:"Y-m-d H:i:s e"|default:"—" }}</td>
                         <td class="gaqd-num">{{ row.file.bytes_transferred|filesizeformat }}</td>
                         <td>
                             {% if row.file.error %}
-                                <div class="gaqd-error">{{ row.file.error|truncatechars:300 }}</div>
+                                <div class="{% if row.untried %}gaqd-meta{% else %}gaqd-error{% endif %}">{{ row.file.error|truncatechars:300 }}</div>
                             {% elif row.file.skip_reason %}
                                 <span class="gaqd-meta">{{ row.file.skip_reason }}</span>
                             {% else %}
@@ -488,7 +507,7 @@
                             {% endif %}
                         </td>
                         <td>
-                            {% if row.retryable %}
+                            {% if may_change and row.retryable %}
                                 <button class="button button-small button-secondary"
                                         type="submit" name="retry_file_id"
                                         value="{{ row.file.pk }}">{% trans "Retry" %}</button>
@@ -498,11 +517,11 @@
                 {% endfor %}
                 </tbody>
             </table>
-            <div class="gaqd-bulk">
+            {% if may_change %}<div class="gaqd-bulk">
                 <button class="button" type="submit" name="action" value="retry_selected">
                     {% trans "Retry selected" %}
                 </button>
-            </div>
+            </div>{% endif %}
         </form>
     {% else %}
         <p class="gaqd-empty">{% trans "No file records for this run." %}</p>
@@ -517,13 +536,19 @@
                     <li>{% blocktrans with elapsed=liveness.elapsed_display %}Running for {{ elapsed }}{% endblocktrans %}</li>
                 </ul>
             </div>
+            {% if may_change %}
             <p class="gaqd-recover-hint">
+                {% if progress.cancel_asked %}
+                {% trans "This run was asked to stop. If you believe the worker is dead, recovering ends it cancelled now, with no retry." %}
+                {% else %}
                 {% trans "If you believe the worker is dead, recovering will mark this run as interrupted and queue a fresh harvest of the same window — but recovering a live run starts a duplicate racing it." %}
+                {% endif %}
             </p>
             <a class="button no"
                href="{% url 'data_feed_fetch_run_recover' feed_pk=feed.pk run_pk=run.pk %}">
                 {% trans "Recover stale run…" %}
             </a>
+            {% endif %}
         </div>
     {% elif run.status == "running" and liveness %}
         <div class="gaqd-recover">
@@ -554,8 +579,11 @@
                     {% endif %}
                 </ul>
             </div>
+            {% if may_change %}
             <p class="gaqd-recover-hint">
-                {% if liveness.verdict == "stuck" %}
+                {% if progress.cancel_asked %}
+                    {% trans "This run was asked to stop. If you believe the worker is dead, recovering ends it cancelled now, with no retry." %}
+                {% elif liveness.verdict == "stuck" %}
                     {% trans "Recovering will mark this run as interrupted and queue a fresh fetch that picks up where it left off." %}
                 {% else %}
                     {% trans "If you still believe the worker is dead, recovering will mark this run as interrupted and queue a fresh fetch — but recovering a live run starts a duplicate racing it." %}
@@ -565,6 +593,7 @@
                href="{% url 'data_feed_fetch_run_recover' feed_pk=feed.pk run_pk=run.pk %}">
                 {% trans "Recover stale run…" %}
             </a>
+            {% endif %}
         </div>
     {% endif %}
 

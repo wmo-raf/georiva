@@ -99,6 +99,22 @@ def use_redis_database(url):
                 task._singleton_backend = None
 
 
+def forget_cached_jobs(url):
+    """Delete the job states an earlier run left in the Redis database at ``url``.
+
+    task_ferry caches a job's state by job id for two hours (``PROGRESS_CACHE_TIMEOUT``),
+    and each run's databases are cloned afresh, so their job ids start again where
+    the last run's did: a job a test cancelled in one run cancelled whatever job took
+    its id in the next, and a file was then missing or an attempt not made (#1074).
+    Within a run no id comes twice, as a rollback does not take a sequence back.
+    """
+    import redis
+
+    with redis.from_url(url) as client:
+        for key in client.scan_iter("*task_ferry:job:*", count=1000):
+            client.delete(key)
+
+
 #: The environment variable naming the run's storage directory. The runner sets it
 #: before any worker starts, and a worker started from the forkserver inherits it.
 TEST_STORAGE_ROOT_ENV = "GEORIVA_TEST_STORAGE_ROOT"
@@ -174,6 +190,10 @@ def _init_worker(counter, *args, **kwargs):
     django_runner._init_worker(counter, *args, **kwargs)
     configure_test_settings()
     use_redis_database(worker_redis_url(settings.REDIS_URL, django_runner._worker_id))
+    # The Sweep imports the consumer only when it runs. First imported by a test that had
+    # `process_incoming_file` patched, it kept that mock, and nothing the worker's later
+    # tests notified was ever dispatched.
+    importlib.import_module("georiva.ingestion.consumer")
 
 
 def _suite_present(package):
@@ -261,6 +281,9 @@ class GeoRivaTestRunner(DiscoverRunner):
         if old_config:
             self._create_stub_feed_table()
             self._create_plugin_event_table()
+            # The first worker's database is the runner's own, so a serial run is one of one.
+            for worker in range(1, max(self.parallel, 1) + 1):
+                forget_cached_jobs(worker_redis_url(settings.REDIS_URL, worker))
             if self.parallel > 1:
                 self._clone_for_workers(old_config)
         return old_config

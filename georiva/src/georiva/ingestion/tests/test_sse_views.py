@@ -66,6 +66,26 @@ class IngestionSnapshotShapeTests(TestCase):
         for field in ("id", "status", "bucket", "file_path", "created_at", "job_id", "job_state"):
             self.assertIn(field, item)
 
+    def test_snapshot_item_names_the_catalog_its_file_is_filed_under(self):
+        from georiva.ingestion.models import FileIngestion
+        from georiva.ingestion.snapshot import build_ingestion_snapshot
+
+        fi, _ = FileIngestion.register("incoming", f"{DEFAULT_TEST_ORG_SLUG}/wrf/surface/a.nc")
+        result = async_to_sync(build_ingestion_snapshot)(DEFAULT_TEST_ORG_SLUG)
+        self.assertEqual(next(r for r in result if r["id"] == fi.pk)["catalog"], "wrf")
+
+    def test_snapshot_item_tells_a_cancelled_file_from_one_that_failed(self):
+        from georiva.ingestion.models import FileIngestion
+        from georiva.ingestion.snapshot import build_ingestion_snapshot
+
+        cancelled, _ = FileIngestion.register("incoming", f"{DEFAULT_TEST_ORG_SLUG}/wrf/a.nc")
+        FileIngestion.mark_cancelled("incoming", cancelled.file_path, "w", waiting=True)
+        failed, _ = FileIngestion.register("incoming", f"{DEFAULT_TEST_ORG_SLUG}/wrf/b.nc")
+        FileIngestion.mark_failed("incoming", failed.file_path, "broken")
+
+        said = {r["id"]: r["cancelled"] for r in async_to_sync(build_ingestion_snapshot)(DEFAULT_TEST_ORG_SLUG)}
+        self.assertEqual((said[cancelled.pk], said[failed.pk]), (True, False))
+
     def test_snapshot_item_has_summary_fields(self):
         from georiva.ingestion.snapshot import build_ingestion_snapshot
 

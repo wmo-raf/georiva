@@ -14,21 +14,35 @@ catalog of plain files whose collections are Upstream stores (ADR 0044 §1).
 from __future__ import annotations
 
 import logging
+import re
 import socket
+from collections import Counter
 from collections.abc import Callable, Iterable, Iterator, Mapping
 from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from enum import StrEnum
 from functools import partial
+from itertools import chain
 from pathlib import Path
 from typing import Protocol
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
 import urllib3
+from rasterio.errors import CRSError
 
 from georiva.core.selection import Selection, field_key, index_of
 from georiva.core.time_statistic import Declared, from_store_array
-from georiva.core.values.store import refused_place, repository_storage, store_coordinate
+from georiva.core.values.longitudes import why_raster_misplaced
+from georiva.core.values.store import (
+    StoreUnreadable,
+    one_per_file,
+    refused_place,
+    repository_storage,
+    store_coordinate,
+    unpacked,
+    why_array_misplaced,
+)
+from georiva.geoprocessing.placement import geometry_within_poles, is_lon_lat, within_poles
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +65,15 @@ class UpstreamUnreachable(Exception):
 class UpstreamTimedOut(UpstreamUnreachable):
     """The Upstream did not answer in the time it was given. Unlike a refusal,
     the same read often succeeds a moment later: it is worth trying again."""
+
+
+class UpstreamNotFound(UpstreamUnreachable):
+    """The Upstream answered that there is nothing at the address."""
+
+
+class UpstreamForbidden(UpstreamUnreachable):
+    """The Upstream answered that the address may not be read. S3 answers so for a file that is
+    not there, to a reader who may not list the bucket."""
 
 
 @dataclass(frozen=True)
@@ -82,6 +105,17 @@ class CubeArray:
     dimensions: tuple[str, ...] = ()
     #: How many steps of each dimension one chunk spans; `None` when the collection does not say.
     chunks: tuple[int, ...] | None = None
+    #: Why its maps could not be placed, or places on them would be missed, as the store's own
+    #: latitudes and longitudes show; empty when neither is so, or none was read.
+    why_misplaced: str = ""
+    #: The dimensions only one of the store and the collection gives it. A harvest takes them
+    #: from the collection, so an array with any could never be read (#1077).
+    disputed: tuple[str, ...] = ()
+    #: The store does not name the array's dimensions: a harvest places its maps by those names (#1077).
+    unnamed: bool = False
+    #: How many steps of each dimension one file of a sharded array spans, as the
+    #: store itself says: a collection has no word for it. Empty for any other.
+    shards: tuple[int, ...] = ()
     title: str = ""
     unit: str = ""
     #: What the publisher says of it beyond its name; empty when it says nothing.
@@ -123,6 +157,9 @@ class UpstreamCollection:
     assets: dict[str, UpstreamAsset] = field(default_factory=dict)
     #: The cube an Upstream store's collection describes; `None` when it describes none.
     cube: UpstreamCube | None = None
+    #: Other ids a feed may hold it by: in a catalog of plain files, the id it
+    #: has now depends on which others are linked beside it (#1077).
+    known_as: frozenset[str] = frozenset()
 
 
 @dataclass(frozen=True)
@@ -155,6 +192,8 @@ class AssetProbe:
     #: overview), when one was asked for and could be read cheaply.
     value_min: float | None = None
     value_max: float | None = None
+    #: Why places on its map would be missed, for an operator; empty when none would (#1077).
+    why_misplaced: str = ""
 
 
 class StoreFormat(StrEnum):
@@ -176,6 +215,8 @@ class StoreChunking:
     shape: tuple[int, ...] = ()
     #: How many steps of each dimension one piece read spans: within a shard, its inner piece.
     chunks: tuple[int, ...] = ()
+    #: How many steps of each dimension one of its files (a shard) spans; empty where it is not sharded.
+    shards: tuple[int, ...] = ()
 
 
 @dataclass(frozen=True)
@@ -186,12 +227,16 @@ class StoreArrayMetadata:
     codecs: tuple[str, ...] = ()
     #: How it is divided up; `None` when its metadata does not say in a form we read.
     chunking: StoreChunking | None = None
+    #: Why its maps could not be placed, or places on them would be missed, for an operator;
+    #: empty when neither is so, or its latitudes and longitudes could not be read (#1077).
+    why_misplaced: str = ""
 
 
 @dataclass(frozen=True)
 class StoreProbe:
     """What opening an Upstream store showed of its arrays. Only their metadata
-    is read: no data, and so nothing of where a virtual store's chunks live."""
+    is read, and the latitudes and longitudes they are on: none of their data, and
+    so nothing of where a virtual store's chunks live."""
 
     readable: bool
     #: Why it could not be opened; empty when it could.
@@ -200,6 +245,8 @@ class StoreProbe:
     codecs: dict[str, tuple[str, ...]] = field(default_factory=dict)
     #: How each array is divided up, by its path, where its metadata says.
     chunking: dict[str, StoreChunking] = field(default_factory=dict)
+    #: Why an array's maps could not be placed, or places on them would be missed, by its path, where that is so.
+    why_misplaced: dict[str, str] = field(default_factory=dict)
     store_format: StoreFormat = StoreFormat.ICECHUNK
     #: What its library said, word for word, where it did not open: for the
     #: verdict's technical details, never its headline.
@@ -218,6 +265,9 @@ class StoreField:
     axes: tuple[str, ...]
     #: The value of each extra axis it is read at (#830); empty for an array with none.
     selection: Selection = ()
+    #: The dimension each of `axes` is, by name, where they are in the order a collection lists them
+    #: rather than the array's own; empty where they are in the array's.
+    dimensions: tuple[str, ...] = ()
 
     @property
     def key(self) -> str:
@@ -269,12 +319,15 @@ class HeldStep:
     reference_time: datetime | None = None
     #: The arrays that hold data at this step, by their full path in the store.
     arrays: frozenset[str] = frozenset()
-    #: How many steps the store expects of its run: the run's lead times, those
-    #: past the store's own expected forecast length for it left out where it
-    #: publishes one. `None` for an analysis store, which has no runs.
+    #: How many steps the store expects of its run: the lead times of every array
+    #: asked about, taken together, those past the store's own expected forecast
+    #: length for it left out where it publishes one. `None` for an analysis
+    #: store, which has no runs.
     run_steps: int | None = None
-    #: The lead times of its run each of `arrays` is published at: the run's
-    #: expected lead times. Which of them a Variable mapped from it is expected
+    #: The furthest of those lead times; `None` where there are none.
+    run_reach: timedelta | None = None
+    #: The lead times of its run each of `arrays` is published at: its own, for a
+    #: group of the store may have lead times of its own (#1077). Which of them a Variable mapped from it is expected
     #: at is the Variable's to say — a statistic has no lead-0 step (ADR 0051).
     #: The steps themselves, not how many, so a step held past the expected
     #: length cannot stand in for a missing one (ADR 0044 §6). Empty for an
@@ -328,6 +381,8 @@ class UpstreamItem:
     assets: dict[str, UpstreamAsset] = field(default_factory=dict)
     #: The run it is a step of. Only a forecast store's steps have one.
     reference_time: datetime | None = None
+    #: Of its files, as `Item.crs` records one; empty when the Upstream does not say.
+    crs: str = ""
 
 
 def in_window(when: datetime, window: Window) -> bool:
@@ -382,9 +437,11 @@ class UpstreamCatalogClient(Protocol):
     def describe_root(self) -> UpstreamRoot:
         """What the Upstream's root address says of it."""
 
-    def describe_collection(self, collection_id: str) -> UpstreamCollection | None:
-        """The Upstream's own description of one collection; `None` when it has
-        none to give. Raises only when the root itself cannot be read."""
+    def describe_collection(self, collection_id: str, store_href: str = "") -> UpstreamCollection | None:
+        """The Upstream's own description of one collection; `None` when it says
+        it has none. One that did not answer is raised, never `None`: the
+        survey judges on this, and a verdict can stop a feed (#1077). For a
+        feed, `store_href` is its store: see `collection_named`."""
 
     def bucket_region(self, bucket: str) -> str | None:
         """The region a public `s3://` bucket lives in; `None` when that cannot be found. Never raises."""
@@ -426,14 +483,30 @@ def _number(value) -> float | None:
     return float(value) if value == value and abs(value) != float("inf") else None
 
 
-def _flat_bbox(bbox) -> list[float] | None:
-    """`[west, south, east, north]` from a STAC bbox, dropping elevation from a 3D one."""
+def stated_bbox(bbox) -> list[float] | None:
+    """`[west, south, east, north]` from a STAC bbox, dropping elevation from a 3D one, and cut at the
+    poles (#1084). One that is not in degrees places nothing, and counts as none."""
     if not isinstance(bbox, list | tuple) or len(bbox) not in (4, 6):
         return None
     if len(bbox) == 6:
         bbox = [bbox[0], bbox[1], bbox[3], bbox[4]]
     numbers = [_number(v) for v in bbox]
-    return None if None in numbers else numbers
+    if None in numbers:
+        return None
+    try:
+        return within_poles(numbers)
+    except ValueError:
+        return None
+
+
+def stated_geometry(geometry) -> dict | None:
+    """A STAC item's geometry, cut at the poles as its bbox is, or none by the same rule."""
+    if not isinstance(geometry, dict):
+        return None
+    try:
+        return geometry_within_poles(geometry)
+    except ValueError:
+        return None
 
 
 def parse_collection(payload: dict, *, base_url: str = "") -> UpstreamCollection:
@@ -444,7 +517,7 @@ def parse_collection(payload: dict, *, base_url: str = "") -> UpstreamCollection
         id=str(payload.get("id", "")),
         title=str(payload.get("title") or ""),
         description=str(payload.get("description") or ""),
-        bbox=_flat_bbox(bboxes[0]) if bboxes else None,
+        bbox=stated_bbox(bboxes[0]) if bboxes else None,
         interval=_interval(extent.get("temporal")),
         license=str(payload.get("license") or "").strip(),
         providers=_providers(payload.get("providers")),
@@ -585,12 +658,61 @@ def _axis_values(dimension: dict, size: int | None) -> tuple[str | int | float, 
 def _reference_system(value) -> str:
     """A dimension's reference system as one short string: an EPSG code or a
     name as given. A whole definition (PROJJSON, WKT) is not kept: that it is
-    there at all says the grid is not plain latitude and longitude."""
+    there at all says the grid is not plain latitude and longitude. The text of one is kept only where it is, since
+    one of a rotated pole names WGS84 too, as what it is turned from (#1080)."""
     if isinstance(value, bool) or value is None:
         return ""
     if isinstance(value, int):
         return f"EPSG:{value}"
-    return value.strip()[:100] if isinstance(value, str) else "defined"
+    if not isinstance(value, str):
+        return "defined"
+    if any(mark in value for mark in "[{+"):
+        try:
+            if not is_lon_lat(value.strip()):
+                return "defined"
+        except CRSError:
+            pass
+    return value.strip()[:100]
+
+
+def collection_named(
+    collections: Iterable[UpstreamCollection], collection_id: str, store_href: str = ""
+) -> UpstreamCollection | None:
+    """The one of `collections` a feed holds as `collection_id`; `None` when there is none.
+
+    Folders of one name in a catalog of plain files share the id a feed may have
+    been given when only one of them was offered. The one meant is then the one
+    whose store is the feed's, `store_href`. Where none is, `UpstreamUnreachable`
+    is raised: the first would be a guess, and perhaps another model's data (#1077).
+    """
+    found = []
+    for collection in collections:
+        if collection.id == collection_id and not collection.known_as:
+            return collection
+        if collection_id == collection.id or collection_id in collection.known_as:
+            found.append(collection)
+    if len(found) < 2:
+        return found[0] if found else None
+    for collection in found:
+        if store_href and any(_is_kept_at(asset.href, store_href) for asset in collection.assets.values()):
+            return collection
+    ids = ", ".join(sorted(collection.id for collection in found))
+    raise UpstreamUnreachable(
+        f"upstream catalog has several collections called {collection_id!r} ({ids}), "
+        "and which of them this feed harvests could not be told"
+    )
+
+
+def _is_kept_at(href: str, store_href: str) -> bool:
+    """Whether `href` is the store at `store_href`, the `https` address a feed
+    keeps: an `s3://` href is, when that address is its bucket's own."""
+    from .asset_hosts import PinnedBuckets, s3_bucket_of
+
+    bucket = s3_bucket_of(href)
+    if bucket is None:
+        return href == store_href
+    host = urlsplit(store_href).hostname or ""
+    return host.startswith(f"{bucket.lower()}.s3.") and PinnedBuckets({bucket: host}).locate(href) == store_href
 
 
 def _parse_assets(assets, *, base_url: str = "") -> dict[str, UpstreamAsset]:
@@ -599,27 +721,70 @@ def _parse_assets(assets, *, base_url: str = "") -> dict[str, UpstreamAsset]:
     return {str(key): parse_asset(asset, base_url=base_url) for key, asset in assets.items() if isinstance(asset, dict)}
 
 
+def _joined(base_url: str, href: str) -> str:
+    """The address `href` names on the page at `base_url`; empty where that is no address at all,
+    so one bad href is refused by itself and what it stands beside is still read (#1077)."""
+    try:
+        joined = urljoin(base_url, href)
+        urlsplit(joined)
+    except ValueError:
+        return ""
+    return joined
+
+
 def parse_root(payload: dict, *, base_url: str = "") -> UpstreamRoot:
     """A catalog's landing page. One that declares what it conforms to, or links
     to its collections or its search, can be asked for items by time; a catalog
     of plain files only links to more files."""
     links = [link for link in payload.get("links") or [] if isinstance(link, dict) and link.get("href")]
     is_api = bool(payload.get("conformsTo")) or any(link.get("rel") in ("data", "search") for link in links)
-    children, child_hrefs = [], {}
+    titles, short_ids = {}, {}
     for link in links:
         if link.get("rel") != "child":
             continue
-        href = urljoin(base_url, str(link["href"]))
+        href = _joined(base_url, str(link["href"]))
         child_id = _child_id(urlsplit(href).path, is_api=is_api)
-        if child_id and child_id not in child_hrefs:
-            children.append(UpstreamCollection(id=child_id, title=str(link.get("title") or "")))
-            child_hrefs[child_id] = href
+        # An API's own id names one collection, however often it is linked.
+        if child_id and href not in titles and not (is_api and child_id in short_ids.values()):
+            titles[href] = str(link.get("title") or "")
+            short_ids[href] = child_id
+    names = {} if is_api else _names_told_apart(short_ids, base_url)
+    children, child_hrefs = [], {}
+    for href, title in titles.items():
+        child_id, known_as = names.get(href, (short_ids[href], frozenset()))
+        children.append(UpstreamCollection(id=child_id, title=title, known_as=known_as))
+        child_hrefs[child_id] = href
     return UpstreamRoot(
         is_api=is_api,
         children=children,
         child_hrefs=child_hrefs,
         own=parse_collection(payload, base_url=base_url) if payload.get("type") == "Collection" else None,
     )
+
+
+def _names_told_apart(short_ids: dict[str, str], base_url: str) -> dict[str, tuple[str, frozenset[str]]]:
+    """The id of each collection a catalog of plain files links to, by href, and
+    the other ids it may be held by. `short_ids` are their folders' names, and
+    one no other shares is the id. Those that share one are told apart by their
+    folder's path from the catalog, then their file's, then the whole address:
+    by what each is, never by the order they are linked in (#1077)."""
+    root = urlsplit(base_url).path.rpartition("/")[0] + "/"
+    forms = {}
+    for href, short in short_ids.items():
+        path = urlsplit(href).path
+        file = unquote(path.removeprefix(root))
+        folder, _, last = file.rstrip("/").rpartition("/")
+        if last.lower() not in ("collection.json", "catalog.json"):
+            folder = file.rstrip("/").removesuffix(".json")
+        forms[href] = [form for form in (short, folder, file, href) if form]
+    shared = Counter(short_ids.values())
+    held = Counter(form for listed in forms.values() for form in set(listed))
+    ids = {
+        href: listed[0] if shared[listed[0]] == 1 else next((form for form in listed if held[form] == 1), href)
+        for href, listed in forms.items()
+    }
+    taken = set(ids.values())
+    return {href: (ids[href], frozenset(set(listed) - taken)) for href, listed in forms.items()}
 
 
 def _child_id(path: str, *, is_api: bool) -> str | None:
@@ -654,7 +819,7 @@ def parse_asset(payload: dict, *, base_url: str = "") -> UpstreamAsset:
     ]
     return UpstreamAsset(
         # An asset with no href stays without one: joined to the page it would name the page.
-        href=urljoin(base_url, href) if href else "",
+        href=_joined(base_url, href) if href else "",
         media_type=str(payload.get("type") or ""),
         title=str(payload.get("title") or ""),
         unit=str(band.get("unit") or ""),
@@ -696,11 +861,41 @@ def parse_item(payload: dict, *, base_url: str = "") -> UpstreamItem:
     return UpstreamItem(
         id=str(payload.get("id", "")),
         datetime=_parse_time(properties.get("datetime")) or _parse_time(properties.get("start_datetime")),
-        bbox=_flat_bbox(payload.get("bbox")),
-        geometry=payload.get("geometry") if isinstance(payload.get("geometry"), dict) else None,
+        bbox=stated_bbox(payload.get("bbox")),
+        geometry=stated_geometry(payload.get("geometry")),
         updated=_parse_time(properties.get("updated")),
         assets=_parse_assets(assets, base_url=base_url),
+        crs=_stated_crs(properties) or _agreed_crs(assets),
     )
+
+
+def _agreed_crs(assets) -> str:
+    """The one CRS an item's assets state, where the item leaves it to them; none when they differ."""
+    if not isinstance(assets, dict):
+        return ""
+    stated = {_stated_crs(asset) for asset in assets.values() if isinstance(asset, dict)}
+    stated.discard("")
+    return stated.pop() if len(stated) == 1 else ""
+
+
+def _stated_crs(fields: dict) -> str:
+    """The CRS the projection extension states in ``fields``: `proj:code`, `proj:epsg` before its version 2,
+    or the definition of one without a code. Empty when there is none, or none that can be read."""
+    from rasterio.errors import CRSError
+
+    from georiva.geoprocessing.placement import crs_name
+
+    code, number, wkt = fields.get("proj:code"), fields.get("proj:epsg"), fields.get("proj:wkt2")
+    if code is None and isinstance(number, int) and not isinstance(number, bool):
+        code = f"EPSG:{number}"
+    # Only a code or a definition: GDAL would take other text for the name of a file or an address to open.
+    for said, form in ((code, r"[A-Za-z]+:\w+"), (wkt, r"\s*[A-Za-z_]+\s*\[.*")):
+        if isinstance(said, str) and re.fullmatch(form, said, re.DOTALL):
+            try:
+                return crs_name(said)
+            except CRSError:
+                continue
+    return ""
 
 
 # ── Opening one file ────────────────────────────────────────────────────────
@@ -738,7 +933,6 @@ def probe_raster(path: str, *, estimate_range: bool, timeout: float = PROBE_TIME
     small enough to be cheap: a file with no overviews is not read whole to
     learn its range. Whatever goes wrong is the probe's answer, not an error.
     """
-    import numpy as np
     import rasterio
     from rasterio.errors import RasterioError
 
@@ -756,7 +950,10 @@ def probe_raster(path: str, *, estimate_range: bool, timeout: float = PROBE_TIME
                 factor = max(factors, default=1)
                 shape = (max(1, src.height // factor), max(1, src.width // factor))
                 if shape[0] * shape[1] <= PROBE_MAX_POINTS:
-                    low, high = display_range(np.ma.masked_invalid(src.read(1, out_shape=shape, masked=True)))
+                    stored = src.read(1, out_shape=shape, masked=True)
+                    # What the cells stand for, as every value read answers: without
+                    # those holding nothing, by the band's scale and offset (#1077).
+                    low, high = display_range(stored.astype("float64") * src.scales[0] + src.offsets[0])
             return AssetProbe(
                 readable=True,
                 tiled=bool(src.profile.get("tiled")),
@@ -764,6 +961,7 @@ def probe_raster(path: str, *, estimate_range: bool, timeout: float = PROBE_TIME
                 crs=src.crs.to_string() if src.crs else "",
                 value_min=low,
                 value_max=high,
+                why_misplaced=why_raster_misplaced(src),
             )
     except (RasterioError, OSError, ValueError) as exc:
         return AssetProbe(readable=False, problem=str(exc)[:300] or type(exc).__name__)
@@ -827,21 +1025,28 @@ def can_decode(codec: str) -> bool:
 def _chunking(node: dict) -> StoreChunking | None:
     """How a Zarr array is divided up, from its own metadata document; `None`
     when it does not say in a form we read. A sharded array is read a piece of
-    its shard at a time, so its inner piece is the one that counts."""
+    its shard at a time, so its inner piece is the one that counts for its
+    shape; its shard is said beside it, since a step is looked for by its file."""
     grid = node.get("chunk_grid")
     configuration = grid.get("configuration") if isinstance(grid, dict) else None
     chunks = configuration.get("chunk_shape") if isinstance(configuration, dict) else None
+    shards = None
     for codec in node.get("codecs") or []:
         if isinstance(codec, dict) and codec.get("name") == "sharding_indexed":
             inner = (codec.get("configuration") or {}).get("chunk_shape")
-            chunks = inner if isinstance(inner, list) else chunks
+            if isinstance(inner, list):
+                chunks, shards = inner, chunks
     shape, named = node.get("shape"), node.get("dimension_names")
     if not isinstance(chunks, list) or not isinstance(shape, list) or len(chunks) != len(shape):
         return None
     if not all(_whole(n) is not None for n in (*chunks, *shape)):
         return None
+    if shards is not None and (len(shards) != len(shape) or not all(_whole(n) is not None for n in shards)):
+        return None
     names = tuple(str(n) for n in named) if isinstance(named, list) and None not in named else ()
-    return StoreChunking(names if len(names) == len(shape) else (), tuple(shape), tuple(chunks))
+    return StoreChunking(
+        names if len(names) == len(shape) else (), tuple(shape), tuple(chunks), tuple(shards) if shards else ()
+    )
 
 
 def _array_said(node: dict) -> StoreArrayMetadata:
@@ -889,7 +1094,8 @@ def read_store_arrays(
     storage, *, branch: str = "main", opened: Callable[[], None] = lambda: None
 ) -> dict[str, StoreArrayMetadata]:
     """Open the repository in `storage` read-only and say what each array's
-    own metadata says of it: its codecs and how it is divided up. `opened` is
+    own metadata says of it — its codecs and how it is divided up — and whether
+    the latitudes and longitudes it is on can be read whole. `opened` is
     told once the repository is open, before its table of contents — the
     snapshot, tens of megabytes for a large store — is read.
 
@@ -902,7 +1108,15 @@ def read_store_arrays(
 
     repository = icechunk.Repository.open(storage)
     opened()
-    return asyncio.run(_array_metadata(repository.readonly_session(branch).store))
+    store = repository.readonly_session(branch).store
+    arrays, known = asyncio.run(_array_metadata(store)), {}
+    return {
+        path: replace(
+            array,
+            why_misplaced=why_array_misplaced(store, path, array.chunking.dimensions if array.chunking else (), known),
+        )
+        for path, array in arrays.items()
+    }
 
 
 def read_plain_zarr(href: str, *, address: str, timeout: float) -> dict[str, StoreArrayMetadata] | None:
@@ -1034,6 +1248,7 @@ def probe_store(href: str, *, timeout: float = STORE_TIMEOUT) -> StoreProbe:
             readable=True,
             codecs={path: array.codecs for path, array in arrays.items()},
             chunking={path: array.chunking for path, array in arrays.items() if array.chunking is not None},
+            why_misplaced={path: array.why_misplaced for path, array in arrays.items() if array.why_misplaced},
             store_format=kind,
         )
     except TimedOut:
@@ -1158,6 +1373,8 @@ def _newest_whole(
     arriving is not whole beside an older one that has all its steps.
     """
     sizes = dict(zip(field.axes, array.shape, strict=True))
+    if not all(one_per_file(array, at) for at, part in enumerate(field.axes) if part in _TIME_PARTS):
+        return None, "it keeps several time steps in one file, which GeoRiva cannot read yet", ()
 
     def cell(**at):
         return tuple({**chosen, **at}.get(part, 0) for part in field.axes)
@@ -1187,6 +1404,7 @@ def _newest_whole(
 def _sample(store, field: StoreField, ask: Callable[[str, tuple], str | None] | None = None) -> FieldSample:
     """A sample of `field` from `store`. `ask` says why the field at a cell
     may not be read, before it is."""
+    import numpy as np
     import zarr
 
     array = zarr.open_array(store, path=field.path, mode="r")
@@ -1202,7 +1420,15 @@ def _sample(store, field: StoreField, ask: Callable[[str, tuple], str | None] | 
     where = tuple({**chosen, **at}.get(part, slice(None)) for part in field.axes)
     if ask is not None and (refused := ask(field.path, where)):
         return FieldSample(readable=False, problem=refused)
-    low, high = display_range(array[where])
+    if refused := why_array_misplaced(store, field.path, array.metadata.dimension_names or (), {}):
+        return FieldSample(readable=False, problem=refused)
+    raw = np.asarray(array[where])
+    try:
+        # Decoded as a map or a point of it will be (#1077).
+        values = unpacked(raw, array.attrs)
+    except StoreUnreadable:
+        return FieldSample(readable=False, problem="it does not say in numbers how its values are packed")
+    low, high = display_range(values)
     if low is None:
         return FieldSample(readable=False, problem="the map that was read holds no values")
     return FieldSample(
@@ -1219,7 +1445,7 @@ def _sample(store, field: StoreField, ask: Callable[[str, tuple], str | None] | 
 #: Says why the file at an address in a web place may not be read, or `None` when it may (#828).
 ChunkCheck = Callable[[str], str | None]
 
-#: Seconds a web place's host has to answer for one file of it.
+#: Seconds each address of a web place's host has to answer for one file of it.
 CHUNK_TIMEOUT = 10
 
 #: How much of where a host sends its reader is repeated to an operator.
@@ -1233,8 +1459,9 @@ def chunk_refusal(
     be read; `None` when it may (#828).
 
     The host is judged as a COG's file host is (ADR 0042 §9) — `https`, a
-    public address — and one byte of the file is asked for at an address that
-    judgement saw, by a reader that follows no redirect. The store's own reader
+    public address — and one byte of the file is asked for at the addresses that
+    judgement saw, IPv4 first, by a reader that follows no redirect: the next
+    is tried only when one cannot be connected to. The store's own reader
     would follow one to any host, so a host that answers with one is refused,
     as is one that does not have the file."""
     from .asset_hosts import AssetHostAllowlist
@@ -1244,7 +1471,9 @@ def chunk_refusal(
     if addresses is None:
         return allowlist.refusal(url)
     try:
-        answer = (fetch or pinned_open)(url, addresses[0], timeout=timeout, headers={"Range": "bytes=0-0"})
+        answer = _open_at_any(
+            partial(fetch or pinned_open, url, timeout=timeout, headers={"Range": "bytes=0-0"}), addresses
+        )
     except Exception as exc:  # whatever the connection raises is an answer
         logger.warning("Web place file %s did not answer: %s", url, exc)
         return "it did not answer"
@@ -1425,15 +1654,15 @@ def _run_lengths(store, path: str, runs, known: dict):
     return lengths
 
 
-def _expected_leads(leads, length) -> tuple[timedelta, ...]:
+def _expected_leads(leads, length) -> frozenset[timedelta]:
     """The lead times of `leads` a run reaching `length` ahead is expected to
-    have, in order; every one when `length` is unknown."""
+    have; every one when `length` is unknown."""
     import numpy as np
 
-    known = sorted(lead for lead in leads if not np.isnat(lead))
+    known = [lead for lead in leads if not np.isnat(lead)]
     if length is not None and not np.isnat(length):
         known = [lead for lead in known if lead <= length]
-    return tuple(_duration(lead) for lead in known)
+    return frozenset(_duration(lead) for lead in known)
 
 
 def _duration(value) -> timedelta:
@@ -1449,11 +1678,13 @@ def _field_steps(
     skip_runs: frozenset = frozenset(),
     declared=None,
     files=None,
-) -> list[tuple[datetime | None, datetime, tuple[timedelta, ...] | None]]:
-    """`(run, valid time, lead times its run expects)` of every step in
-    `window` that the store holds for one field, of no run in `skip_runs`. The
-    last is `None` for a store without runs. What the field declares of its
-    time statistic, where it does, goes into `declared`, by its path.
+    expected=None,
+) -> list[tuple[datetime | None, datetime]]:
+    """`(run, valid time)` of every step in `window` that the store holds for
+    one field, of no run in `skip_runs`. What the field declares of its time
+    statistic, where it does, goes into `declared`, by its path. Given
+    `expected`, the lead times each of those runs expects of the field go into
+    it, by run and then by its path, a run it holds no step of too.
 
     Given `files`, the cells a file of the field may be looked for in go into
     it, by its path, newest first: a Held step of each run in `window`, the
@@ -1469,17 +1700,22 @@ def _field_steps(
     names = getattr(array.metadata, "dimension_names", None)
     if len(field.axes) != array.ndim or not names or len(names) != array.ndim:
         raise _StoreMisdescribed(f"“{field.path}” is not laid out as its collection says")
+    names = [str(name) for name in names]
+    if sorted(field.dimensions) == sorted(names):
+        # The store's own order is the one it is read in (ADR 0052, #1077).
+        part_of = dict(zip(field.dimensions, field.axes, strict=True))
+        field = replace(field, axes=tuple(part_of[name] for name in names))
     measured = {
-        part: _coordinate(store, field.path, str(name), known)
+        part: _coordinate(store, field.path, name, known)
         for part, name in zip(field.axes, names, strict=True)
-        if part in ("run", "step", "time")
+        if part in _TIME_PARTS
     }
     for part, values in measured.items():
         if len(values) != array.shape[field.axes.index(part)]:
             raise _StoreMisdescribed(f"“{field.path}” is not laid out as its collection says")
-        # A step is asked about by its chunk, which is its own only while a chunk
-        # is one step: a store laid out otherwise would read as holding nothing.
-        if array.chunks[field.axes.index(part)] != 1:
+        # A step is asked about by the file it is kept in, which is its own only while a
+        # file is one step: a store laid out otherwise would list the wrong steps (#1077).
+        if not one_per_file(array, field.axes.index(part)):
             raise _StoreMisdescribed(f"“{field.path}” no longer keeps one map per time step")
 
     chosen = _selected(store, field, array, known)
@@ -1491,7 +1727,7 @@ def _field_steps(
         if measured["time"].dtype.kind != "M":
             raise _StoreMisdescribed(f"“{field.path}” has time steps that are not dates")
         times = [(index, _moment(value)) for index, value in enumerate(measured["time"])]
-        asked = [(index, None, when, None) for index, when in times if when is not None and in_window(when, window)]
+        asked = [(index, None, when) for index, when in times if when is not None and in_window(when, window)]
         cells = [cell(time=index) for index, *_rest in asked]
         settled = []
     else:
@@ -1504,7 +1740,9 @@ def _field_steps(
             run = _moment(run_value)
             if run is None or not in_window(run, window) or (run in skip_runs and files is None):
                 continue
-            expected = _expected_leads(leads, None if lengths is None else lengths[run_index])
+            if expected is not None and run not in skip_runs:
+                length = None if lengths is None else lengths[run_index]
+                expected.setdefault(run, {})[field.key] = _expected_leads(leads, length)
             for step_index, lead in enumerate(leads):
                 when = None if np.isnat(lead) else _moment(run_value + lead)
                 if when is None:
@@ -1513,7 +1751,7 @@ def _field_steps(
                     # Not listed again; asked about only to find a file in it.
                     settled.append(cell(run=run_index, step=step_index))
                 else:
-                    asked.append((step_index, run, when, expected))
+                    asked.append((step_index, run, when))
                     cells.append(cell(run=run_index, step=step_index))
     held = _held(store, array, field.path, cells) if cells else []
     if files is not None:
@@ -1525,15 +1763,17 @@ def _field_steps(
     return [step for (_index, *step), there in zip(asked, held, strict=True) if there]
 
 
+#: The parts of an array's axes that say when a field is of.
+_TIME_PARTS = frozenset({"run", "step", "time"})
 #: The parts of an array's axes that are not extra axes.
-_PLAIN_PARTS = frozenset({"run", "step", "time", "y", "x"})
+_PLAIN_PARTS = _TIME_PARTS | {"y", "x"}
 
 
 def _selected(store, field: StoreField, array, known: dict) -> dict[str, int]:
     """Where `field`'s Selection is along each extra axis: its value found among
     the store's own coordinate (#830). A value that is gone, an extra axis the
     field selects nothing of, or one the store keeps more than one value of in
-    a chunk, is a store not laid out as the harvest was told."""
+    a file, is a store not laid out as the harvest was told."""
     selected = dict(field.selection)
     chosen = {}
     for position, part in enumerate(field.axes):
@@ -1548,7 +1788,7 @@ def _selected(store, field: StoreField, array, known: dict) -> dict[str, int]:
         index = index_of(coordinate, value)
         if index is None:
             raise _StoreMisdescribed(f"“{field.path}” no longer has “{value}” among its “{part}”")
-        if array.chunks[position] != 1:
+        if not one_per_file(array, position):
             raise _StoreMisdescribed(f"“{field.path}” no longer keeps one map per “{part}”")
         chosen[part] = index
     if selected:
@@ -1615,17 +1855,15 @@ def read_held_steps(
     repository = icechunk.Repository.open(storage)
     store = repository.readonly_session(branch).store
     found: dict[tuple[datetime | None, datetime], set[str]] = {}
-    expected: dict[datetime, tuple[timedelta, ...]] = {}
+    # Each array's own: arrays of two groups of a store may differ in their lead times (#1077).
+    expected: dict[datetime, dict[str, frozenset[timedelta]]] = {}
     declared: dict[str, Declared] = {}
     known: dict = {}
     files: dict[str, tuple[str, list[tuple]]] | None = {} if web else None
     for field_ in fields:
-        steps = _field_steps(store, field_, window, known, frozenset(skip_runs), declared, files)
-        for run, when, run_leads in steps:
+        steps = _field_steps(store, field_, window, known, frozenset(skip_runs), declared, files, expected)
+        for run, when in steps:
             found.setdefault((run, when), set()).add(field_.key)
-            if run is not None:
-                # The first array to say speaks for the run: arrays beside one another share its lead times.
-                expected.setdefault(run, run_leads)
     if files:
         _ask_about_web_places(follow_into(repository, {}).readonly_session(branch).store, web, check_chunk, files)
     return [
@@ -1633,8 +1871,9 @@ def read_held_steps(
             time=when,
             reference_time=run,
             arrays=frozenset(paths),
-            run_steps=len(expected[run]) if run is not None else None,
-            array_steps={path: frozenset(expected[run]) for path in paths} if run is not None else {},
+            run_steps=len(frozenset().union(*expected[run].values())) if run is not None else None,
+            run_reach=max(frozenset().union(*expected[run].values()), default=None) if run is not None else None,
+            array_steps={path: expected[run][path] for path in paths} if run is not None else {},
             declared={path: declared[path] for path in paths if path in declared},
         )
         for (run, when), paths in sorted(found.items(), key=lambda step: (step[0][0] or step[0][1], step[0][1]))
@@ -1701,9 +1940,21 @@ def _rfc3339(when: datetime) -> str:
     return when.astimezone(UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
 
 
+def _listing(page: dict, key: str, url: str) -> list:
+    """What `page` lists under `key`. A page with no such list is no page of a
+    listing, whatever its status said: some gateways answer an error as a
+    success, and taken for an empty listing it reads as "everything is gone" (#1077)."""
+    listed = page.get(key)
+    if not isinstance(listed, list):
+        raise UpstreamUnreachable(f"upstream catalog answered with no list of {key} for {url}")
+    return listed
+
+
 def _scheme_host_port(url: str) -> tuple[str, str | None, int | None]:
+    """Where `url` is, a port left out being the scheme's own: spelled out or not, it is one place."""
     parts = urlsplit(url)
-    return (parts.scheme, parts.hostname, parts.port)
+    port = parts.port if parts.port is not None else {"https": 443, "http": 80}.get(parts.scheme)
+    return (parts.scheme, parts.hostname, port)
 
 
 #: The answers that send a GET elsewhere.
@@ -1747,6 +1998,20 @@ def pinned_open(url: str, address: str, *, timeout: float, headers: Mapping[str,
         retries=False,
         preload_content=False,
     )
+
+
+def _open_at_any(open_at: Callable, judged: list[str]):
+    """What `open_at` answers at the first of the `judged` addresses that can be
+    connected to, IPv4 first: a deployment without IPv6 must still reach a
+    dual-stack host, as a client that looks the host up itself would. Only a
+    failure to connect moves on to the next address; any other is the answer."""
+    last = None
+    for address in sorted(judged, key=lambda found: ":" in found):
+        try:
+            return open_at(address)
+        except (urllib3.exceptions.NewConnectionError, urllib3.exceptions.ConnectTimeoutError) as failed:
+            last = failed
+    raise UpstreamUnreachable(f"upstream file unreachable at any of its addresses: {last}") from last
 
 
 class StacApiClient:
@@ -1801,8 +2066,24 @@ class StacApiClient:
         if self._is_plain_files():
             yield from self._linked_collections(self.describe_root())
             return
-        for page, page_url in self._pages(f"{self.url}/collections"):
-            for payload in page.get("collections") or []:
+        pages = self._pages(f"{self.url}/collections")
+        try:
+            first = next(pages)
+        except (UpstreamNotFound, UpstreamForbidden) as answered:
+            # Nothing is there to ask: the address may be a catalog of plain files
+            # that does not name one. Only its root can say (#1077).
+            try:
+                root = self.describe_root()
+            except UpstreamUnreachable:
+                if isinstance(answered, UpstreamForbidden):
+                    raise answered from None
+                raise
+            if root.is_api:
+                raise
+            yield from self._linked_collections(root)
+            return
+        for page, page_url in chain([first], pages):
+            for payload in _listing(page, "collections", page_url):
                 if isinstance(payload, dict):
                     yield parse_collection(payload, base_url=page_url)
 
@@ -1810,7 +2091,8 @@ class StacApiClient:
         """Whether the Upstream is a catalog of plain files, with no listing to
         ask. Known once its root has been read; before that, only an address
         that names a file is worth reading the root for — an API is asked for
-        its collections directly, with no request it was not sent before."""
+        its collections directly, with no request it was not sent before, and the
+        root is read only if it has no such listing."""
         if self._root is None and urlsplit(self.url).path.lower().endswith(".json"):
             self.describe_root()
         return self._root is not None and not self._root.is_api
@@ -1832,7 +2114,7 @@ class StacApiClient:
             return []
         pool = ThreadPoolExecutor(max_workers=self.LISTING_CONCURRENCY, thread_name_prefix="upstream-listing")
         try:
-            asked = [pool.submit(self._follow, root.child_hrefs.get(child.id), child.id) for child in root.children]
+            asked = [pool.submit(self._follow, root.child_hrefs.get(child.id), child) for child in root.children]
             done, _late = wait(asked, timeout=self.listing_timeout)
         finally:
             # Those still waiting are not waited for: their threads end with their own requests' timeouts.
@@ -1842,20 +2124,25 @@ class StacApiClient:
             for child, answer in zip(root.children, asked, strict=True)
         ]
 
-    def _follow(self, href: str | None, collection_id: str) -> UpstreamCollection | None:
-        """The collection document at `href`, when it is on the operator's own
-        host, answers, and is a collection: a child link is the Upstream's content."""
+    def _follow(self, href: str | None, offered: UpstreamCollection) -> UpstreamCollection | None:
+        """The collection document at `href`, `offered` by its link, when it is on the operator's own
+        host: a child link is the Upstream's content. `None` when the Upstream says
+        there is none, or that it is another catalog. Raises `UpstreamUnreachable`
+        when it does not answer, or answers with anything else (#1077)."""
         if href is None or not self._is_ours(href):
             return None
         try:
             page, url = self._get(href, None)
-        except UpstreamUnreachable:
+        except UpstreamNotFound:
             return None
-        if page.get("type") not in (None, "Collection"):
+        kind = page.get("type")
+        if kind == "Catalog":
             return None
+        if kind != "Collection" and (kind is not None or not page.get("id")):
+            raise UpstreamUnreachable(f"upstream catalog answered with no collection for {url}")
         described = parse_collection(page, base_url=url)
         # The id the root's link gave is the one the operator was offered and picks by.
-        return replace(described, id=collection_id)
+        return replace(described, id=offered.id, known_as=offered.known_as)
 
     def list_items(self, collection_id: str, window: Window) -> Iterator[UpstreamItem]:
         params = {"limit": self.page_size}
@@ -1863,7 +2150,7 @@ class StacApiClient:
         if start or end:
             params["datetime"] = f"{_rfc3339(start) if start else '..'}/{_rfc3339(end) if end else '..'}"
         for page, page_url in self._pages(f"{self.url}/collections/{collection_id}/items", params):
-            for payload in page.get("features") or []:
+            for payload in _listing(page, "features", page_url):
                 if isinstance(payload, dict):
                     yield parse_item(payload, base_url=page_url)
 
@@ -1908,13 +2195,13 @@ class StacApiClient:
                 judged = addresses(url)
                 if not judged:
                     raise UpstreamUnreachable(f"upstream file is at an address not allowed: {url}")
-                response = self._open_any(url, judged)
+                response = _open_at_any(partial(self._open, url, timeout=self.timeout), judged)
                 location = response.headers.get("Location") if response.status in _REDIRECTS else None
                 if not location:
                     break
                 # Closed, not returned to a pool: each hop's pool is its own, and is dropped.
                 response.close()
-                url = urljoin(url, str(location))
+                url = _joined(url, str(location))
             else:
                 raise UpstreamUnreachable(f"upstream file keeps redirecting, last to {url}")
             try:
@@ -1942,33 +2229,31 @@ class StacApiClient:
             Path(dest).unlink(missing_ok=True)
             raise
 
-    def _open_any(self, url: str, judged: list[str]):
-        """Open `url` at the first of its judged addresses that answers,
-        IPv4 first: a deployment without IPv6 must still reach a dual-stack
-        host, as a client that looks the host up itself would. Only a failure
-        to connect moves on to the next address; any other is the answer."""
-        last = None
-        for address in sorted(judged, key=lambda found: ":" in found):
-            try:
-                return self._open(url, address, timeout=self.timeout)
-            except (urllib3.exceptions.NewConnectionError, urllib3.exceptions.ConnectTimeoutError) as failed:
-                last = failed
-        raise UpstreamUnreachable(f"upstream file unreachable at any of its addresses: {last}") from last
-
     def describe_root(self) -> UpstreamRoot:
         if self._root is None:
             page, url = self._get(self.url, None)
+            says_what_it_is = page.get("type") in ("Catalog", "Collection") or page.get("conformsTo")
+            if not says_what_it_is and not isinstance(page.get("links"), list):
+                # Taken for a catalog, an error answered as a success would be one with nothing in it (#1077).
+                raise UpstreamUnreachable(f"upstream catalog answered with no catalog for {url}")
             self._root = parse_root(page, base_url=url)
         return self._root
 
-    def describe_collection(self, collection_id: str) -> UpstreamCollection | None:
+    def describe_collection(self, collection_id: str, store_href: str = "") -> UpstreamCollection | None:
         root = self.describe_root()
         if root.own is not None and root.own.id == collection_id:
             return root.own
-        href = root.child_hrefs.get(collection_id)
-        if href is None and root.is_api:
-            href = f"{self.url}/collections/{quote(collection_id, safe='')}"
-        return self._follow(href, collection_id)
+        if root.is_api:
+            href = root.child_hrefs.get(collection_id) or f"{self.url}/collections/{quote(collection_id, safe='')}"
+            return self._follow(href, UpstreamCollection(id=collection_id))
+        named = [child for child in root.children if collection_id == child.id or collection_id in child.known_as]
+        # One that is gone still counts among those sharing an id: another is not taken for it.
+        described = [self._follow(root.child_hrefs[child.id], child) for child in named]
+        if len(named) < 2:
+            return described[0] if described else None
+        return collection_named(
+            [found or child for found, child in zip(described, named, strict=True)], collection_id, store_href
+        )
 
     def bucket_region(self, bucket: str) -> str | None:
         """Asked of S3 itself, which names a bucket's region on any answer. This
@@ -2020,7 +2305,7 @@ class StacApiClient:
     def _next(self, page: dict, current: str) -> str | None:
         for link in page.get("links") or []:
             if isinstance(link, dict) and link.get("rel") == "next" and link.get("href"):
-                target = urljoin(current, str(link["href"]))
+                target = _joined(current, str(link["href"]))
                 if not self._is_ours(target):
                     raise UpstreamUnreachable(f"upstream catalog's next page is on another host: {target}")
                 return target
@@ -2028,7 +2313,10 @@ class StacApiClient:
 
     def _is_ours(self, url: str) -> bool:
         """Whether `url` is on the scheme, host and port the operator pointed this client at."""
-        return _scheme_host_port(url) == _scheme_host_port(self.url)
+        try:
+            return _scheme_host_port(url) == _scheme_host_port(self.url)
+        except ValueError:  # a port that is none
+            return False
 
     def _get(self, url: str, params: dict | None) -> tuple[dict, str]:
         """The JSON object at `url`, and the URL it was found at once any redirects were followed."""
@@ -2051,13 +2339,17 @@ class StacApiClient:
             location = response.headers.get("Location") if response.status_code in _REDIRECTS else None
             if not location:
                 break
-            target = urljoin(url, str(location))
+            target = _joined(url, str(location))
             if not self._is_ours(target):
                 raise UpstreamUnreachable(f"upstream catalog redirects to another host: {target}")
             # A redirect's address is whole: it carries whatever of our query the Upstream kept.
             url, params = target, None
         else:
             raise UpstreamUnreachable(f"upstream catalog keeps redirecting, last to {url}")
+        if response.status_code in (404, 410):
+            raise UpstreamNotFound(f"upstream catalog answered {response.status_code} for {url}")
+        if response.status_code == 403:
+            raise UpstreamForbidden(f"upstream catalog answered 403 for {url}")
         if response.status_code != 200:
             raise UpstreamUnreachable(f"upstream catalog answered {response.status_code} for {url}")
         try:

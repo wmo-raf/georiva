@@ -94,16 +94,18 @@
                             </td>
                         </tr>
                     {% endif %}
-                    {% if collection.item_count %}
-                        <tr>
-                            <th scope="row"><i class="bi bi-calendar3"></i> {% trans "Items" %}</th>
-                            <td class="gr-mono">{{ collection.item_count }}</td>
-                        </tr>
-                    {% endif %}
-                    {% if collection.crs %}
+                    {% with item_count=collection.items.count %}
+                        {% if item_count %}
+                            <tr>
+                                <th scope="row"><i class="bi bi-calendar3"></i> {% trans "Items" %}</th>
+                                <td class="gr-mono">{{ item_count }}</td>
+                            </tr>
+                        {% endif %}
+                    {% endwith %}
+                    {% if crs_labels %}
                         <tr>
                             <th scope="row"><i class="bi bi-globe"></i> CRS</th>
-                            <td class="gr-mono">{{ collection.crs }}</td>
+                            <td class="gr-mono">{% if crs_labels|length > 1 %}{% trans "Differs between items:" %} {% endif %}{{ crs_labels|join:", " }}</td>
                         </tr>
                     {% endif %}
                     {% if collection.spatial_extent %}
@@ -163,6 +165,10 @@
                 {# ── Sidebar: variable selector + date/run filters ── #}
                 <aside class="gr-sidebar gr-items-sidebar">
                     <form method="get" id="grItemsFilterForm">
+                        {# Kept when the variable changes; collection-detail.js leaves it out when the run does. #}
+                        {% if filters.date %}
+                            <input type="hidden" name="date" id="grDateCarried" value="{{ filters.date }}">
+                        {% endif %}
 
                         {# Variable selector — radio group, drives item queryset + thumbnails #}
                         {% if variables %}
@@ -309,7 +315,7 @@
                                             aria-label="{% trans "Forecast run" %}">
                                         {% for choice in run.choices %}
                                             <option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>
-                                                {{ choice.reference_time|date:"d M Y H:i" }} UTC{% if choice.is_default %} ({% trans "latest" %}){% endif %}{% if choice.in_progress %} ({% trans "in progress" %}){% endif %}
+                                                {{ choice.reference_time|date:"d M Y H:i" }} UTC{% if choice.is_default %} ({% trans "latest" %}){% endif %}{% if choice.in_progress %} ({% trans "in progress" %}){% endif %}{% if choice.incomplete %} ({% trans "incomplete" %}){% endif %}
                                             </option>
                                         {% endfor %}
                                     </select>
@@ -336,7 +342,7 @@
                                 </li>
                                 {% if run.unavailable %}
                                     <li class="gr-items-filter-note" role="status">
-                                        {% trans "That run is no longer available, showing the latest." %}
+                                        {% if run.selected.for_date %}{% trans "That run is no longer available, showing one that holds the date." %}{% else %}{% trans "That run is no longer available, showing the latest." %}{% endif %}
                                     </li>
                                 {% endif %}
                             {% endif %}
@@ -390,10 +396,10 @@
                                                 {% trans "Run" %}: {{ item.reference_time|date:"d M Y H:i" }} UTC
                                             </span>
                                         {% endif %}
-                                        {% if item.horizon_hours %}
+                                        {% if item.lead_label %}
                                             <span class="gr-item-card-meta">
                                                 <i class="bi bi-clock"></i>
-                                                +{{ item.horizon_hours|floatformat:0 }}h
+                                                {{ item.lead_label }}
                                             </span>
                                         {% endif %}
                                     </div>

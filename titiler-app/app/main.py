@@ -3,13 +3,18 @@ from app.logging_config import configure_logging
 configure_logging()
 
 import logging
+import math
 from contextlib import asynccontextmanager
 
 import numpy as np
 from fastapi import Depends, FastAPI, HTTPException, Path, Query, Request, Response
 from fastapi.responses import JSONResponse
 from rasterio.errors import RasterioIOError
+from rasterio.warp import transform
+from rio_tiler.constants import WGS84_CRS
+from rio_tiler.errors import TileOutsideBounds
 from rio_tiler.models import ImageData
+from rio_tiler.utils import get_vrt_transform
 from starlette.middleware.cors import CORSMiddleware
 from uvicorn.middleware.proxy_headers import ProxyHeadersMiddleware
 
@@ -25,7 +30,9 @@ from app.dependencies import (
     resolve_source,
     resolve_tile_config,
 )
+from app.longitudes import is_lon_lat
 from app.middleware import PreviewCacheMiddleware, RequestLoggingMiddleware
+from app.outside import outside_the_data
 from app.reader import ResilientReader, is_not_found
 from app.served import ServedTilerFactory, conversion, served
 from app.store import StoreError
@@ -129,6 +136,8 @@ async def store_error_handler(request: Request, exc: StoreError) -> JSONResponse
     return JSONResponse(status_code=exc.status_code, content={"detail": exc.detail}, headers=_NEVER_CACHED)
 
 
+app.add_exception_handler(TileOutsideBounds, outside_the_data)
+
 app.include_router(
     cog.router,
     prefix=TILE_ROUTE_PREFIX,
@@ -152,16 +161,62 @@ app.include_router(wmts_rest_router, prefix=TILE_ROUTE_PREFIX)
 # ---------------------------------------------------------------------------
 
 
+#: The longest side of a texture where none is asked for, and the longest one that is made larger than its raster.
+TEXTURE_CAP = 4096
+
+
+def _whole_extent(src: ResilientReader, max_size: int) -> ImageData:
+    """The raster's whole extent as a picture its reader lays over longitude and latitude.
+
+    A raster in any other coordinates (``is_lon_lat``) is drawn on a grid of longitude and latitude
+    over the extent its Item records (#1074): its own rows and columns follow
+    neither, so a map placing them by that extent would misplace them.
+    """
+    if is_lon_lat(src.crs):
+        return src.preview(max_size=max_size)
+    west, south, east, north = src.get_geographic_bounds(WGS84_CRS)
+    if west >= east:  # on both sides of the antimeridian
+        west, east = -180.0, 180.0
+    size = {"max_size": max_size}
+    if east - west >= 360 - 1e-6:
+        size = _size_round_the_globe(src, (west, south, east, north), max_size)
+    return src.part((west, south, east, north), bounds_crs=WGS84_CRS, dst_crs=WGS84_CRS, **size)
+
+
+def _size_round_the_globe(src: ResilientReader, bounds, max_size: int) -> dict:
+    """The size of a texture of every longitude whose pixels are no larger than the raster's cells (#1080).
+
+    GDAL sizes a warp by the raster's own rows and columns, and a regional one across the antimeridian, or
+    over a pole, has too few of them to go round the globe. The cell measured is the one at its middle.
+    """
+    _, width, height = get_vrt_transform(src.dataset, bounds, dst_crs=WGS84_CRS)
+    column, row, grid = src.width / 2, src.height / 2, src.dataset.transform
+    corners = grid @ (column, row), grid @ (column + 1, row), grid @ (column, row + 1)
+    lons, lats = transform(src.crs, WGS84_CRS, *zip(*corners, strict=True))
+    if all(map(math.isfinite, (*lons, *lats))):
+        cell = min(_arc(lons[0], lats[0], lons[n], lats[n]) for n in (1, 2))
+        width = max(width, math.ceil((bounds[2] - bounds[0]) / cell))
+        height = max(height, math.ceil((bounds[3] - bounds[1]) / cell))
+    # Nothing else bounds it: other sizes are held to the raster's own rows and columns, whatever is asked for.
+    fits = min(1.0, min(max_size, TEXTURE_CAP) / max(width, height))
+    return {"width": max(1, round(width * fits)), "height": max(1, round(height * fits))}
+
+
+def _arc(lon: float, lat: float, other_lon: float, other_lat: float) -> float:
+    """How far apart two places are, in degrees along the ground."""
+    lat, other_lat, turn = map(math.radians, (lat, other_lat, other_lon - lon))
+    half = math.sin((other_lat - lat) / 2) ** 2 + math.cos(lat) * math.cos(other_lat) * math.sin(turn / 2) ** 2
+    return math.degrees(2 * math.asin(math.sqrt(half)))
+
+
 @app.get(TILE_ROUTE_PREFIX + "/encoded-preview.png")
 def encoded_preview(
-    src_path: str = Depends(SemanticPathParams),
+    src_path=Depends(SemanticPathParams),
     tile_config: dict = Depends(SemanticTileConfig),
-    max_size: int = Query(4096, ge=1, description="Cap on the longest image side (native grid if smaller)"),
+    max_size: int = Query(TEXTURE_CAP, ge=1, description="Cap on the longest image side (native grid if smaller)"),
     v: str | None = Query(
         None,
-        description=(
-            "Render-config version token; varies the URL so caches never serve a texture scaled to a superseded range"
-        ),
+        description=("Render-config and data version token; the answer is cacheable only when it names what was drawn"),
     ),
 ) -> Response:
     """The whole extent as one value-encoded texture: pixel = encode(value), vmin→vmax onto 0→255.
@@ -171,12 +226,12 @@ def encoded_preview(
     decodes over ``X-Image-Unscale`` through the curve ``X-Image-Curve`` names
     (``linear``, ``sqrt`` or ``log``, #787) for a readout. The range comes from the
     same always-current tile config the tile routes resolve per request, so
-    there is no encode-time state to go stale (ADR 0021); ``v`` is opaque to
-    this service and exists only to key caches. The immutable cache header is
-    safe for exactly that reason: a range change arrives as a different URL.
+    there is no encode-time state to go stale (ADR 0021). ``v`` names that config
+    and the data drawn, and ``PreviewCacheMiddleware`` lets the answer be kept only
+    where both are what was drawn.
     """
     with ResilientReader(src_path) as src:
-        img = src.preview(max_size=max_size)
+        img = _whole_extent(src, max_size)
 
     # A catalog that crops its maps to a boundary (ADR 0038) crops the texture
     # the same way: masked pixels render with alpha 0, which is how a layer
@@ -192,7 +247,6 @@ def encoded_preview(
         img.render(img_format="PNG"),
         media_type="image/png",
         headers={
-            "Cache-Control": "public, max-age=31536000, immutable",
             "X-Image-Unscale": unscale,
             "X-Image-Curve": curve.curve_of(tile_config),
             "X-Image-Bounds": ",".join(str(b) for b in img.bounds) if img.bounds else "",
@@ -214,8 +268,8 @@ def vector_preview(
     v_variable: str = Query(..., description="Slug of the northward (v) component"),
     time: str = Query(..., description="Valid time in ISO 8601 UTC (e.g. 2026-03-23T12:00:00Z)"),
     reftime: str | None = Query(None, description="Forecast reference time in ISO 8601 UTC"),
-    max_size: int = Query(4096, ge=1, description="Cap on the longest image side (native grid if smaller)"),
-    v: str | None = Query(None, description="Render-config version token; varies the URL for caches"),
+    max_size: int = Query(TEXTURE_CAP, ge=1, description="Cap on the longest image side (native grid if smaller)"),
+    v: str | None = Query(None, description="Render-config and data version tokens of u, a dot, those of v"),
 ) -> Response:
     """A u/v pair as one texture: R = u, G = v, B = 0, alpha = both components valid.
 
@@ -223,7 +277,7 @@ def vector_preview(
     current ranges, so ``atan2(v, u)`` of the decoded pixel is the direction
     in the source data; per-band ranges would bend every angle off the axes.
     Like ``encoded-preview.png`` this is derived per request and never stored
-    (ADR 0021); ``v`` is opaque here and exists to key caches, and the
+    (ADR 0021), and kept under its ``v`` by the same rule; the
     collection-scoped address is gated by nginx like every other tile route.
     """
     time_dt = parse_iso_datetime(time, "time")
@@ -237,7 +291,7 @@ def vector_preview(
         configs.append(resolve_tile_config(org_slug, catalog_slug, collection_slug, variable))
         src_path = resolve_source(org_slug, catalog_slug, collection_slug, variable, time_dt, reftime_dt)
         with ResilientReader(src_path) as src:
-            images.append(src.preview(max_size=max_size))
+            images.append(_whole_extent(src, max_size))
     u_img, v_img = images
 
     if u_img.array.shape != v_img.array.shape or tuple(u_img.bounds) != tuple(v_img.bounds) or u_img.crs != v_img.crs:
@@ -278,7 +332,6 @@ def vector_preview(
         out.render(img_format="PNG"),
         media_type="image/png",
         headers={
-            "Cache-Control": "public, max-age=31536000, immutable",
             "X-Image-Unscale": unscale,
             "X-Image-Bounds": ",".join(str(b) for b in out.bounds) if out.bounds else "",
         },

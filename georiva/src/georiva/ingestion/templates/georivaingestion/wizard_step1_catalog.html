@@ -27,7 +27,7 @@
             <label class="w-field__label" for="new_catalog_slug">{% trans "Slug" %} <sup>*</sup></label>
             <input type="text" name="new_catalog_slug" id="new_catalog_slug" class="w-field__input"
                    value="{{ session.new_catalog_slug|default:'' }}" pattern="[a-z0-9\-]+">
-            <p class="w-field__help-text">{% trans "Lowercase letters, digits, and hyphens. Cannot be changed after data is ingested." %}</p>
+            <p class="w-field__help-text">{% trans "Lowercase letters, digits, and hyphens. Type one if the name has no Latin letters. Cannot be changed after data is ingested." %}</p>
         </div>
         <div class="w-field__wrapper uwiz-field">
             <label class="w-field__label" for="new_catalog_format">{% trans "File format" %} <sup>*</sup></label>

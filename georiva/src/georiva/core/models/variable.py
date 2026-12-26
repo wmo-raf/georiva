@@ -15,7 +15,7 @@ from wagtail.fields import StreamField
 from wagtail.models import Orderable
 
 from georiva.core.time_statistic import Declared
-from georiva.core.unit_utils import Conversion, ConversionRefused
+from georiva.core.unit_utils import SIGNIFICANT_DIGITS, Conversion, ConversionRefused
 
 from .download_access import download_access_field
 
@@ -118,6 +118,11 @@ class VectorComponents:
         from georiva.core.selection import split_field_key
 
         return split_field_key(self.u)[1] == split_field_key(self.v)[1]
+
+
+#: The words of a CF standard name that say its values are angles on a circle:
+#: ``wind_from_direction``, ``direction_of_sea_ice_velocity``, ``solar_azimuth_angle``.
+_CIRCULAR_WORDS = frozenset({"direction", "azimuth"})
 
 
 class Variable(TimeStampedModel, ClusterableModel, Orderable):
@@ -725,9 +730,31 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
     def is_derived(self):
         return self.transform_type != self.TransformType.PASSTHROUGH
 
+    @property
+    def holds_direction(self) -> bool:
+        """Whether its values are angles on a circle, such as a wind's direction, so an average of
+        them is misleading: that of 350° and 10° is 180° (#1074).
+
+        One computed from u and v says so by its transform. Any other — read from a file, copied from
+        an Upstream, made by a product — says it by its CF standard name; and one with no standard
+        name is taken for a direction when it is stored in degrees or radians, since nothing says it
+        is an angle that may be averaged."""
+        from georiva.core.unit_utils import is_angle
+
+        if self.transform_type == self.TransformType.VECTOR_DIRECTION:
+            return True
+        if self.standard_name:
+            return not _CIRCULAR_WORDS.isdisjoint(self.standard_name.split("_"))
+        return is_angle(self.source_unit.symbol)
+
     def _named_sources(self) -> dict[str, str]:
         """Each of its sources' kind (``primary``, ``u_component``, …) with the name it gives."""
         return {block.block_type: block.value["source_name"] for block in self.sources or []}
+
+    @property
+    def is_vector(self) -> bool:
+        """Whether it is computed from two others, a u and a v, rather than read from anywhere (ADR 0048)."""
+        return self.transform_type in VECTOR_TRANSFORMS
 
     @property
     def vector_components(self) -> VectorComponents | None:
@@ -825,6 +852,14 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
     def served_range(self) -> tuple:
         """:attr:`value_range` in the served unit."""
         return self.served(self.value_min), self.served(self.value_max)
+
+    @property
+    def range_label(self) -> str:
+        """:attr:`served_range` in words, with the unit it is in: ``-23.15 – 46.85 °C``."""
+        if self.value_min is None or self.value_max is None:
+            return ""
+        low, high = (f"{value:.{SIGNIFICANT_DIGITS}g}" for value in self.served_range)
+        return f"{low} – {high} {self.shown_unit}".rstrip()
 
     def served_palette(self, palette: list) -> list:
         """``[[value, color], ...]`` stops with each value in the served unit."""

@@ -24,6 +24,7 @@ from georiva.core.phases import current_phase
 from georiva.ingestion.models import Delivery, RunIngestion
 from georiva.sources.health import Health
 from georiva.sources.models import FetchRun
+from georiva.sources.tasks import schedule_name
 
 #: How many marks a strip holds at most.
 HISTORY_LENGTH = 20
@@ -82,6 +83,9 @@ def _run_mark(run) -> Mark:
     label = status.label
     if status == FetchRun.Status.COMPLETED and run["files_failed"]:
         colour, label = WARNING, _("Completed, some files failed")
+    elif status == FetchRun.Status.COMPLETED and run["files_not_published"] and not run["files_fetched"]:
+        # Nothing wrong and nothing new: what it asked for is not out upstream yet (ADR 0070).
+        colour, label = GREY, _("Waiting on upstream")
     return Mark(
         colour,
         _("%(outcome)s %(when)s ago") % {"outcome": label, "when": _ago(run["started_at"])},
@@ -118,23 +122,52 @@ def _strips(rows, queryset, partition, order, fields, mark):
 
 
 def _schedules(rows):
-    """When each pull and harvest feed's beat task next fires, keyed by the feed's pk.
+    """When each pull and harvest feed next runs, keyed by the feed's pk.
 
-    The task fires at the shortest interval among the feed and its collection
-    links (``sources/tasks.py``), so it, not the feed's own interval, says when
-    the feed next runs.
+    Its beat task wakes it at the shortest interval among the feed and its
+    collection links (``sources/tasks.py``), but a wake-up runs only the
+    collections whose own interval has passed. So the feed next runs at the first
+    wake-up at or after its soonest collection is due.
     """
-    names = {f"georiva.sources.tasks.run_data_feed_loader:{row.feed.pk}": row.feed.pk for row in rows}
+    names = {schedule_name(row.feed.pk): row.feed.pk for row in rows}
     if not names:
         return {}
-    schedules = {}
+    wakes = {}
     for task in PeriodicTask.objects.filter(name__in=names, enabled=True, interval__isnull=False).select_related(
         "interval"
     ):
         since = task.last_run_at or task.start_time or task.date_changed
         if since is not None:
-            schedules[names[task.name]] = since + task.interval.schedule.run_every
+            every = task.interval.schedule.run_every
+            wakes[names[task.name]] = (since + every, every)
+    due = _soonest_due({row.feed.pk: row.feed for row in rows if row.feed.pk in wakes}, wakes)
+    schedules = {}
+    for pk, (wake, every) in wakes.items():
+        if (soonest := due.get(pk)) is not None and soonest > wake and every:
+            # Whole wake-ups from the next one to the first at or after it is due.
+            wake += every * -((wake - soonest) // every)
+        schedules[pk] = wake
     return schedules
+
+
+def _soonest_due(feeds, wakes):
+    """When each feed's soonest collection is next due, keyed by the feed's pk;
+    absent for a feed with no collections, or one with a collection that never ran.
+
+    Due as `DataFeedCollectionLink.is_due` has it: half a wake-up early, so the
+    wake-up shown is the one that will run it."""
+    from georiva.sources.models import DataFeedCollectionLink
+
+    due, never_ran = {}, set()
+    for link in DataFeedCollectionLink.objects.filter(data_feed_id__in=feeds).non_polymorphic():
+        link.data_feed = feeds[link.data_feed_id]
+        every = wakes[link.data_feed_id][1]
+        at = link.next_due_at(every.total_seconds() / 60)
+        if at is None:
+            never_ran.add(link.data_feed_id)
+            continue
+        due[link.data_feed_id] = min(due.get(link.data_feed_id, at), at)
+    return {pk: at for pk, at in due.items() if pk not in never_ran}
 
 
 def _stages(rows):
@@ -220,7 +253,7 @@ def attach_history(rows, now):
         FetchRun.objects.all(),
         "data_feed_id",
         "started_at",
-        ("pk", "status", "started_at", "files_failed"),
+        ("pk", "status", "started_at", "files_failed", "files_not_published", "files_fetched"),
         _run_mark,
     )
     deliveries = _strips(

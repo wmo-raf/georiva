@@ -577,7 +577,10 @@ class AreaStyleNotPublishedTests(NotPublishedTests):
         self.assertEqual(self.published(), before)
 
     def test_it_never_warms_the_palette_cache(self):
-        with mock.patch("georiva.core.machine_plane.palette_cache.warm_variable") as warm:
+        with (
+            mock.patch("georiva.core.machine_plane.palette_cache.warm_variable") as warm,
+            self.captureOnCommitCallbacks(execute=True),
+        ):
             self.client.post(
                 self.form_url,
                 {

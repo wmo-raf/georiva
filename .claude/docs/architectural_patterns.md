@@ -74,7 +74,7 @@ Access via import: `from georiva.core.storage import storage`
   notifications that trigger ingestion. There is no staging bucket: every feed ingests straight to published
   (ADR 0066 §8).
 - `ARCHIVE` (`georiva-archive`) preserves raw inputs; `ASSETS` (`georiva-assets`) serves processed COGs and is
-  public-read except under Restricted prefixes (ADR 0057); `ZARR` (`georiva-zarr`) holds Timeseries stores
+  public-read except under Restricted, non-public and inactive prefixes (ADR 0057); `ZARR` (`georiva-zarr`) holds Timeseries stores
   (ADR 0058); `PUBLICATIONS` holds what publisher plugins write through `PublicationSink` (ADR 0027);
   `QUARANTINE` holds refused push deliveries (ADR 0034); `PREVIEWS` (`georiva-previews`) a derived product's
   previews, expiring after a day (ADR 0066 §25, `processing/previews.py`).
@@ -101,7 +101,7 @@ Access via import: `from georiva.core.storage import storage`
   an upstream URL. `core/storage/asset_location.py` is the only place that tells them apart — read it through
   `asset.location` (`is_remote`, `key`, `public_url()`, `open_raster()`) or filter with `local_q()` / `remote_q()`;
   never test the href string yourself. Whole-asset readers open by range (`Bucket.open_raster`, an fsspec opener
-  for GDAL), never `read_bytes`
+  for GDAL), never `read_bytes`, and read in a `with`: its end raises what a failed read met (#1104)
 - **A Store asset** (ADR 0044 §3) is a Remote asset whose href is a whole Upstream store: `format=ZARR`, the same
   href on every asset of the collection, the array's path in `Asset.store_array`, and the slice in its Item's
   reference time and valid time. Ask `asset.location.is_store` or filter with `store_q()`; `open_raster()` refuses
@@ -120,6 +120,17 @@ Access via import: `from georiva.core.storage import storage`
   callback answers `?time=` with `remote_href` as the miss path, `public`-only. A Store asset's value is instead
   `store_entry` as JSON — store, array, and the harvesting feed's `pinned_chunk_locations` — answered on the miss
   path as `remote_store`; Titiler selects the run and step by value among the store's coordinates (ADR 0044 §9)
+- **Which data a timestep holds** (ADR 0021's last amendment, #1080): a rewritten COG keeps its key, so Django publishes a
+  data version per timestep (`core/machine_plane/data_versions.py`) and Titiler makes GDAL forget the address when it
+  changed (`titiler-app/app/freshness.py`). `AssetMaterializer.write_cog` marks the timestep before it overwrites, and
+  an `Asset` save publishes on commit; code that writes Asset rows with `update` calls `data_versions.publish_drawn_assets`,
+  which publishes the Remote assets too.
+  A picture's `v=` is `{render token}-{data version}`, spelled by `addresses.py` and checked by
+  `titiler-app/app/middleware.py`: change both together
+- **A switched-off Variable is told to Titiler by silence** (#1080): `warm_variable` and `publish_remote_assets`
+  read `is_active` from the row and drop its palette keys and its remote-assets hash when it is off, and the callback
+  answers 404. Publish through those two, never by writing a key yourself. Its data versions are kept: they draw nothing
+  without a render config, and are right when it is switched back on
 - **Titiler reads a store itself** (`titiler-app/app/store.py`, ADR 0044 §9, §11): it discards the repository's own
   virtual chunk containers and builds anonymous ones for the pinned `s3://`/`gs://` prefixes only. This restates
   core across the process boundary — `store.open_repository` ↔ `harvest/upstream.open_repository`,
@@ -128,7 +139,7 @@ Access via import: `from georiva.core.storage import storage`
   `_axes`, `repository_storage`, `refused_place`), which `harvest/upstream.py` also reads stores through — and a
   change to one must touch the other; tests on each side assert the container override. A harvest republishes its
   mapped Variables at the end of a run; an `Asset` save or delete updates its one field. Anything else that
-  rewrites hrefs with `.update()` must call `publish_variable`. Timeseries read local and Remote assets alike by
+  rewrites hrefs with `.update()` must call `publish_drawn_assets`. Timeseries read local and Remote assets alike by
   Direct read through the read module (`core/values/`: `session.point_series` / `area_series`, ADR 0046 §10,
   ADR 0058)
 
@@ -158,9 +169,23 @@ and the `analysis/zonal_stats/service.py` functions.
 **Key methods**:
 
 - `acquire()`: Atomic lock via `filter().update()` — only one worker wins
-- `mark_completed()` / `mark_failed()`: State transitions
-- `is_stale` property: Detects crashed workers via `LOCK_TIMEOUT` (30 min)
+- `mark_completed()` / `mark_partial()` / `mark_failed()`: State transitions; given `locked_by`, they apply only while
+  that worker holds the lock and return whether they did
+- `beat()`: The worker's heartbeat, per timestep and variable; False once the lock is another's (`LockLost`)
+- `is_stale` property: Detects crashed workers: no heartbeat for `LOCK_TIMEOUT` (30 min), however long the run
 - `reset_stale_locks()`: Reclaims stale locks for retry
+- `updated_at`: when the row last changed. `FileIngestionQuerySet.update()` moves it, so no transition sets it; a
+  heartbeat alone does not. A pending file is overdue, a finished one is pruned, and lists are ordered by it
+
+A Collection's recorded extent is widened only through `Collection.widen_extent()`: one conditional `UPDATE` with
+`LEAST`/`GREATEST`, because every writer holds an instance another may have overtaken. Whatever adds an Item calls it
+after the Item is written. It narrows only through `Collection.recalculate_extent()`, from the Items that remain: any ORM
+delete of Items asks for one per transaction (`core/extent_recalculation.py`, task `recalculate_extents`; by hand, the
+command of that name). What an Item says of its Assets' grids and area is written by `core/grids.py`'s `settle(row, asset)`
+only, called under the Item's lock after an Asset is written; ask `Asset.grid` and `Asset.extent` where cells are. Code that replaces an existing Item's `bounds` calls `item_moved(item, was)` after it, in the same
+transaction: `update()` sends no signal, and it asks only where the Item left an edge of the recorded extent. A writer locks the row `FOR KEY SHARE`, which writers share, and a recalculation `FOR UPDATE`
+before it reads the Items: without that, one could narrow the row after a writer found it wide enough and before that
+writer's Item was committed.
 
 The same locking + sweep pattern, for derived artefacts, is `core/build_discipline/` — `BuildDisciplinedModel`
 (`pending → building → ready → stale → failed`, `LOCK_TIMEOUT`, claim at dispatch, `sweep_builds`; ADR 0027).
@@ -185,17 +210,23 @@ it is (ADR 0025, ADR 0037):
   so a preview never waits behind a product's backfill of hundreds of units on `georiva-processing` (ADR 0066 §25)
 
 Declare the queue on the task and dispatch with `delay(...)`. `apply_async(queue=...)` silently overrides the
-declaration, so the same test walks the package AST and fails if any dispatch site names a queue.
+declaration, so the same test walks the package AST and fails if any dispatch site names a queue. A task that declares
+none runs on `georiva-default` (`CELERY_TASK_DEFAULT_QUEUE`); core's own must each declare one.
 
 **Task patterns** (seen in `ingestion/tasks.py` and `core/tasks.py`):
 
 - `bind=True` for access to `self.request.id` (worker ID for locking)
-- `acks_late=True` — message acknowledged only after completion
+- `acks_late=True` — message acknowledged only after completion. A task whose process is killed then goes back to the
+  head of its queue, without limit: one that can exhaust the worker's memory and holds no lock sets
+  `reject_on_worker_lost=False`, and a fetch is acknowledged as it starts, as its sweep recovers it (ADR 0071)
+- A worker asked to stop gives its tasks `GEORIVA_CELERY_WORKER_STOP_SECONDS` (240), then hands them back to the queue
+  (`config/celery.py`); the compose files' `stop_grace_period` must stay longer (ADR 0071)
 - Late imports inside task body to avoid circular imports
 - `sync` parameter on sweep tasks for testability: `dispatch = task.delay if not sync else task.run`
 
 **Retries**: Ingestion tasks use `max_retries=0` (recovery via `sweep_unprocessed`). Newer, idempotent tasks use
 bounded retries instead — e.g. `analysis/zonal_stats/tasks.py` (`compute_boundary_zonal_stats`, `max_retries=3`).
+A derived product's unit is retried by `sweep_derivations`, with backoff kept on its row (`DerivationRun.retry_due`).
 
 **Periodic task registration** via an `@app.on_after_finalize.connect` receiver that hands a list of
 `PeriodicSpec`s to `register_periodic_tasks` (`utils/periodic.py`), which creates the schedule records.
@@ -222,12 +253,24 @@ bounded retries instead — e.g. `analysis/zonal_stats/tasks.py` (`compute_bound
 **Levels** (from outer to inner):
 
 1. File-level: Catches all exceptions, records in `IngestionResult.errors`
-2. Collection-level: Per-collection processing wrapped in try/catch
+2. Collection- and timestep-level: each failure is recorded with `IngestionResult.add_loss`, which sets `incomplete`
 3. Variable-level: Individual variable failures tracked in `failed_variables` list
 4. Asset-level: Per-asset save operations independently guarded
 
 **Convention**: Errors are captured and logged at each level without re-raising. Processing continues for remaining
-items. A file with partial variable failures keeps the source file for later re-processing rather than archiving it.
+items. `IngestionResult.success` means the whole file went in. A file of which anything was lost is recorded
+`failed` through `FileIngestion.mark_partial` (`is_partial`, event outcome `partial`): its source is kept, the Sweep
+retries it up to `MAX_RETRIES`, and it opens its model run without counting as arrived. The source is archived and
+deleted (`SourceFileManager.settle`) only after `completed` is recorded; until that is done the row is
+`source_unsettled`, and the Sweep finishes it.
+
+A key written again after its row ended goes through `ingestion/rewrites.py`: `unread_write` says whether the last
+attempt read what is stored (`FileIngestion.read_version`), and `take_up_fetched_again` decides for `sources`, where only
+changed content is ingested and an unchanged copy is deleted. Compare content by ETag or `read_digest`, never by version.
+
+What the file does not hold (a variable, or one at some steps) is not a failure: `IngestionResult.add_not_held` notes
+it, `FileIngestion.not_held` keeps it for the file's page, and the file completes. So a format plugin raises for what
+it cannot read and answers "no times" only for what is not there. A file holding none of what is asked of it fails.
 
 ## 10. Wagtail Hook Integration
 
@@ -236,8 +279,8 @@ Multiple apps register Wagtail admin customizations via `wagtail_hooks.py` files
 | App             | File                                    | Hooks used                                                                                              |
 |-----------------|-----------------------------------------|---------------------------------------------------------------------------------------------------------|
 | core            | `core/wagtail_hooks.py`                 | `register_admin_urls`, `register_admin_menu_item`, `register_admin_viewset`, `construct_main_menu`, `register_icons`, `construct_homepage_panels`, `construct_homepage_summary_items`, `construct_settings_menu`, `register_settings_menu_item`, `insert_global_admin_css`, `register_log_actions`, `before_bulk_action`, and core's own Maps & styling menu hook |
-| organisations   | `organisations/wagtail_hooks.py`        | `register_admin_urls`, `register_admin_viewset`, `register_settings_menu_item`, `construct_homepage_panels`, `construct_explorer_page_queryset`, `construct_page_chooser_queryset`, `insert_global_admin_css`, `insert_global_admin_js` |
-| sources         | `sources/wagtail_hooks.py`              | `register_admin_urls`, `register_admin_viewset`                                                         |
+| organisations   | `organisations/wagtail_hooks.py`        | `register_admin_urls`, `register_admin_viewset`, `register_settings_menu_item`, `construct_homepage_panels`, `construct_explorer_page_queryset`, `construct_page_chooser_queryset`, `construct_admin_api`, `insert_global_admin_css`, `insert_global_admin_js` |
+| sources         | `sources/wagtail_hooks.py`              | `register_admin_urls`, `register_admin_viewset`, `register_permissions`                                 |
 | ingestion       | `ingestion/wagtail_hooks.py`            | `register_admin_urls`, `register_permissions`                                                           |
 | events          | `events/wagtail_hooks.py`               | `register_admin_urls`, `insert_global_admin_css`, core's Instance settings-group hook                   |
 | accounts        | `accounts/wagtail_hooks.py`             | `register_admin_urls`, `register_account_menu_item`                                                     |
@@ -257,6 +300,8 @@ Topic (thematic tag) ──M2M──→ Catalog ──1:N──→ Collection �
 ```
 
 - **Catalog** (`core/models/catalog.py`): Top container, maps to STAC Catalog. Owns file_format, boundary, clip_mode.
+  Ask `core/boundaries.py`'s `boundary_to_clip_to(catalog)` what to cut its data to, never `catalog.boundary`: it raises
+  `BoundaryLost` where the boundary was deleted (ADR 0038).
 - **Collection** (`core/models/collection.py`): Dataset within catalog. Owns temporal config (time_resolution, forecast
   settings), `boundary_stats_timing` (when area statistics are computed: Off for a new one, ADR 0065) and
   `boundary_stats_levels`. It carries no link to what feeds it: a feed (`DataFeed`, `PushFeed`,
@@ -277,7 +322,8 @@ Topic (thematic tag) ──M2M──→ Catalog ──1:N──→ Collection �
 
 `config/settings/base.py` → `dev.py` → `production.py`
 
-- **base.py**: All shared config, reads `.env` via `django-environ`
+- **base.py**: All shared config, reads `.env` with `env` from `config/env.py`: blank means
+  the default, and so does a value it cannot read, with a line in the log (see CLAUDE.md, Configuration)
 - **dev.py**: Imports `from .base import *`, sets `DEBUG=True`, permissive CORS
 - **production.py**: Production-only overrides (security headers, etc.)
 

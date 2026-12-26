@@ -139,9 +139,15 @@
 
     <form method="post">
         {% csrf_token %}
-        <p class="help-block help-warning">
-            {% trans "Unticking a variable removes it and all its data. You are asked to confirm before anything is removed." %}
-        </p>
+        {% if may_remove %}
+            <p class="help-block help-warning">
+                {% trans "Unticking a variable removes it and all its data. You are asked to confirm before anything is removed." %}
+            </p>
+        {% else %}
+            <p class="help-block help-info">
+                {% trans "You can add variables here. Removing one, with its data, needs permission to delete collections." %}
+            </p>
+        {% endif %}
 
         <div class="dcv-vars-header">
             <span class="dcv-vars-label">
@@ -176,7 +182,7 @@
                                    name="variables"
                                    value="{{ entry.var_def.key }}"
                                    data-group="{{ grp.key }}"
-                                   {% if entry.active %}checked{% endif %}>
+                                   {% if entry.active %}checked{% if not may_remove %} disabled{% endif %}{% endif %}>
                             <span class="dcv-var-name">
                                 {{ entry.var_def.name }}
                             </span>
@@ -191,7 +197,7 @@
 
         <div class="dcv-actions">
             <button type="submit" class="button bicolor button--icon">
-                {% icon name="tick" wrapped=1 %}
+                {% icon name="check" wrapped=1 %}
                 {% trans "Save" %}
             </button>
             <a href="{{ cancel_url }}" class="button button-secondary">
@@ -213,7 +219,7 @@
 
             master.addEventListener('change', () => {
                 allVars.forEach(v => {
-                    v.checked = master.checked;
+                    v.checked = v.disabled || master.checked;
                 });
                 allGroups.forEach(g => {
                     g.checked = master.checked;
@@ -225,7 +231,7 @@
                 gc.addEventListener('change', () => {
                     document.querySelectorAll(`.dcv-var-cb[data-group="${gc.dataset.group}"]`)
                         .forEach(v => {
-                            v.checked = gc.checked;
+                            v.checked = v.disabled || gc.checked;
                         });
                     syncMaster();
                 });

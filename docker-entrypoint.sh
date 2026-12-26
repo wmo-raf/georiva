@@ -6,6 +6,13 @@ MIGRATE_ON_STARTUP=${MIGRATE_ON_STARTUP:-true}
 COLLECT_STATICFILES_ON_STARTUP=${COLLECT_STATICFILES_ON_STARTUP:-true}
 
 GEORIVA_GUNICORN_NUM_OF_WORKERS=${GEORIVA_GUNICORN_NUM_OF_WORKERS:-}
+# Seconds a gunicorn worker may go without answering before it is replaced. Gunicorn
+# does not start on anything but a number.
+GEORIVA_GUNICORN_TIMEOUT=${GEORIVA_GUNICORN_TIMEOUT:-300}
+if [[ ! "$GEORIVA_GUNICORN_TIMEOUT" =~ ^[0-9]+$ ]]; then
+    echo "GEORIVA_GUNICORN_TIMEOUT is '$GEORIVA_GUNICORN_TIMEOUT', not a number of seconds; using 300" >&2
+    GEORIVA_GUNICORN_TIMEOUT=300
+fi
 GEORIVA_CELERY_BEAT_DEBUG_LEVEL=${GEORIVA_CELERY_BEAT_DEBUG_LEVEL:-INFO}
 GEORIVA_CELERY_WORKER_LOG_LEVEL=${GEORIVA_CELERY_WORKER_LOG_LEVEL:-INFO}
 
@@ -161,6 +168,11 @@ start_celery_worker() {
 # which is why this builds its own line instead of delegating above — and why
 # it takes no extra celery args.
 #
+# On a code change, watchfiles kills a worker that has not stopped --sigint-timeout seconds
+# after it was asked to. That is longer than the worker takes to hand its unfinished tasks
+# back to the queue (GEORIVA_CELERY_WORKER_STOP_SECONDS): killed first, they would wait 7
+# hours. When the container is stopped it is 5 seconds whatever this says.
+#
 # Args: queue, worker node name.
 start_celery_worker_dev() {
     local queue="$1" node_name="$2"
@@ -173,6 +185,7 @@ start_celery_worker_dev() {
 
     exec watchfiles \
         --filter python \
+        --sigint-timeout 30 \
         "celery -A georiva worker -Q ${queue} -n ${node_name} -l ${GEORIVA_CELERY_WORKER_LOG_LEVEL} ${concurrency_flag} ${max_memory_flag}" \
         /georiva/app/src/
 }
@@ -205,6 +218,7 @@ run_server() {
     # 2. Log to stdout
     # 3. Log requests to stdout
     exec gunicorn --workers="$GEORIVA_GUNICORN_NUM_OF_WORKERS" \
+        --timeout="$GEORIVA_GUNICORN_TIMEOUT" \
         --worker-tmp-dir "${TMPDIR:-/dev/shm}" \
         --log-file=- \
         --access-logfile=- \

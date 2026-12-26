@@ -2,7 +2,7 @@
 AssetMaterializer — the shared "array in, served assets out" step.
 
 Both pipelines that publish raster assets end at the same materialization
-sequence: normalize bounds → apply the catalog boundary mask → write COG →
+sequence: apply the catalog boundary mask → write COG →
 upsert Asset rows → expand the owning Collection's extent.
 Ingestion (``handlers/asset_handler.py``) and the derivation engine
 (``processing/engine.py``) both call this class, so derived items can no
@@ -28,12 +28,15 @@ import numpy as np
 from django.db import transaction
 from wagtail import hooks
 
+from georiva.core import grids
+from georiva.core.machine_plane import data_versions
 from georiva.core.models import Asset, Item
-from georiva.core.storage import storage
+from georiva.core.storage import Bucket, storage
 from georiva.core.storage.asset_deletion import drop_unrecorded
+from georiva.geoprocessing.placement import turned, wgs84_extent
 from georiva.ingestion.asset_writer import FROM_DTYPE, AssetWriter
 from georiva.ingestion.constants import GEORIVA_AFTER_SAVE_ASSET
-from georiva.ingestion.utils import compute_stats, normalize_bounds
+from georiva.ingestion.utils import compute_stats
 
 if TYPE_CHECKING:
     from georiva.core.models import Variable
@@ -55,7 +58,11 @@ class WrittenCog:
     href: str
     width: int
     height: int
-    bounds: list
+    #: Its outer edges, in ``crs``.
+    bounds: tuple
+    crs: str
+    #: Where it is, in longitude and latitude within -180..180: what its Collection's extent grows by.
+    extent: list
     stats: dict
     #: How many bands it holds; the first is the one its Variable maps.
     bands: int = 1
@@ -91,6 +98,7 @@ class AssetMaterializer:
         data: np.ndarray,
         bounds: list | tuple,
         clipper: "BoundaryClipper",
+        crs: str = "EPSG:4326",
     ) -> tuple[np.ndarray, list | tuple]:
         """
         Crop a full-grid array to the clipper's pixel-snapped window.
@@ -104,7 +112,7 @@ class AssetMaterializer:
             return data, bounds
         height, width = data.shape[-2:]
         try:
-            window = clipper.compute_window(tuple(bounds), width, height)
+            window = clipper.compute_window(tuple(bounds), width, height, crs)
         except ValueError as e:
             logger.warning("Clip window computation failed: %s — keeping full grid", e)
             return data, bounds
@@ -173,14 +181,23 @@ class AssetMaterializer:
         first), and the statistics are band 1's, without that value. Only a
         geometry mask over an array with no nodata gives it one: NaN, or for
         integers a value of the dtype's own (``mask_fill``) (#725).
+
+        ``bounds`` are the array's own edges in ``crs`` and the COG is written
+        with them: a grid reaching half a cell past a pole, or in metres, keeps
+        its cells where they are (#1074). Only one lying wholly past 180 is
+        moved a whole turn west, where readers look for it.
+
+        The overviews average the cells under them, except a direction's
+        (``Variable.holds_direction``), which take one of them (#1074).
         """
-        bounds = normalize_bounds(bounds)
+        bounds = turned(bounds, crs)
+        extent = wgs84_extent(bounds, crs)
 
         keep = nodata is not FROM_DTYPE
         if clipper is not None and clipper.is_active:
             if keep and nodata is None and clipper.apply_mask:
                 nodata = mask_fill(data.dtype)
-            data = clipper.apply_geometry_mask(data, bounds, nodata=nodata if keep else np.nan)
+            data = clipper.apply_geometry_mask(data, bounds, nodata=nodata if keep else np.nan, crs=crs)
 
         if stats is None:
             stats = compute_stats(_first_band_values(data, nodata if keep else None))
@@ -188,16 +205,31 @@ class AssetMaterializer:
         height, width = data.shape[-2:]
         bands = data.shape[0] if data.ndim == 3 else 1
         path = self.cog_path(item, variable, timestamp)
+        # From just before the bytes change until the row that records them commits, the tile server has no
+        # version of this data to go by (#1080).
+        rewrite = data_versions.Rewrite(item, variable)
         try:
-            stored, receipt = self.writer.write_cog(data, path, tuple(bounds), crs, nodata=nodata)
+            stored, receipt = self.writer.write_cog(
+                data,
+                path,
+                bounds,
+                crs,
+                nodata=nodata,
+                overview_resampling="nearest" if variable.holds_direction else "average",
+                before_put=rewrite.begin,
+            )
         except Exception as e:
+            if Bucket.surely_not_put(e):
+                rewrite.nothing_was_stored()
             logger.error("COG save failed for %s: %s", variable.slug, e)
             raise
         return WrittenCog(
             href=stored,
             width=width,
             height=height,
-            bounds=list(bounds),
+            bounds=bounds,
+            crs=crs,
+            extent=extent,
             stats=stats,
             bands=bands,
             nodata=nodata if keep else None,
@@ -214,8 +246,9 @@ class AssetMaterializer:
         checksum: str = "",
     ) -> list[Asset]:
         """
-        The database half: upsert the Asset row for a COG ``write_cog`` stored,
-        run the after-save hooks and expand the owning Collection's extent.
+        The database half: upsert the Asset row for a COG ``write_cog`` stored, with the grid it
+        was written on, make its Item say what is now true of all its Assets (``core.grids``), run
+        the after-save hooks and expand the owning Collection's extent. ``item`` then says what its row does.
         """
         stats = written.stats
         cog_defaults = {
@@ -223,8 +256,7 @@ class AssetMaterializer:
             "media_type": ("image/tiff; application=geotiff; profile=cloud-optimized"),
             "roles": ["data"],
             "file_size": self._get_file_size(written.href),
-            "width": written.width,
-            "height": written.height,
+            **grids.recorded(written.bounds, written.crs, written.width, written.height),
             "bands": written.bands,
             "stats_min": stats.get("min"),
             "stats_max": stats.get("max"),
@@ -246,10 +278,11 @@ class AssetMaterializer:
         # not as an IntegrityError at commit. Ingestion writes its Item and each Asset in separate
         # transactions, so the Item may be gone already (#704).
         with transaction.atomic():
-            item_gone = not Item.objects.select_for_update().filter(pk=item.pk).exists()
+            row = Item.objects.select_for_update().filter(pk=item.pk).first()
+            item_gone = row is None
             if not item_gone:
                 try:
-                    data_asset, _ = Asset.objects.update_or_create(
+                    data_asset, added = Asset.objects.update_or_create(
                         item=item,
                         variable=variable,
                         format=Asset.Format.COG,
@@ -258,6 +291,7 @@ class AssetMaterializer:
                 except Exception as e:
                     logger.error("COG save failed for %s: %s", variable.slug, e)
                     raise
+                settle_item(item, row, data_asset, added=added)
         if item_gone:
             # After the lock, when no caller holds a transaction open (ingestion
             # does not): no storage call while the Item row is locked.
@@ -265,7 +299,7 @@ class AssetMaterializer:
             raise ItemGone(f"Item {item.pk} is gone; {variable.slug} not recorded")
         self._after_save_asset(data_asset)
 
-        self.extent_handler.expand(item.collection, timestamp, written.bounds)
+        self.extent_handler.expand(item.collection, timestamp, written.extent)
         return [data_asset]
 
     def cog_path(self, item: Item, variable: "Variable", timestamp: datetime) -> str:
@@ -311,6 +345,15 @@ class AssetMaterializer:
             return int(self.writer.bucket.size(path))
         except Exception:
             return None
+
+
+def settle_item(item: Item, row: Item, asset: Asset, *, added: bool) -> None:
+    """``core.grids.settle`` for ``asset``, just written to the Item whose locked row is ``row``; the caller's
+    ``item`` then says the same."""
+    row.collection = item.collection
+    grids.settle(row, asset, added=added)
+    for name in grids.ITEM_FIELDS:
+        setattr(item, name, getattr(row, name))
 
 
 def mask_fill(dtype) -> float | int:

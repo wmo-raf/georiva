@@ -11,9 +11,12 @@ from unittest.mock import MagicMock, patch
 
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
+from django.db import connection
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 
 from georiva.core.models import Catalog, Collection, DownloadAccess, Unit, Variable
+from georiva.downloads.bucket_policy import restricted_prefixes
 from georiva.organisations.provisioning import provision_organisation
 
 OPEN = DownloadAccess.OPEN
@@ -186,6 +189,41 @@ class AChangeOfDownloadAccessRewritesThePolicyTests(BucketPolicyTestCase):
             self.denied(policy),
             {"kenya/forecast/temp/t2m/", "kenya/forecast/temp/wind-speed/", "uganda/forecast/rain/"},
         )
+
+    def test_a_vector_made_restricted_beside_its_parts_is_denied(self):
+        # Measured before it is saved, so before it has a pk.
+        build_variable(self.temp, "u", sources=[("primary", {"source_name": "u"})])
+        with self.captureOnCommitCallbacks(execute=True):
+            build_variable(
+                self.temp,
+                "speed",
+                access=RESTRICTED,
+                transform_type=Variable.TransformType.VECTOR_MAGNITUDE,
+                sources=[("u_component", {"source_name": "u"}), ("v_component", {"source_name": "v"})],
+            )
+
+        self.assertIn("kenya/forecast/temp/speed/", restricted_prefixes())
+
+    def test_more_vectors_take_no_more_queries(self):
+        def vector(collection, slug):
+            build_variable(
+                collection,
+                slug,
+                transform_type=Variable.TransformType.VECTOR_MAGNITUDE,
+                sources=[("u_component", {"source_name": "u"}), ("v_component", {"source_name": "v"})],
+            )
+
+        vector(self.temp, "speed")
+        with CaptureQueriesContext(connection) as few:
+            restricted_prefixes()
+        for n in range(4):
+            vector(self.temp, f"speed-{n}")
+            vector(build_collection(self.catalog, f"wind-{n}"), "speed")
+
+        with CaptureQueriesContext(connection) as many:
+            restricted_prefixes()
+
+        self.assertEqual(len(many), len(few))
 
     def test_reverting_to_open_removes_the_prefix(self):
         self.change(self.rain, RESTRICTED)
@@ -391,6 +429,7 @@ class APolicyOverTheCeilingIsRefusedTests(AChangeOfDownloadAccessRewritesThePoli
     test_restricting_a_catalog_denies_every_collection_inheriting_from_it = None
     test_an_open_variable_in_a_restricted_collection_stays_under_the_collections_deny = None
     test_reverting_to_open_removes_the_prefix = None
+    test_a_vector_made_restricted_beside_its_parts_is_denied = None
     test_restricting_a_vectors_part_denies_the_vector_too = None
     test_reverting_to_inherit_removes_the_prefix = None
     test_another_organisations_prefixes_are_unaffected = None
@@ -438,3 +477,61 @@ class APolicyOverTheCeilingIsRefusedTests(AChangeOfDownloadAccessRewritesThePoli
         rewrite_assets_bucket_policy.apply()
 
         self.assertEqual(self.policies_put(), [])
+
+
+class AnInactiveCollectionIsDeniedTests(BucketPolicyTestCase):
+    """Withdrawing a collection withdraws its files: inactive, itself or through its catalog, it is served to nobody."""
+
+    def switch(self, node, active):
+        from georiva.downloads.tasks import rewrite_assets_bucket_policy
+
+        node.is_active = active
+        with (
+            patch.object(rewrite_assets_bucket_policy, "delay", side_effect=rewrite_assets_bucket_policy.apply),
+            self.captureOnCommitCallbacks(execute=True),
+        ):
+            node.save()
+        put = self.policies_put()
+        return self.denied(put[-1]) if put else None
+
+    def test_making_a_collection_inactive_denies_its_prefix(self):
+        self.assertEqual(self.switch(self.rain, False), {"kenya/forecast/rain/", "uganda/forecast/rain/"})
+
+    def test_making_it_active_again_removes_the_prefix(self):
+        self.switch(self.rain, False)
+
+        self.assertEqual(self.switch(self.rain, True), {"uganda/forecast/rain/"})
+
+    def test_an_inactive_catalog_is_denied_whole_in_one_prefix(self):
+        # One, however many collections it holds: the policy has a size limit.
+        self.assertEqual(self.switch(self.catalog, False), {"kenya/forecast/", "uganda/forecast/rain/"})
+
+    def test_making_a_catalog_active_again_leaves_denied_what_was(self):
+        Collection.objects.filter(pk=self.rain.pk).update(visibility=Collection.Visibility.PRIVATE)
+        Variable.objects.filter(pk=self.t2m.pk).update(download_access=RESTRICTED)
+        self.switch(self.catalog, False)
+
+        self.assertEqual(
+            self.switch(self.catalog, True),
+            {"kenya/forecast/rain/", "kenya/forecast/temp/t2m/", "uganda/forecast/rain/"},
+        )
+
+    def test_an_inactive_catalog_with_no_collections_takes_no_room(self):
+        self.assertIsNone(self.switch(build_catalog(self.kenya, "empty"), False))
+
+    def test_making_a_private_collection_inactive_moves_nothing_so_rewrites_nothing(self):
+        Collection.objects.filter(pk=self.rain.pk).update(visibility=Collection.Visibility.PRIVATE)
+        self.rain.refresh_from_db()
+
+        self.assertIsNone(self.switch(self.rain, False))
+
+    def test_making_a_collection_inactive_past_the_ceiling_is_refused_on_active(self):
+        from georiva.downloads.bucket_policy import policy_document
+
+        self.rain.is_active = False
+        with override_settings(GEORIVA_ASSETS_POLICY_MAX_BYTES=len(policy_document(["uganda/forecast/rain/"]))):
+            with self.assertRaises(ValidationError) as refused:
+                self.rain.full_clean()
+
+        self.assertIn("is_active", refused.exception.error_dict)
+        self.assertIn("inactive", str(refused.exception))

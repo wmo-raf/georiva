@@ -41,7 +41,7 @@ COLLECTIONS = {
     "example-collection": {
         "name": "Example Collection",
         "time_resolution": "daily",
-        # "default_interval_minutes": 1440,   # pre-fills the collection's schedule
+        # "default_interval_minutes": 1440,   # used when the operator leaves the interval blank
         "variables": [
             {
                 "key": "example_var",

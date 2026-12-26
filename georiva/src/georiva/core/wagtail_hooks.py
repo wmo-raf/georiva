@@ -11,6 +11,7 @@ from wagtail.admin.menu import Menu, MenuItem, SubmenuMenuItem
 from wagtail.models import Site
 from wagtail.snippets.models import register_snippet
 
+from .boundaries import after_boundary_settings, before_boundary_settings, keeping_catalogs_clipped
 from .menus import (
     MAPS_MENU_HOOK,
     apps_menu,
@@ -25,6 +26,7 @@ from .views import (
     collection_history,
     collection_items_list,
     collection_styling,
+    feed_collections,
     feed_settings,
     plugin_list,
     variable_area_fit,
@@ -115,6 +117,7 @@ def urlconf_georivacore():
         *catalog_settings.urls(),
         *variable_settings.urls(),
         *feed_settings.urls(),
+        *feed_collections.urls(),
     ]
 
 
@@ -134,13 +137,22 @@ class DerivedProductsMenuItem(MenuItem):
         return ModelPermissionPolicy(DerivedProduct).user_has_permission(request.user, "view")
 
 
+class AddDataMenuItem(MenuItem):
+    """Shown to whoever may set up some kind of feed."""
+
+    def is_shown(self, request):
+        from georiva.core.feed_permissions import may_add_any
+
+        return may_add_any(request.user)
+
+
 @hooks.register("register_admin_menu_item")
 def register_data_menu():
     return SubmenuMenuItem(
         _("Data"),
         Menu(
             items=[
-                MenuItem(_("Add Data"), reverse_lazy("add_data"), icon_name="plus", order=10),
+                AddDataMenuItem(_("Add Data"), reverse_lazy("add_data"), icon_name="plus", order=10),
                 catalog_viewset.get_menu_item(order=20),
                 MenuItem(_("Feeds"), reverse_lazy("feed_list"), icon_name="file-import", order=30),
                 DerivedProductsMenuItem(
@@ -244,11 +256,16 @@ def urlconf_boundary_loader_superuser_only():
     return [
         path(
             "load-boundary/",
-            superuser_only(on_instance_boundary_settings(load_boundary)),
+            superuser_only(on_instance_boundary_settings(keeping_catalogs_clipped(load_boundary))),
             name="adminboundarymanager_load_boundary",
         ),
         path("preview-boundary/", superuser_only(preview_boundary), name="adminboundarymanager_preview_boundary"),
     ]
+
+
+# Taking a country out of the boundary settings deletes its boundaries: say which catalogs lost theirs.
+hooks.register("before_edit_setting", before_boundary_settings)
+hooks.register("after_edit_setting", after_boundary_settings)
 
 
 def boundary_settings_url(site=None):

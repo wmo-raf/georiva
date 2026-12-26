@@ -1471,6 +1471,10 @@
                     <p class="vs-map-note">
                         {% trans "Nothing to preview yet — no data has been ingested for this variable as a COG. The style can still be tuned; the map appears once the first file lands." %}
                     </p>
+                    {% elif preview.unavailable == "switched-off" %}
+                    <p class="vs-map-note">
+                        {% trans "This variable is switched off, so no map is drawn for it. The style can still be tuned; the map appears once the variable is active again." %}
+                    </p>
                     {% elif preview.unavailable == "no-bounds" %}
                     <p class="vs-map-note">
                         {% trans "The latest item recorded no spatial extent, so there is nothing to place on a map. This is an ingestion problem, not a styling one." %}

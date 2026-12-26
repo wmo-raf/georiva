@@ -6,7 +6,7 @@ accepted
 
 > **Amended by ADR 0061.** Collections is no longer a tab: it is a step of Settings, which is now a strip of steps that
 > follow the feed's wizard. A Harvest feed's Upstream panel is its Upstream step, and `setup_panel_template` is no
-> longer used by any kind core ships.
+> longer used by any kind core ships. Amended again: a Collections tab is back, only to look at what the feed fills.
 
 ## Context
 
@@ -89,6 +89,8 @@ its Activity tab.
 - **Runs** and **Deliveries** share one list layout: outcome chips with counts over the whole feed, which filter the
   list (as the push feed's Deliveries tab already did), then When, Outcome, What happened, and how long it took or
   how large the file was. Each kind supplies its own rows and its own summary text.
+  *Amended (#1079):* When is in UTC and says so, whatever the reader's time zone, as are the pages a row opens: the
+  calendar's days are UTC days, and a run opened from one must be listed on it.
 - **Ingestions** is a pull feed's stored files being turned into items. A feed that fetches no files
   (`fetches_files = False`, Harvest) has none, and no tab.
 - **Products** is the derived products and their chain together. The separate chain page becomes this tab.

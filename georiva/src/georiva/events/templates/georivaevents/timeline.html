@@ -1,5 +1,5 @@
 {% extends "wagtailadmin/generic/base.html" %}
-{% load i18n events_tags %}
+{% load i18n tz events_tags %}
 
 {% block titletag %}{% trans "Timeline" %}{% endblock %}
 
@@ -496,7 +496,7 @@
                 <a href="{% url 'events_timeline' correlation_id %}">{% trans "Show the whole chain" %}</a>
             </span>
         {% endif %}
-        <span>{% trans "Started" %} <time>{{ layout.started|date:"Y-m-d H:i:s" }}</time></span>
+        <span>{% trans "Started" %} <time>{{ layout.started|utc|date:"Y-m-d H:i:s e" }}</time></span>
         <span>{% trans "ran" %} <span class="gr-timeline__duration">{{ layout.duration|elapsed }}</span></span>
         <span>
             {% blocktrans count n=layout.size %}{{ n }} event{% plural %}{{ n }} events{% endblocktrans %}:
@@ -516,11 +516,11 @@
                 {% if row.entry %}id="event-{{ row.entry.id }}"{% elif row.group %}id="{{ row.group.anchor }}"{% elif row.repeat %}id="{{ row.repeat.anchor }}"{% endif %}>
                 <div class="gr-rail__time">
                     {% if forloop.first %}
-                        <time title="{{ layout.started|date:'Y-m-d H:i:s' }}">{{ layout.started|date:"Y-m-d" }}<br>{{ layout.started|date:"H:i:s" }}</time>
+                        <time title="{{ layout.started|utc|date:'Y-m-d H:i:s e' }}">{{ layout.started|utc|date:"Y-m-d" }}<br>{{ layout.started|utc|date:"H:i:s e" }}</time>
                     {% elif row.group or row.repeat %}
                         <time>+{{ row.offset|elapsed }}</time>
                     {% elif row.entry %}
-                        <time title="{{ row.entry.occurred_at|date:'Y-m-d H:i:s' }}">+{{ row.offset|elapsed }}</time>
+                        <time title="{{ row.entry.occurred_at|utc|date:'Y-m-d H:i:s e' }}">+{{ row.offset|elapsed }}</time>
                     {% endif %}
                 </div>
                 <div class="gr-rail__lanes">

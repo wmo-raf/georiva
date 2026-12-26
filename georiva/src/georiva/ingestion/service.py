@@ -1,20 +1,24 @@
 import logging
 from datetime import datetime
 from functools import partial
+from hashlib import sha256
 
 import pytz
 from django.db import transaction
 from django.db.models import Prefetch
 
+from georiva.core.boundaries import BoundaryLost, boundary_to_clip_to
 from georiva.core.models import Catalog, Collection, ProductPublished, Variable
 from georiva.core.storage import BucketType, storage
 from georiva.core.storage.filename import parse_path
 from georiva.core.storage.path_resolution import resolve_org_catalog
+from georiva.core.utils import utc_label
 from georiva.events.context import ensure_context
 from georiva.events.recording import record
 from georiva.formats.registry import format_registry
 from georiva.ingestion.asset_writer import AssetWriter
 from georiva.ingestion.clipper import BoundaryClipper
+from georiva.ingestion.derived_variables import file_variable
 from georiva.ingestion.domain_signals import items_published
 from georiva.ingestion.extractor import VariableExtractor
 from georiva.ingestion.handlers import (
@@ -24,7 +28,8 @@ from georiva.ingestion.handlers import (
 )
 from georiva.ingestion.models import FileIngestion, PushFeed
 from georiva.ingestion.reference_time import ReferenceTimeRefused, resolve_reference_time
-from georiva.ingestion.result import IngestionResult
+from georiva.ingestion.result import IngestionResult, LockLost
+from georiva.ingestion.time_extraction import ValidTimeRefused, feed_valid_time
 from georiva.ingestion.utils import ensure_utc
 
 logger = logging.getLogger(__name__)
@@ -60,28 +65,43 @@ class IngestionService:
           - If collection slug present in path → process that one collection
           - If absent → process ALL active collections under the catalog
     4.  Look up the format plugin (GRIB, NetCDF, GeoTIFF etc)
-    5.  Initialize the boundary clipper if the catalog has a spatial boundary
+    5.  Initialize the boundary clipper if the catalog has a spatial boundary. One whose
+        boundary was deleted fails here: its data is never stored whole instead
     6.  Build an IngestionContext (shared processing objects, instantiated once)
     7.  Download the source file once to a local temp directory
-    8.  For each collection × timestamp, delegate to IngestionHandler which:
+    8.  Ask when the file holds each active Variable of each collection. The collection's
+        timestamps are all of those: a Variable is written at the ones it is held at.
+    9.  For each collection × timestamp, delegate to IngestionHandler which:
           a. Computes the spatial clip window
           b. Gets or creates one Item for the collection + timestamp
           c. Runs each Variable through AssetHandler (extract → encode → write)
           d. Expands the Collection's temporal + spatial extent
-    9.  Archive raw file to georiva-archive (if configured)
-    10. Delete from origin bucket (only if fully successful)
+
+    The source file is only read here. Once the caller has recorded a full success on the
+    file's row, ``settle_source`` archives it (if configured) and deletes it — in that order,
+    so an interruption never leaves a row waiting for a file that is gone.
 
     Partial Failure Behaviour:
     ──────────────────────────
-    If some variables fail but others succeed, the Item and successful
-    Assets are kept. The source file is NOT deleted so it can be
-    re-processed. This is intentional — a partial ingest is better than
-    losing data silently.
+    If any timestep, variable or collection fails but others succeed, the Items and
+    Assets written are kept, and the result is ``partial``: not a success. The file is
+    recorded as failed and its source kept, so the Sweep ingests it again whole, up to
+    ``FileIngestion.MAX_RETRIES`` attempts. Items and Assets are found by what they
+    describe, so writing again what succeeded updates it in place.
+
+    What the file does not hold is not a failure: a producer may send one file per
+    variable, or write no field of a statistic at step 0. It is recorded on the file
+    (``FileIngestion.not_held``), which is complete without it. Only a file holding nothing
+    of what is asked of it fails.
     """
 
     def __init__(self):
         self.logger = logging.getLogger("georiva.ingestion")
         self._source_file_manager = SourceFileManager()
+
+    def settle_source(self, log: FileIngestion) -> bool:
+        """Archive and delete the source of a file recorded as completed; whether that is done."""
+        return self._source_file_manager.settle(log)
 
     # =========================================================================
     # Main Entry Point
@@ -93,6 +113,8 @@ class IngestionService:
         origin_bucket: str = BucketType.INCOMING,
         reference_time: datetime = None,
         progress=None,
+        is_cancelled=None,
+        beat=None,
     ) -> IngestionResult:
         """
         Process a single incoming geospatial file end-to-end.
@@ -103,15 +125,19 @@ class IngestionService:
         file is read for the run time it states, where the feed says it states
         it; a file stating none is refused (``result.refused``, ADR 0056).
 
-        Archive and cleanup behaviour is driven by the Catalog model:
-            catalog.archive_source_files = True  →  copy to georiva-archive
-            Successful, fully-complete runs       →  delete from origin bucket
-            Partial variable failures             →  keep in origin for retry
+        A push feed's file of a format with no time of its own is stored at the valid
+        time its name states in the feed's format, and refused when it states none.
 
         Args:
             file_path:       Path relative to the bucket root.
             origin_bucket:   Which bucket the file came from.
             reference_time:  Explicit reference time (overrides GR-- prefix).
+            is_cancelled:    Asked before each timestep; once true, processing stops
+                             there (``result.cancelled``). Items already written stay
+                             and are announced.
+            beat:            Called between timesteps and variables, to say the worker is
+                             still at it. It raises ``LockLost`` once the file is no longer
+                             this worker's, which stops the processing and is passed on.
 
         Returns:
             IngestionResult summarising what was created and any errors.
@@ -171,16 +197,6 @@ class IngestionService:
                 result.add_error(f"No format plugin for: {catalog.file_format}")
                 return result
 
-            # ── Boundary clipper ──────────────────────────────────────────────
-            clipper = BoundaryClipper(
-                boundary=catalog.boundary if catalog.clip_mode != "none" else None,
-                apply_mask=(catalog.clip_mode == "mask"),
-            )
-            if clipper.is_active:
-                result.clipped = True
-                result.clip_boundary = str(catalog.boundary)
-                self.logger.info("Clipping enabled: %s", catalog.boundary)
-
             # ── FileIngestion reference ────────────────────────────────────────
             ingestion_log = FileIngestion.objects.filter(bucket=origin_bucket, file_path=file_path).first()
 
@@ -188,6 +204,30 @@ class IngestionService:
             # before creating any Items remains collection-trackable.
             if ingestion_log:
                 ingestion_log.collections.set(collections)
+                # Its Items are of the run its name states, whoever registered it without saying so.
+                if reference_time and ingestion_log.reference_time is None:
+                    FileIngestion.objects.filter(pk=ingestion_log.pk).update(reference_time=reference_time)
+                    ingestion_log.reference_time = reference_time
+
+            # ── Boundary clipper ──────────────────────────────────────────────
+            try:
+                boundary = boundary_to_clip_to(catalog)
+            except BoundaryLost as e:
+                result.add_error(str(e))
+                return result
+            clipper = BoundaryClipper(boundary=boundary, apply_mask=(catalog.clip_mode == "mask"))
+            if clipper.is_active:
+                result.clipped = True
+                result.clip_boundary = str(boundary)
+                self.logger.info("Clipping enabled: %s", boundary)
+
+            # ── Valid time stated by the name ─────────────────────────────────
+            try:
+                named_time = feed_valid_time(catalog, plugin, file_path)
+            except ValidTimeRefused as e:
+                result.refused = True
+                result.add_error(str(e))
+                return result
 
             # ── Build shared context + handler ────────────────────────────────
             ctx = IngestionContext(
@@ -199,6 +239,8 @@ class IngestionService:
                 reference_time=reference_time,
                 ingestion_log=ingestion_log,
             )
+            if beat is not None:
+                ctx.beat = beat
             handler = IngestionHandler(ctx)
 
             progress.increment(by=10, state="file opened")
@@ -207,12 +249,19 @@ class IngestionService:
             # Read before the download, never after: a write landing in between is then
             # one the cleanup will not delete, rather than one it deletes unread.
             read_version = origin.version_of(file_path)
-            result.read_version = read_version
+            result.read_version = read_version or FileIngestion.NO_WRITE
 
             try:
                 sfm = self._source_file_manager
                 nothing_to_write = 0
-                with sfm.download_to_temp(origin, file_path) as local_path:
+                found_any = False
+                n_vars = 0
+                all_timestamps = set()  # of every collection: what the file's own valid times are
+                # Only a file fetched again is compared with what was ingested; a sent one never is.
+                digest = sha256() if origin_bucket == BucketType.SOURCES else None
+                with sfm.download_to_temp(origin, file_path, digest=digest) as local_path:
+                    result.read_digest = digest.hexdigest() if digest else ""
+                    ctx.beat()
                     if reference_time is None and (feed := PushFeed.forecast_feed_of(catalog)) is not None:
                         try:
                             reference_time = resolve_reference_time(
@@ -233,15 +282,20 @@ class IngestionService:
                         self.logger.info("Run time %s read from the file: %s", reference_time.isoformat(), file_path)
 
                     for collection in collections:
-                        first_variable_name = self._get_first_variable_name(collection)
-                        if not first_variable_name:
-                            result.add_error(f"No active variables for: {collection.slug}")
+                        if result.cancelled:
+                            break
+                        active = [v for v in collection.variables.all() if v.is_active]
+                        if not active:
+                            result.add_not_held(f"{collection.slug}: it has no active variables")
                             continue
 
-                        timestamps = plugin.get_timestamps(local_path, first_variable_name)
-                        if not timestamps:
-                            result.add_error(f"No timestamps found in: {file_path}")
+                        held = self._held_times(ctx, collection, active, local_path, named_time, result)
+                        found = sorted({time for times in held.values() for time in times})
+                        if not found:
                             continue
+                        timestamps, found_any = found, True
+                        all_timestamps.update(timestamps)
+                        self._note_missing_steps(collection, held, timestamps, reference_time, result)
 
                         self.logger.info(
                             "Found %d timestamp(s) for %s",
@@ -254,15 +308,19 @@ class IngestionService:
                             by=5,
                             state=f"{collection.slug}: {len(timestamps)} timestamps found",
                         )
-                        n_vars = len([v for v in collection.variables.all() if v.is_active])
+                        n_vars = len(active)
                         loop = progress.create_child(represents=70, total=max(1, len(timestamps)))
 
                         published_times = []
                         published_items = []
-                        active = [v for v in collection.variables.all() if v.is_active]
                         for ts in timestamps:
+                            if is_cancelled is not None and is_cancelled():
+                                result.cancelled = True
+                                break
+                            ctx.beat()
                             ts_slot = loop.create_child(represents=1, total=max(1, n_vars))
-                            if not self._has_a_step(active, reference_time, ts):
+                            here = [v for v in active if ts in held.get(v.slug, ())]
+                            if not self._has_a_step(here, reference_time, ts):
                                 # A statistic's lead-0 step does not exist (ADR 0051): nothing to write, not a failure.
                                 nothing_to_write += 1
                                 continue
@@ -273,10 +331,11 @@ class IngestionService:
                                     timestamp=ts,
                                     source_file=f"{origin_bucket}:{file_path}",
                                     progress=ts_slot,
+                                    variables=here,
                                 )
 
                                 if failed_vars:
-                                    result.add_error(
+                                    result.add_loss(
                                         f"Partial failure for {collection.slug} "
                                         f"@ {ts}: variables failed: "
                                         f"{'; '.join(failed_vars)}"
@@ -287,6 +346,7 @@ class IngestionService:
 
                                 result.items_created.append(str(item.pk))
                                 result.assets_created.extend([str(a.pk) for a in assets])
+                                result.note_written(assets, ensure_utc(ts))
                                 published_times.append(ts)
                                 published_items.append(item)
 
@@ -294,33 +354,40 @@ class IngestionService:
                                     result.original_size = clip_info.get("original_size")
                                     result.clipped_size = clip_info.get("clipped_size")
 
+                            except LockLost:
+                                raise
                             except Exception as e:
-                                result.add_error(f"Failed {collection.slug} @ {ts}: {e}")
+                                result.add_loss(f"Failed {collection.slug} @ {ts}: {e}")
 
                         self._record_published(collection, f"{origin_bucket}:{file_path}", published_times)
                         self._announce_published(collection, published_items)
 
+                if ingestion_log:
+                    FileIngestion.objects.filter(pk=ingestion_log.pk).update(not_held="\n".join(result.not_held))
+                    # Before the file is recorded as completed, which is when it is first asked about.
+                    whole = found_any and not result.incomplete and not result.cancelled
+                    ingestion_log.record_written(result.written, whole=whole)
+
+                if result.cancelled:
+                    return result
+
+                if not found_any and not result.incomplete:
+                    result.add_loss(f"The file holds none of the variables asked of it: {'; '.join(result.not_held)}")
+
                 # A file whose every step does not exist — a running total's
                 # lead 0 alone — wrote nothing and failed nothing.
-                result.success = len(result.items_created) > 0 or bool(nothing_to_write and not result.errors)
+                result.success = not result.incomplete and bool(result.items_created or nothing_to_write)
 
-                # Populate summary fields from the last collection processed
-                if timestamps:
+                # The variables are counted in the last collection processed, the times over all.
+                if all_timestamps:
                     result.variables_discovered = n_vars
-                    result.timestep_count = len(timestamps)
-                    sorted_ts = sorted(timestamps)
-                    result.valid_time_start = sorted_ts[0]
-                    result.valid_time_end = sorted_ts[-1]
+                    result.timestep_count = len(all_timestamps)
+                    result.valid_time_start = ensure_utc(min(all_timestamps))
+                    result.valid_time_end = ensure_utc(max(all_timestamps))
 
             finally:
                 if hasattr(plugin, "clear_cache"):
                     plugin.clear_cache()
-
-            # ── Archive + cleanup ─────────────────────────────────────────────
-            progress.increment(by=10, state="archiving")
-            self._source_file_manager.cleanup(origin, file_path, catalog, result, read_version=read_version)
-
-            progress.increment(by=5, state="done")
 
             if result.clipped and result.size_reduction_percent:
                 self.logger.info(
@@ -328,14 +395,17 @@ class IngestionService:
                     result.size_reduction_percent,
                 )
 
+        except LockLost:
+            raise
         except Exception as e:
+            result.success = False
             self.logger.exception("Ingestion failed: %s", file_path)
             result.add_error(str(e))
 
         return result
 
     # =========================================================================
-    # Collection Resolution
+    # Publication
     # =========================================================================
 
     def _announce_published(self, collection, items: list) -> None:
@@ -370,6 +440,10 @@ class IngestionService:
         except Exception:
             self.logger.exception("Could not record ProductPublished for %s", collection.slug)
 
+    # =========================================================================
+    # Collection Resolution
+    # =========================================================================
+
     def _resolve_collections(
         self,
         catalog: Catalog,
@@ -394,7 +468,7 @@ class IngestionService:
                     "unit",
                 )
                 .prefetch_related("styles")
-                .order_by("sort_order"),
+                .order_by(*Variable.display_order()),
             )
         )
 
@@ -418,10 +492,39 @@ class IngestionService:
         run = ensure_utc(reference_time) if reference_time else None
         return any(variable.has_step(run, ensure_utc(timestamp)) for variable in variables)
 
-    def _get_first_variable_name(self, collection: Collection) -> str | None:
-        for variable in collection.variables.all():
-            if not variable.is_active:
+    def _held_times(self, ctx, collection, variables, local_path, named_time, result) -> dict[str, set[datetime]]:
+        """When the file holds each of *variables*, by slug. One it does not hold is noted; one it holds and
+        whose times or field cannot be told is a loss. Neither is in the answer."""
+        held: dict[str, set[datetime]] = {}
+        refused: dict[str, list[str]] = {}
+        for variable in variables:
+            ctx.beat()
+            try:
+                times = ctx.extractor.valid_times(variable, local_path, named_time)
+            except Exception as e:
+                refused.setdefault(str(e), []).append(variable.slug)
                 continue
-            if variable.sources:
-                return variable.sources[0].value["source_name"]
-        return None
+            if times:
+                held[variable.slug] = set(times)
+            else:
+                asked = ", ".join(file_variable(block.value) for block in variable.sources) or "it names no source"
+                result.add_not_held(f"{collection.slug}/{variable.slug} ({asked})")
+        for reason, slugs in refused.items():
+            result.add_loss(f"Failed {collection.slug} ({', '.join(slugs)}): {reason}")
+        return held
+
+    @staticmethod
+    def _note_missing_steps(collection, held, timestamps, reference_time, result) -> None:
+        """Note each variable's steps that the file holds other variables at and not it, but for a
+        statistic's lead 0, which does not exist (ADR 0051)."""
+        run = ensure_utc(reference_time) if reference_time else None
+        for variable in collection.variables.all():
+            if variable.slug not in held:
+                continue
+            missing = [
+                ts for ts in timestamps if ts not in held[variable.slug] and variable.has_step(run, ensure_utc(ts))
+            ]
+            if missing:
+                shown = ", ".join(utc_label(ts) for ts in missing[:5])
+                more = f" and {len(missing) - 5} more" if len(missing) > 5 else ""
+                result.add_not_held(f"{collection.slug}/{variable.slug} at {shown}{more}")

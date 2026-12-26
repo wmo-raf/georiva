@@ -21,6 +21,9 @@ Both happen only once the whole window has been listed, and only within the
 Mirror's Jurisdiction (§7) — the assets that bear this feed's Provenance and
 are still Remote. Every other row is left exactly as it is.
 
+It carries out its collection's forecast settings too (§14): what `core.retention`
+says is not kept is not indexed, and is removed last, within the same Jurisdiction.
+
 What the feed keeps local — its materialization window — a harvest does not
 fetch: it sends those Remote assets to the ingestion queue (`materialize`),
 which makes them local and so takes them out of the Jurisdiction (§8).
@@ -29,11 +32,13 @@ which makes them local and so takes them out of the Jurisdiction (§8).
 from __future__ import annotations
 
 import logging
+import math
 from dataclasses import dataclass, replace
-from datetime import UTC
+from datetime import UTC, timedelta
+from functools import partial
 
 from django.db import transaction
-from django.db.models import Exists, F, OuterRef, Q
+from django.db.models import Exists, Min, OuterRef, Q
 from django.utils import timezone
 
 from georiva.analysis.zonal_stats.tasks import (
@@ -41,12 +46,16 @@ from georiva.analysis.zonal_stats.tasks import (
     enqueue_harvested_boundary_stats,
     enqueue_lost_boundary_stats,
 )
-from georiva.core.machine_plane.remote_assets import publish_variable
+from georiva.core import retention
+from georiva.core.extent_recalculation import item_moved, moves_asked_once
+from georiva.core.grids import settle_items
+from georiva.core.machine_plane.data_versions import publish_drawn_assets
 from georiva.core.selection import as_dict, split_field_key
 from georiva.core.storage.asset_location import remote_q, store_q
+from georiva.ingestion.domain_signals import items_published
 from georiva.sources.fetch_run_spine import RunResult, RunStopped, run_tracked
 
-from . import runs
+from . import drops, runs
 from .asset_hosts import AssetHostAllowlist, PinnedBuckets, chunk_place
 from .materialize import enqueue_due as enqueue_materialization
 from .survey import store_fields, store_media_type
@@ -56,6 +65,7 @@ from .upstream import (
     UpstreamItem,
     UpstreamUnreachable,
     Window,
+    collection_named,
     in_window,
 )
 
@@ -77,14 +87,25 @@ MAX_CHECKSUM_LENGTH = 64
 #: what the next harvest compares to tell whether the item changed (ADR 0042 §6).
 UPSTREAM_UPDATED = "upstream_updated"
 
-#: Rows removed per statement when a window loses many at once.
+#: Where it keeps the key of the upstream asset it was indexed from: a Variable now read from
+#: another is re-synced, though its item did not change (#1077). A Store asset names its array itself.
+UPSTREAM_KEY = "upstream_asset_key"
+
+#: Rows removed, or whose CRS is corrected, per statement when there are many at once.
 REMOVAL_BATCH = 500
+
+#: What an Item says of its CRS when nothing was said: the column's default.
+UNREAD_CRS = "EPSG:4326"
 
 #: A harvest's stages, in order, as its run shows them (ADR 0031 §10).
 CHECKING = "Checking upstream"
 LISTING = "Listing window"
 INDEXING = "Indexing items"
 REMOVING = "Removing gone"
+#: How often, in seconds, the loop over a window's items asks whether it was cancelled: most
+#: items are unchanged and cost no query, so asking at each would be most of a harvest's work.
+CANCEL_ASKED_EVERY = 2
+
 #: A store harvest's last stage: which of its runs the store holds whole.
 RECORDING = "Recording runs"
 
@@ -144,8 +165,18 @@ def harvest(
     collection = feed.ensure_collection()
     result = HarvestResult()
 
+    published = _Published(collection)
+
     def walk(fetch_run):
-        _index_window(feed, collection, upstream, result, recheck=recheck)
+        try:
+            with moves_asked_once():
+                _index_window(feed, collection, upstream, result, published, recheck=recheck)
+        except Exception:
+            # Failed or cancelled. The next harvest finds what this one wrote current, and would not announce it. One
+            # whose worker is stopping has no time to: the derivations sweep finds what the products are missing.
+            published.announce()
+            published.tell_titiler()
+            raise
 
     return run_tracked(
         walk,
@@ -158,7 +189,45 @@ def harvest(
     )
 
 
-def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck: bool = False) -> None:
+class _Published:
+    """What one harvest wrote, told to those who read it, however the harvest ends.
+
+    The Items whose assets it created or re-synced are announced once (``items_published``): the products reading
+    the collection run on them (ADR 0066 §9). And the tile server is told of its Variables' assets: a re-sync
+    rewrites them without saving a row (ADR 0043 §3, #1080)."""
+
+    def __init__(self, collection):
+        self.collection = collection
+        self._item_pks: set[int] = set()
+        #: The Variables whose assets may have been rewritten since the tile server was last told.
+        self.variables: tuple = ()
+
+    def tell_titiler(self) -> None:
+        variables, self.variables = self.variables, ()
+        for variable in variables:
+            publish_drawn_assets(variable)
+
+    def note(self, item_pk: int) -> None:
+        self._item_pks.add(item_pk)
+
+    def announce(self) -> None:
+        """Send what was noted and not announced yet, as the writes commit. Never the harvest's failure."""
+        from georiva.core.models import Item
+
+        noted, self._item_pks = self._item_pks, set()
+        if not noted:
+            return
+        try:
+            items = list(Item.objects.filter(pk__in=noted).order_by("time", "pk"))
+            announcing = partial(items_published.send, sender=None, collection=self.collection, items=items)
+            transaction.on_commit(announcing, robust=True)
+        except Exception:
+            logger.exception("What was harvested into %s could not be announced", self.collection.pk)
+
+
+def _index_window(
+    feed, collection, upstream, result: HarvestResult, published: _Published, *, recheck: bool = False
+) -> None:
     progress = result.progress
     progress.expect(CHECKING, LISTING, INDEXING, REMOVING, *([RECORDING] if feed.is_store else []))
     progress.phase(CHECKING)
@@ -183,22 +252,38 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
                 logger.warning("Harvest %s: data place %s refused — %s", feed.name, place, why)
                 raise RunStopped(f"data place refused — {why}")
     reach = _Reach.of(feed)
+    # Read before the mapping is, and recorded once this harvest is through: a change made meanwhile stays due.
+    mapping_rows = list(feed.variable_mappings.all())
+    as_harvested = {row.pk: row.read_from for row in mapping_rows}
+    recheck = recheck or any(row.recheck_due for row in mapping_rows)
     by_array = feed.mapped_variables(collection)
     # A store collection's vector Variables are indexed beside the arrays they are computed from (ADR 0048).
     vectors = _vectors(collection, by_array) if reach.is_store else {}
     variables = {**by_array, **vectors}
     mapped = {variable.pk for variable in variables.values()}
     # The closed runs every mapped Variable holds whole are not asked about again
-    # — unless a row still names a store address the feed has since left.
-    whole_window = recheck or not reach.is_store or _points_elsewhere(feed, collection, reach)
-    settled = set() if whole_window else runs.settled_runs(collection, mapped, reach.runs_q())
+    # — unless a row still names a store address the feed has since left, or a Variable's
+    # mapping has changed since the window was last harvested whole (#1077).
+    whole_window = recheck or not reach.is_store or _points_elsewhere(feed, collection, reach, vectors)
+    now = timezone.now()
+    by_age = retention.Kept(collection, now)
+    # Whole for this feed's own Variables, whoever closed them: only such a run replaces an older one (#817).
+    whole = runs.settled_runs(collection, mapped, reach.runs_q(), by_age) if reach.is_store else set()
+    kept = retention.Kept(collection, now, among=whole, replaced=drops.replaced_before(feed, collection, by_age.since))
+    settled = set() if whole_window else whole
+    # Nor is a run whose every step is past, where past steps are not kept: nothing of it would be indexed.
+    ended = drops.ended_runs(feed, collection, now)
+    unasked = settled if whole_window or by_age.since is None else settled | ended
+    asked_since = _asked_since(feed, collection, reach, kept)
     progress.phase(LISTING)
     described, undescribed = _description(feed, upstream)
     try:
         if feed.is_store and described is None and undescribed:
             # The catalog was not reached: it was never asked what the store is (#685).
             raise RunStopped(f"source unavailable — {undescribed}")
-        listed, expected, declared = _listed(feed, upstream, described, reach.window, list(by_array), settled)
+        listed, expected, reaches, declared = _listed(
+            feed, upstream, described, reach.window, list(by_array), unasked, asked_since
+        )
     except UpstreamUnreachable as unreachable:
         raise RunStopped(f"source unavailable — {unreachable}") from unreachable
     # An empty window is believed only of a collection something vouched for.
@@ -212,7 +297,8 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
 
     if described is not None:
         _describe(collection, described, feed)
-    _fill_horizon(collection, expected)
+        _keep_own_id(feed, described)
+    _fill_horizon(collection, set(reaches.values()))
 
     # What the store declares of each array's time statistic is compared with
     # its Variable's, and only logged where they disagree: the Variable's
@@ -228,7 +314,6 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
     items = [_with_vectors(_located(item, pins), vectors) for item in listed if reach.covers(item)]
     indexed = _Index(collection, reach)
     jurisdiction = _Jurisdiction(feed, collection, reach)
-    created_items = []
     # Boundary statistics follow each Remote COG this run creates or re-syncs,
     # enqueued as it commits (#639): only what the run writes, so only what is
     # in the window, never the Upstream's depth; an unchanged asset is not
@@ -258,9 +343,12 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
             logger.warning("Harvest %s: rejected asset %r of item %s — %s", feed.name, key, item.id, refusal)
         return bool(refusal)
 
+    published.variables = tuple(variables.values())
     progress.phase(INDEXING, total=len(items))
     counted()
     for item in items:
+        if result.cancel_asked(within=CANCEL_ASKED_EVERY):
+            break
         progress.advance()
         counted()
         at = (item.reference_time, item.datetime)
@@ -268,28 +356,38 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
         admitted = []
         for key, variable in variables.items():
             asset = item.assets.get(key)
-            # A statistic has no lead-0 step (ADR 0051): what the store holds
-            # there gets no row, and a row written there before is the Mirror's to remove.
-            if asset is None or not variable.has_step(item.reference_time, item.datetime):
+            # A statistic has no lead-0 step (ADR 0051), and nor has a vector over one: what the store
+            # holds there gets no row, and a row written there before is the Mirror's to remove.
+            parts = [variables[key.u], variables[key.v]] if isinstance(key, VectorKey) else []
+            if asset is None or not all(v.has_step(item.reference_time, item.datetime) for v in (variable, *parts)):
                 continue
             place = (*at, variable.pk)
             upstream_places.add(place)
 
             mine = jurisdiction.assets.get(place)
+            if kept.drops(*at):
+                # Not indexed, and what is here of it is removed below, once the runs are brought up to date.
+                continue
             if mine is not None:
                 # In the Jurisdiction: re-synced when the item changed upstream, else not written.
                 # Of two upstream items at one time, the first listed speaks for the place.
                 if place in judged:
                     continue
                 judged.add(place)
-                if mine.is_current(item, asset, store=reach.is_store) or refused(key, asset, item):
+                jurisdiction.compare_crs(mine, item)
+                if mine.is_current(item, asset, key, store=reach.is_store) or refused(key, asset, item):
                     continue
-                rewritten = jurisdiction.resync(mine, asset, item)
+                rewritten = jurisdiction.resync(mine, asset, item, key)
                 result.updated += rewritten
+                if rewritten:
+                    published.note(mine.item_pk)
                 if rewritten and backfill and variable.has_area_map:
                     enqueue_harvested_boundary_stats(mine.pk)
+            elif kept.dropped(*at):
+                # Of a run a newer one replaced, which is open again: what is left stays, what went stays away.
+                continue
             elif not indexed.has_asset(at, variable) and not refused(key, asset, item):
-                admitted.append((variable, asset))
+                admitted.append((key, variable, asset))
 
         # An item none of whose assets we index is not indexed either.
         if not admitted:
@@ -297,30 +395,41 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
 
         with transaction.atomic():
             row, created = indexed.item_for(item, feed)
-            for variable, asset in admitted:
-                created_pk = _create_asset(row, variable, asset, item, feed, reach.format)
+            for key, variable, asset in admitted:
+                created_pk = _create_asset(row, variable, asset, item, key, feed, reach.format)
                 if created_pk is not None:
                     result.indexed += 1
+                    published.note(row.pk)
                     if backfill and variable.has_area_map:
                         enqueue_harvested_boundary_stats(created_pk)
                 indexed.note_asset(at, variable)
-        if created:
-            created_items.append(row)
+            if created:
+                # With the item, not after the loop: a run that dies later leaves the item, and no
+                # other run writes it again (#1077).
+                collection.widen_extent(row.time, row.time, row.bounds)
 
-    _extend_collection(collection, created_items)
+    jurisdiction.correct_crs()
+    # Before any run is closed, which runs the products made per run.
+    published.announce()
 
     counted()
 
+    # Cancelled: what was indexed stays, and nothing is withdrawn, for a listing read in
+    # part says nothing of what is gone.
+    result.stop_if_cancelled()
+
     # Last, and only here: the window was listed whole and indexed (ADR 0042 §6).
     progress.phase(REMOVING)
-    result.removed += jurisdiction.remove_gone(upstream_times, upstream_places, mapped, settled)
+    drops.strike_held(collection)
+    result.removed += jurisdiction.remove_gone(upstream_times, upstream_places, mapped, unasked, asked_since)
 
+    found = runs.Judged(set(), set())
     if reach.is_store:
         progress.phase(RECORDING)
         fixed = feed.fixed_fields()
         for _steps, by_array in expected.values():
             by_array.update(_fixed_steps(by_array, fixed))
-            by_array.update(_vector_steps(by_array, vectors))
+            by_array.update(_vector_steps(by_array, vectors, variables))
         expected = {
             run: runs.Expected(
                 steps,
@@ -333,14 +442,28 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
             for run, (steps, by_array) in expected.items()
             if reach.covers_run(run)
         }
-        runs.keep_runs(collection, mapped, reach.runs_q(), expected=expected, settled=settled)
+        over = {run: _ends(run, reaches, listed) for run in expected}
+        over = {run: end for run, end in over.items() if kept.is_past(end)}
+        drops.note_ends(feed, collection, over)
+        # One asked about with a step to come, or in a collection that keeps past steps now, is as any other run.
+        drops.clear_ends(feed, collection, (ended & expected.keys()) - over.keys())
+        ended = (ended - expected.keys()) | over.keys()
+        found = runs.keep_runs(
+            collection, mapped, reach.runs_q(), expected=expected, settled=settled, ended=ended, kept=kept
+        )
         if reach.rolls:
             runs.forget_aged_out(collection, reach.window[0])
+        drops.note_ends(
+            feed, collection, {run: end for run, end in runs.last_steps(found.over).items() if run not in ended}
+        )
 
-    # A re-sync rewrites hrefs without saving a row, so the tile server is told
-    # once, here, where the window's Remote assets now are (ADR 0043 §3).
-    for variable in variables.values():
-        publish_variable(variable)
+    # After the runs are brought up to date: an older run goes once a newer one is complete (#817).
+    if not result.cancel_asked():
+        result.removed += _drop_what_is_not_kept(collection, jurisdiction, now, found)
+
+    published.tell_titiler()
+
+    _keep_harvested_as(as_harvested)
 
     # The window the feed keeps local goes to the ingestion queue, as the run's
     # writes commit (ADR 0042 §8): what is already local, and what has left the
@@ -362,16 +485,62 @@ def _index_window(feed, collection, upstream, result: HarvestResult, *, recheck:
             logger.exception("Harvest %s: lost boundary statistics could not be re-enqueued", feed.name)
 
 
-def _points_elsewhere(feed, collection, reach: _Reach) -> bool:
+def _asked_since(feed, collection, reach: _Reach, kept):
+    """The run whose older ones the store is not asked about, for the collection's
+    settings drop them; `None` when they drop no run. One a newer run replaced,
+    and that is open again now, is asked about while this feed has rows of it."""
+    if kept.replaced_before is None:
+        return None
+    left = _feed_rows(feed).filter(reach.judged_q("item__"), item__collection=collection)
+    left = left.filter(item__reference_time__lt=kept.replaced_before)
+    if kept.latest_run is not None:
+        left = left.filter(item__reference_time__gte=kept.latest_run)
+    oldest = left.aggregate(oldest=Min("item__reference_time"))["oldest"]
+    return oldest or kept.replaced_before
+
+
+def _ends(run, reaches: dict, listed: list):
+    """The valid time of the last step of `run` the store expects or holds."""
+    held = (item.datetime for item in listed if item.reference_time == run)
+    return max([run + reaches.get(run, timedelta(0)), *held])
+
+
+def _drop_what_is_not_kept(collection, jurisdiction: _Jurisdiction, now, found: runs.Judged) -> int:
+    """Remove what the collection's forecast settings do not keep, of what this
+    harvest may remove (ADR 0042 §14). Returns how many assets went.
+
+    `found` says which runs this harvest found whole for its own Variables: only
+    such a one replaces an older run's rows, whoever closed it. The settings are read again, so one
+    ticked back while the harvest ran is heeded."""
+    collection.refresh_from_db(fields=["is_forecast", "is_active", "retain_past_forecasts", "retain_latest_run_only"])
+    kept = retention.Kept(collection, now, among=found.whole)
+    removed = jurisdiction.remove_not_kept(kept)
+    if kept.latest_run is not None:
+        runs.forget_aged_out(collection, kept.latest_run)
+    runs.settle_over(collection, found)
+    return removed
+
+
+def _keep_harvested_as(as_harvested: dict) -> None:
+    """Keep on each mapping row what it said when this harvest, now through, began: no re-check of it is due."""
+    from georiva.harvest.models import VariableMapping
+
+    for pk, said in as_harvested.items():
+        VariableMapping.objects.filter(pk=pk).exclude(harvested_as=said).update(harvested_as=said)
+
+
+def _points_elsewhere(feed, collection, reach: _Reach, vectors: dict) -> bool:
     """Whether a Store asset the Mirror judges — the feed's, in its window —
     names a store other than the one the feed names now: a confirmed new
     address the window has not yet been re-synced to, closed runs included.
+    Or names an array though its Variable is one of `vectors`, which was once
+    mapped to it and is computed from two others (#1077).
     A row outside the window is never re-synced, so it is not asked about."""
     from georiva.core.models import Asset
 
     return (
         Asset.objects.filter(store_q(), reach.judged_q("item__"), harvested_by_id=feed.pk, item__collection=collection)
-        .exclude(href=feed.store_href)
+        .filter(~Q(href=feed.store_href) | (Q(variable__in=vectors.values()) & ~Q(store_array="")))
         .exists()
     )
 
@@ -385,13 +554,26 @@ def _description(feed, upstream):
     is for. A catalog that does answer and has no such collection is believed.
     """
     try:
-        described = next((c for c in upstream.list_collections() if c.id == feed.upstream_collection_id), None)
+        described = collection_named(upstream.list_collections(), feed.upstream_collection_id, feed.store_href)
     except UpstreamUnreachable as unreachable:
         logger.warning("Harvest %s: the upstream collection could not be described — %s", feed.name, unreachable)
         return None, str(unreachable)
     if described is None:
         raise RunStopped(f"source unavailable — upstream has no collection {feed.upstream_collection_id!r}")
     return described, None
+
+
+def _keep_own_id(feed, described) -> None:
+    """Hold the feed's collection by the id it now has, where the one the feed
+    has came to be shared: the other could be all that is left of that id one
+    day, and would be taken for it (#1077). An id with no other is left alone,
+    whatever else the catalog calls the collection."""
+    longer = len(described.id) > len(feed.upstream_collection_id)
+    if not longer or len(described.id) > feed._meta.get_field("upstream_collection_id").max_length:
+        return
+    logger.info("Harvest %s: %r is now %r upstream", feed.name, feed.upstream_collection_id, described.id)
+    feed.upstream_collection_id = described.id
+    type(feed).objects.filter(pk=feed.pk).update(upstream_collection_id=described.id)
 
 
 def _keep_declared(feed, by_array, declared) -> None:
@@ -411,15 +593,22 @@ def _keep_declared(feed, by_array, declared) -> None:
 
 
 def _listed(
-    feed, upstream, described, window: Window, mapped: list[str], settled: set = frozenset()
-) -> tuple[list[UpstreamItem], dict, dict]:
+    feed,
+    upstream,
+    described,
+    window: Window,
+    mapped: list[str],
+    settled: set = frozenset(),
+    asked_since=None,
+) -> tuple[list[UpstreamItem], dict, dict, dict]:
     """What the Upstream has in `window`, as items with their assets, how
-    many steps a store expects of each run it holds a step of, and what each
+    many steps a store expects of each run it holds a step of, how far ahead
+    those runs reach, and what each
     of its arrays declares of its time statistic: the one place a harvest asks
     which shape its Upstream is (ADR 0044 §1).
 
     A store has no items. It is asked which steps it holds for the mapped
-    arrays, of every run but the `settled` ones, and each Held step is an item:
+    arrays, of every run but the `settled` ones and those before `asked_since`, and each Held step is an item:
     at its valid time, of its run where the store has runs, with a Store asset
     — the store's address, the array's path and its Selection (#830) — for each
     mapped field held there. A
@@ -427,7 +616,7 @@ def _listed(
     and gets no row (§6).
     """
     if not feed.is_store:
-        return list(upstream.list_items(feed.upstream_collection_id, window)), {}, {}
+        return list(upstream.list_items(feed.upstream_collection_id, window)), {}, {}, {}
 
     # Which of an array's axes is its run, its step or its time is the
     # collection's to say, so a store whose collection is not described cannot be listed.
@@ -446,6 +635,9 @@ def _listed(
         raise RunStopped(
             f"source unavailable — upstream no longer describes as a map: {', '.join(repr(path) for path in missing)}"
         )
+    # Only where every array has runs: of one that has none, the window is on valid time.
+    if asked_since is not None and all("run" in field.axes for field in fields):
+        window = (asked_since if window[0] is None else max(window[0], asked_since), window[1])
     held = (
         list(
             upstream.list_held_steps(
@@ -486,7 +678,8 @@ def _listed(
         )
         for step in held
     ]
-    return items, expected, declared
+    reaches = {step.reference_time: step.run_reach for step in held if step.run_reach is not None}
+    return items, expected, reaches, declared
 
 
 @dataclass(frozen=True)
@@ -548,9 +741,14 @@ def _fixed_steps(by_array: dict, fixed: frozenset[str]) -> dict:
     return {path: frozenset({min(steps)}) for path, steps in by_array.items() if path in fixed and steps}
 
 
-def _vector_steps(by_array: dict, vectors: dict) -> dict:
-    """The steps of a run each vector is expected at: those both its arrays are."""
-    return {key: by_array[key.u] & by_array[key.v] for key in vectors if key.u in by_array and key.v in by_array}
+def _vector_steps(by_array: dict, vectors: dict, variables: dict) -> dict:
+    """The steps of a run each vector is expected at: those both its parts are,
+    each by its own time statistic, whatever the vector's is (ADR 0048 §6, #1077)."""
+    return {
+        key: variables[key.u].expected_leads(by_array[key.u]) & variables[key.v].expected_leads(by_array[key.v])
+        for key in vectors
+        if key.u in by_array and key.v in by_array
+    }
 
 
 @dataclass(frozen=True)
@@ -588,6 +786,10 @@ class _Reach:
     def covers_step(self, run, when) -> bool:
         return in_window(run or when, self.window)
 
+    def has_left(self, run) -> bool:
+        """Whether a Rolling window has left `run` behind."""
+        return self.rolls and run < self.window[0]
+
     def runs_q(self) -> Q:
         """The runs in the window, by `reference_time`."""
         return _window_q(self.window, "reference_time")
@@ -624,6 +826,7 @@ class _Index:
         from georiva.core.models import Asset
 
         self.collection = collection
+        self.reach = reach
         # An item of COGs is an observation at a valid time: no reference time.
         self._assets = set(
             Asset.objects.filter(
@@ -656,6 +859,9 @@ class _Index:
                 "bounds": item.bbox,
                 "geometry": item.geometry,
                 "harvested_by": feed,
+                # Empty where the Upstream does not say: nobody has read the file. A store's field is read
+                # in longitude and latitude, the default.
+                **({} if self.reach.is_store else {"crs": item.crs}),
             },
         )
         return row, created
@@ -670,11 +876,18 @@ class _Mine:
     href: str = ""
     store_array: str = ""
     store_selection: dict | None = None
+    item_pk: int | None = None
+    item_crs: str = ""
 
-    def is_current(self, item: UpstreamItem, asset: UpstreamAsset, *, store: bool = False) -> bool:
-        """Whether the upstream item's `updated` is the one this asset was last
-        written from. An Upstream that changes an item and not its `updated`
-        is not re-synced (ADR 0042, consequences).
+    def is_current(self, item: UpstreamItem, asset: UpstreamAsset, key, *, store: bool = False) -> bool:
+        """Whether this asset was last written from the item's asset under `key`,
+        as the item's `updated` has it now. An Upstream that changes an item and
+        not its `updated` is not re-synced (ADR 0042, consequences); a Variable
+        mapped to another key since is (#1077).
+
+        An asset indexed before its key was kept is current while its href is the
+        one listed. Where links are signed anew at each listing it is not: it is
+        rewritten once, which keeps its key, and then compared by that.
 
         A step of a store has no `updated`. Its Store asset says where the
         store is and which array it means — a vector one, none (ADR 0048) — at
@@ -683,7 +896,18 @@ class _Mine:
         if store or asset.array:
             mine = (self.href, self.store_array, self.store_selection or {})
             return mine == (asset.href, asset.array, as_dict(asset.selection))
-        return self.extra_fields.get(UPSTREAM_UPDATED) == _updated_stamp(item)
+        if UPSTREAM_KEY in self.extra_fields:
+            same_asset = self.extra_fields[UPSTREAM_KEY] == key
+        else:
+            same_asset = self.href == asset.href
+        return same_asset and self.extra_fields.get(UPSTREAM_UPDATED) == _updated_stamp(item)
+
+
+def _feed_rows(feed):
+    """The assets in the Jurisdiction of `feed`, of any time: its own, and still Remote (ADR 0042 §7)."""
+    from georiva.core.models import Asset
+
+    return Asset.objects.filter(remote_q(), harvested_by_id=feed.pk)
 
 
 class _Jurisdiction:
@@ -702,8 +926,8 @@ class _Jurisdiction:
         self.reach = reach
         #: By place: the asset's run, or none, its valid time and its Variable's pk.
         self.assets = {
-            (run, when, variable_pk): _Mine(pk, extra_fields, href, store_array, store_selection)
-            for pk, run, when, variable_pk, extra_fields, href, store_array, store_selection in (
+            (run, when, variable_pk): _Mine(pk, extra_fields, href, store_array, store_selection, item_pk, item_crs)
+            for pk, run, when, variable_pk, extra_fields, href, store_array, store_selection, item_pk, item_crs in (
                 self.judged_rows().values_list(
                     "pk",
                     "item__reference_time",
@@ -713,9 +937,15 @@ class _Jurisdiction:
                     "href",
                     "store_array",
                     "store_selection",
+                    "item_id",
+                    "item__crs",
                 )
             )
         }
+        #: The Items whose CRS was compared with the Upstream's, and those to correct,
+        #: by the CRS recorded and the one to record.
+        self._crs_compared: set[int] = set()
+        self._crs_to_correct: dict[tuple[str, str], list[int]] = {}
 
     def judged_rows(self):
         """The Jurisdiction's rows the Mirror judges: mine, still Remote, of the
@@ -726,22 +956,85 @@ class _Jurisdiction:
 
     def _rows(self):
         """Mine, and still Remote: the test every read, rewrite and delete goes through."""
-        from georiva.core.models import Asset
+        return _feed_rows(self.feed)
 
-        return Asset.objects.filter(remote_q(), harvested_by_id=self.feed.pk)
-
-    def resync(self, mine: _Mine, asset, item: UpstreamItem) -> int:
+    def resync(self, mine: _Mine, asset, item: UpstreamItem, key) -> int:
         """Rewrite one asset from what the Upstream now says of it. Returns how
         many rows that rewrote: 1, or 0 when it left the Jurisdiction meanwhile.
         Of `extra_fields` only the keys a harvest owns are rewritten: what another
         hand put there since `mine` was read stays."""
         from .extra_fields import rewritten
 
-        lifted = _lifted(asset, item)
+        lifted = _lifted(asset, item, key)
         lifted["extra_fields"] = rewritten(drop=_LIFTED_EXTRA, put=lifted["extra_fields"])
-        return self._rows().filter(pk=mine.pk).update(**lifted, modified=timezone.now())
+        count = self._rows().filter(pk=mine.pk).update(**lifted, modified=timezone.now())
+        if count:
+            self._replace_placement(mine, item)
+        return count
 
-    def remove_gone(self, upstream_times: set, upstream_places: set, mapped: set, settled: set = frozenset()) -> int:
+    def compare_crs(self, mine: _Mine, item: UpstreamItem) -> None:
+        """Note the Item of an asset, changed upstream or not, whose recorded CRS is not the one the Upstream
+        states (#1074): one indexed before a CRS was read says the column's default, and an unchanged one is
+        never re-synced. Where the Upstream states none, that default is nobody's word and is taken back;
+        any other CRS was stated once, and stands. Of the items at one time, the first listed speaks.
+
+        A step of a store is read in longitude and latitude, as its Item says."""
+        if self.reach.is_store or mine.item_pk in self._crs_compared:
+            return
+        self._crs_compared.add(mine.item_pk)
+        if mine.item_crs != item.crs and (item.crs or mine.item_crs == UNREAD_CRS):
+            self._crs_to_correct.setdefault((mine.item_crs, item.crs), []).append(mine.item_pk)
+
+    def correct_crs(self) -> None:
+        """Record what :meth:`compare_crs` noted: on this feed's Items only, and only where no asset is a
+        raster written here, for its CRS was read from the file. No Asset changes."""
+        from georiva.core.models import Asset, Item
+
+        for (recorded, stated), pks in self._crs_to_correct.items():
+            for start in range(0, len(pks), REMOVAL_BATCH):
+                correctable = Item.objects.filter(
+                    ~Exists(Asset.objects.filter(~remote_q(), item=OuterRef("pk"))),
+                    pk__in=pks[start : start + REMOVAL_BATCH],
+                    crs=recorded,
+                    harvested_by_id=self.feed.pk,
+                    width__isnull=True,
+                )
+                with transaction.atomic():
+                    # Asked again of the rows locked: a materialization records its asset with the Item locked.
+                    locked = list(correctable.select_for_update(of=("self",)).values_list("pk", flat=True))
+                    correctable.filter(pk__in=locked).update(crs=stated)
+
+    def _replace_placement(self, mine: _Mine, item: UpstreamItem) -> None:
+        """Give the Item of a re-synced asset the CRS and the area the Upstream now states, each if it
+        states one, and widen the collection to hold it (#1074). Only this feed's Item, and only while it
+        says no grid of a raster ingested here. What it holds of files copied here it goes on covering
+        (``core.grids``)."""
+        from georiva.core.models import Item
+
+        with transaction.atomic():
+            unread = Item.objects.filter(pk=mine.item_pk, harvested_by_id=self.feed.pk, width__isnull=True)
+            row = unread.select_for_update(of=("self",)).first()
+            if row is None:
+                return
+            was, changed = row.bounds, {}
+            if item.crs and item.crs != row.crs:
+                changed["crs"] = item.crs
+            if item.bbox and item.bbox != row.bounds:
+                changed |= {"bounds": item.bbox, "geometry": item.geometry}
+            if not changed:
+                return
+            Item.objects.filter(pk=row.pk).update(**changed)
+            settle_items([row.pk])
+            if "bounds" not in changed:
+                return
+            row.refresh_from_db(fields=["bounds"])
+            row.collection = self.collection
+            self.collection.widen_extent(item.datetime, item.datetime, row.bounds)
+            item_moved(row, was)
+
+    def remove_gone(
+        self, upstream_times: set, upstream_places: set, mapped: set, settled: set = frozenset(), asked_since=None
+    ) -> int:
         """Remove the assets that are gone upstream, and then every item of this
         feed's in the window that is left with no asset of any kind. Returns how
         many assets went.
@@ -750,13 +1043,15 @@ class _Jurisdiction:
         that no longer carries the asset its (still `mapped`) Variable is
         indexed from. For a store that is a step no longer held, and — nothing
         being listed of a run outside the window — every step of a run that has
-        aged out of a Rolling one. A `settled` run was not asked about, and
-        what it holds stands. Call it only with a window that was listed whole.
+        aged out of a Rolling one. A `settled` run was not asked about, nor was
+        one in the window before `asked_since`, and what they hold stands. Call
+        it only with a window that was listed whole.
         """
-        from georiva.core.models import Asset
 
         def gone(at, variable_pk) -> bool:
             if at[0] is not None and at[0] in settled:
+                return False
+            if at[0] is not None and asked_since is not None and at[0] < asked_since and self.reach.covers_step(*at):
                 return False
             if variable_pk in mapped:
                 return at not in upstream_times or (*at, variable_pk) not in upstream_places
@@ -765,7 +1060,31 @@ class _Jurisdiction:
             # only about mapped arrays, so its row stays until its run ages out.
             return not self.reach.covers_step(*at) if self.reach.is_store else at not in upstream_times
 
-        pks = [mine.pk for (*at, variable_pk), mine in self.assets.items() if gone(tuple(at), variable_pk)]
+        leaving = [(at, mine.pk) for (*at, variable_pk), mine in self.assets.items() if gone(tuple(at), variable_pk)]
+        leaving.sort(key=lambda row: (row[0][1], row[1]))
+        # What the Rolling window has left behind was not wrong: it is noted, for the window may be widened.
+        aged_out = [pk for (run, _when), pk in leaving if run is not None and self.reach.has_left(run)]
+        removed = self._remove(aged_out, noted=True) if aged_out else 0
+        aged = set(aged_out)
+        return removed + self._remove([pk for _at, pk in leaving if pk not in aged])
+
+    def remove_not_kept(self, kept) -> int:
+        """Remove the assets of Items `kept` (`retention.Kept`) does not keep, and the
+        Items left empty. Returns how many assets went."""
+        is_kept = kept.q("item__")
+        if is_kept is None:
+            return 0
+        leaving = self.judged_rows().exclude(is_kept).order_by("item__time", "pk").values_list("pk", flat=True)
+        return self._remove(list(leaving), noted=True, replaced_by=kept.latest_run)
+
+    def _remove(self, pks: list[int], *, noted=False, replaced_by=None) -> int:
+        """Remove those of `pks` still in the Jurisdiction, then every Item left empty. Those dropped by a
+        rule, and not gone upstream, are `noted` as they go (`drops`): for the run `replaced_by`, if older.
+
+        Give them by valid time. They go in batches, and a product asked between two of them tells a
+        window that is being let go of by its first steps (`processing.products.forecast_windows`)."""
+        from georiva.core.models import Asset
+
         removed = 0
         for start in range(0, len(pks), REMOVAL_BATCH):
             with transaction.atomic():
@@ -777,7 +1096,11 @@ class _Jurisdiction:
                     .select_for_update(of=("self",))
                     .values_list("pk", flat=True)
                 )
-                _, by_model = Asset.objects.filter(pk__in=still_mine).delete()
+                leaving = Asset.objects.filter(pk__in=still_mine)
+                if noted:
+                    steps = leaving.values_list("item__reference_time", "item__time", "variable_id")
+                    drops.note_steps(self.feed, self.collection, list(steps), replaced_by=replaced_by)
+                _, by_model = leaving.delete()
             removed += by_model.get(Asset._meta.label, 0)
 
         self._remove_empty_items()
@@ -816,15 +1139,16 @@ def _updated_stamp(item: UpstreamItem) -> str | None:
 
 
 #: The keys of `extra_fields` a harvest owns: on a re-sync, only these are rewritten.
-_LIFTED_EXTRA = ("nodata", UPSTREAM_UPDATED)
+_LIFTED_EXTRA = ("nodata", UPSTREAM_UPDATED, UPSTREAM_KEY)
 
 
-def _lifted(asset, item: UpstreamItem) -> dict:
+def _lifted(asset, item: UpstreamItem, key) -> dict:
     """The fields of an `Asset` a harvest takes from the Upstream: written at
     creation, and written again on a re-sync — of `extra_fields`, only the keys
     in `_LIFTED_EXTRA`."""
     stats = asset.statistics
-    extra = {}
+    # A Store asset says which array it is of itself, below; a vector's key is no upstream name.
+    extra = {} if isinstance(key, VectorKey) or asset.array else {UPSTREAM_KEY: key}
     if asset.nodata is not None:
         extra["nodata"] = asset.nodata
     if item.updated is not None:
@@ -848,7 +1172,7 @@ def _lifted(asset, item: UpstreamItem) -> dict:
     }
 
 
-def _create_asset(row, variable, asset, item: UpstreamItem, feed, format: str) -> int | None:
+def _create_asset(row, variable, asset, item: UpstreamItem, key, feed, format: str) -> int | None:
     """Index one Remote asset — of a store, a Store asset — in `format`. Returns
     the pk of the row it created, or None when another asset took its place since
     the collection was read."""
@@ -858,7 +1182,7 @@ def _create_asset(row, variable, asset, item: UpstreamItem, feed, format: str) -
         item=row,
         variable=variable,
         format=format,
-        defaults={**_lifted(asset, item), "roles": [Asset.Role.DATA], "harvested_by": feed},
+        defaults={**_lifted(asset, item, key), "roles": [Asset.Role.DATA], "harvested_by": feed},
     )
     return row_asset.pk if created else None
 
@@ -875,51 +1199,24 @@ def _describe(collection, described, feed) -> None:
     if described.description and not collection.description:
         changes["description"] = described.description
     if described.bbox and not collection.bounds:
-        changes["bounds"] = described.bbox
+        # Only into a row that still has none: another writer may have given it one since it was read.
+        type(collection).objects.filter(pk=collection.pk, bounds__isnull=True).update(bounds=described.bbox)
+        collection.refresh_from_db(fields=["bounds"])
     if changes:
         for name, value in changes.items():
             setattr(collection, name, value)
         collection.save(update_fields=list(changes))
 
 
-def _fill_horizon(collection, expected: dict) -> None:
+def _fill_horizon(collection, reaches: set) -> None:
     """Give a forecast collection with no horizon the furthest lead time its
-    runs are expected at, as the store lists them (#851). One already set —
-    by an earlier harvest or by hand — is left as it stands."""
+    runs are expected at, as the store lists them (#851): of `reaches`, the furthest of each
+    run over every mapped array, held yet or not. One already set —
+    by an earlier harvest or by hand — is left as it stands. In whole hours, a
+    part of one counted as one: a run reaching 2h20 has a horizon of 3 (#1079)."""
     if not collection.is_forecast or collection.forecast_horizon_hours is not None:
         return
-    leads = [lead for _steps, by_array in expected.values() for steps in by_array.values() for lead in steps]
-    if not leads:
+    if not reaches:
         return
-    collection.forecast_horizon_hours = round(max(leads).total_seconds() / 3600)
+    collection.forecast_horizon_hours = math.ceil(max(reaches) / timedelta(hours=1))
     collection.save(update_fields=["forecast_horizon_hours"])
-
-
-def _extend_collection(collection, created_items) -> None:
-    """Count the new items into the collection and widen its extent to hold them."""
-    from georiva.core.models import Collection
-
-    if not created_items:
-        return
-    times = [row.time for row in created_items]
-    changes = {"item_count": F("item_count") + len(created_items)}
-    if collection.time_start is None or min(times) < collection.time_start:
-        changes["time_start"] = min(times)
-    if collection.time_end is None or max(times) > collection.time_end:
-        changes["time_end"] = max(times)
-
-    boxes = [row.bounds for row in created_items if row.bounds]
-    if collection.bounds and len(collection.bounds) == 4:
-        boxes.append(list(collection.bounds))
-    if boxes:
-        bounds = [
-            min(b[0] for b in boxes),
-            min(b[1] for b in boxes),
-            max(b[2] for b in boxes),
-            max(b[3] for b in boxes),
-        ]
-        if bounds != collection.bounds:
-            changes["bounds"] = bounds
-
-    # An update, not a save: nothing else about the collection is this run's to write.
-    Collection.objects.filter(pk=collection.pk).update(**changes)

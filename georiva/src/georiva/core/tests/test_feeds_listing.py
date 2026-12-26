@@ -288,11 +288,11 @@ class CardLookTests(FeedsListingBase):
         feed = _push("WRF surface", "wrf", accepted_at=_ago(hours=1))
         feed.expected_interval = timedelta(hours=6)
         feed.save()
-        self.assertEqual(self.data(self.card("WRF surface")), "expected every 6 hours · 1 file")
+        self.assertEqual(self.data(self.card("WRF surface")), "expected every 6 hours · 1 file · 0 collections")
 
     def test_a_push_feed_with_no_schedule_says_no_cadence(self):
         _push("WRF surface", "wrf", accepted_at=_ago(hours=1))
-        self.assertEqual(self.data(self.card("WRF surface")), "1 file")
+        self.assertEqual(self.data(self.card("WRF surface")), "1 file · 0 collections")
 
     def test_an_inactive_feed_is_set_aside_not_a_state(self):
         _pull("CHIRPS Daily", "chirps", is_active=False)
@@ -331,6 +331,13 @@ class CardLookTests(FeedsListingBase):
         reason = "HTTPError 503 fetching gfs.t06z.pgrb2.0p25.f012 — upstream unavailable after 3 attempts, giving up"
         _pull("GFS", "gfs", last_run_status="failed", last_run_at=_ago(minutes=5), last_run_message=reason)
         self.assertEqual(self.card("GFS").find(class_="gr-cards-card__reason").get_text(strip=True), reason)
+
+    def test_a_feed_waiting_on_upstream_says_so_as_a_note(self):
+        waiting = "4 files not published yet, due by 2027-01-25"
+        _pull("CHIRPS", "chirps", last_run_status="empty", last_run_at=_ago(minutes=5), last_run_message=waiting)
+        note = self.card("CHIRPS").find(class_="gr-cards-card__reason")
+        self.assertIn("gr-cards-card__reason--waiting", note["class"])
+        self.assertEqual(note.get_text(strip=True), waiting)
 
 
 def _run(feed, status, minutes_ago, files_failed=0):
@@ -400,6 +407,40 @@ class HistoryStripTests(FeedsListingBase):
         PeriodicTask.objects.filter(pk=task.pk).update(last_run_at=_ago(hours=4))
         next_run = self.card("CHIRPS Daily").find(class_="gfeed-row__next")
         self.assertEqual(next_run.get_text(strip=True), "next run in ~2 hours")
+
+    def test_the_next_run_is_the_first_wake_up_at_which_a_collection_is_due(self):
+        from georiva.core.models import Collection
+        from georiva.sources.models import DataFeedCollectionLink
+
+        feed = _pull("CHIRPS", "chirps", last_run_status="empty", last_run_at=_ago(hours=4), interval_minutes=360)
+        collection = Collection.objects.create(catalog=feed.catalog, name="Monthly", slug="monthly")
+        DataFeedCollectionLink.objects.create(
+            data_feed=feed, collection=collection, interval_minutes=1440, last_run_at=_ago(hours=4)
+        )
+        # Woken every 6 hours, last 4 hours ago: wake-ups in 2, 8, 14 and 20 hours.
+        # The collection is due in 20 hours, so that is the one that runs it.
+        PeriodicTask.objects.filter(name=f"georiva.sources.tasks.run_data_feed_loader:{feed.pk}").update(
+            last_run_at=_ago(hours=4)
+        )
+        card = self.card("CHIRPS")
+
+        self.assertEqual(card.find(class_="gfeed-row__next").get_text(strip=True), "next run in ~20 hours")
+        self.assertIn("every 1 day", card.find(class_="gr-cards-card__facts").get_text(" ", strip=True))
+
+    def test_a_collection_that_began_just_after_its_wake_up_runs_at_the_next(self):
+        from georiva.core.models import Collection
+        from georiva.sources.models import DataFeedCollectionLink
+
+        feed = _pull("AIFS", "aifs", last_run_status="success", last_run_at=_ago(hours=4), interval_minutes=360)
+        collection = Collection.objects.create(catalog=feed.catalog, name="AIFS", slug="aifs")
+        # Its run began a moment after the wake-up that started it.
+        began = _ago(hours=4) + timedelta(milliseconds=50)
+        DataFeedCollectionLink.objects.create(data_feed=feed, collection=collection, last_run_at=began)
+        PeriodicTask.objects.filter(name=f"georiva.sources.tasks.run_data_feed_loader:{feed.pk}").update(
+            last_run_at=_ago(hours=4)
+        )
+
+        self.assertEqual(self._next("AIFS"), "next run in ~2 hours")
 
     def _running(self, feed, phases=()):
         return FetchRun.objects.create(

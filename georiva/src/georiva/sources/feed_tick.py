@@ -34,18 +34,19 @@ class FeedTick:
 
     @classmethod
     def begin(cls, data_feed_id) -> FeedTick | None:
-        """A new tick over all the feed's collections, or None for a feed switched off or deleted."""
+        """A new tick over all the feed's collections, or None for a feed switched off, deleted
+        or left without a catalog."""
         from georiva.sources.models import DataFeedCollectionLink
 
         data_feed = _active_feed(data_feed_id)
         if data_feed is None:
             return None
-        link_ids = list(DataFeedCollectionLink.objects.filter(data_feed=data_feed).values_list("pk", flat=True))
-        return cls(data_feed, link_ids)
+        links = DataFeedCollectionLink.objects.filter(data_feed=data_feed).select_related("collection", "data_feed")
+        return cls(data_feed, [link.pk for link in sorted(links, key=_turn)])
 
     @classmethod
     def resume(cls, data_feed_id, link_ids, aborted_in=None) -> FeedTick | None:
-        """The tick `task_args` described, or None if its feed has since been switched off or deleted."""
+        """The tick `task_args` described, or None if its feed can no longer run, as for `begin`."""
         data_feed = _active_feed(data_feed_id)
         if data_feed is None:
             return None
@@ -77,6 +78,10 @@ class FeedTick:
                 continue
 
             result, source_down = self._run(link.collection)
+            if result.cancelled:
+                # Whoever cancelled the run wanted the fetch to stop, as a job's does (ADR 0031 §11).
+                # The collections not reached are still due: the feed's next wake-up runs them.
+                return result.to_dict(), None
             rest = self.link_ids[i + 1 :]
             remainder = FeedTick(self.data_feed, rest, source_down) if rest else None
             return result.to_dict(), remainder
@@ -91,7 +96,20 @@ class FeedTick:
         return result, SourceDown(collection.name) if result.source_unavailable else None
 
 
+def _turn(link):
+    """Where a collection comes in its feed's tick. The due ones go least recently run first: one
+    that kills its worker each time ends the tick there, and would otherwise keep those after it
+    from ever running (ADR 0071). Those not due come before them, passed over in the first task."""
+    last_run = link.last_run_at.timestamp() if link.last_run_at else 0
+    return link.get_real_instance().is_due(), last_run, link.pk
+
+
 def _active_feed(data_feed_id):
     from georiva.sources.models import DataFeed
 
-    return DataFeed.objects.filter(pk=data_feed_id, is_active=True).first()
+    data_feed = DataFeed.objects.filter(pk=data_feed_id, is_active=True).first()
+    if data_feed is not None and data_feed.catalog_id is None:
+        # Its catalog was deleted, and its collections with it: the feed and its schedule stay.
+        logger.warning("Data feed %s has no catalog to fetch into: nothing run", data_feed_id)
+        return None
+    return data_feed

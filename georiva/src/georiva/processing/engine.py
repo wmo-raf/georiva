@@ -19,6 +19,7 @@ from dataclasses import dataclass
 
 from georiva.events.context import ensure_context
 
+from .staleness import InputState, input_state
 from .units import (
     ProductionUnit,
     compute_input_hash,
@@ -31,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 @dataclass
 class UnitResult:
-    status: str  # completed | skipped | not_ready | retracted | locked | failed
+    status: str  # completed | skipped | not_ready | retracted | dropped | locked | failed
     item_id: int | None = None
     input_hash: str = ""
     event_id: object = None  # the DerivationAttemptFinished this attempt wrote, if any
@@ -67,14 +68,18 @@ def _asset_output_path(item, variable, fmt: str) -> str:
 def catalog_clipper(collection):
     """The catalog's BoundaryClipper, or None when it doesn't clip. Derived
     outputs follow the same clip configuration ingested ones do, so a clipped
-    catalog shows one coherent footprint across both."""
+    catalog shows one coherent footprint across both. Raises ``BoundaryLost``
+    where the boundary it clips to was deleted."""
+    from georiva.core.boundaries import boundary_to_clip_to
+
     catalog = collection.catalog
-    if catalog.boundary_id is None or catalog.clip_mode == "none":
+    boundary = boundary_to_clip_to(catalog)
+    if boundary is None:
         return None
     from georiva.ingestion.clipper import BoundaryClipper
 
     return BoundaryClipper(
-        boundary=catalog.boundary,
+        boundary=boundary,
         apply_mask=(catalog.clip_mode == "mask"),
     )
 
@@ -82,35 +87,32 @@ def catalog_clipper(collection):
 def _register_item(out_item, product, input_hash: str):
     """Create or update (overwrite-in-place) the Published Item for a unit.
 
-    Bounds are normalised here; the clip window is NOT computed here — the
-    asset materialization crops the actual arrays, and ``run_unit`` stamps
-    the item with the grid the assets really got, so the item's bounds can
-    never disagree with the PNG they place."""
+    A new one says where the unit's output is expected; one that is there keeps what it says. Either then
+    follows its assets as each is registered (``core.grids``): the asset materialization crops the actual
+    arrays, so the item's bounds can never disagree with the grid they really got."""
     from georiva.core.models import Item
-    from georiva.ingestion.utils import ensure_utc, normalize_bounds
+    from georiva.ingestion.utils import ensure_utc, grid_fields
 
     time = ensure_utc(out_item.time)
     ref = ensure_utc(out_item.reference_time) if out_item.reference_time else None
 
-    bounds = normalize_bounds(out_item.bounds) if out_item.bounds is not None else None
+    placed = {}
+    if out_item.bounds is not None:
+        placed = grid_fields(out_item.bounds, out_item.crs, out_item.width, out_item.height)
 
     item, _ = Item.objects.get_or_create(
         collection=out_item.collection,
         time=time,
         reference_time=ref,
         defaults={
-            "bounds": bounds,
             "crs": out_item.crs,
             "width": out_item.width,
             "height": out_item.height,
+            **placed,
         },
     )
 
-    # Overwrite-in-place: refresh spatial metadata + derivation provenance.
-    item.bounds = bounds if bounds is not None else item.bounds
-    item.crs = out_item.crs or item.crs
-    item.width = out_item.width if out_item.width is not None else item.width
-    item.height = out_item.height if out_item.height is not None else item.height
+    # Overwrite-in-place: refresh the derivation provenance.
     props = dict(item.properties or {})
     props.update(out_item.properties or {})
     props["derivation"] = {
@@ -119,34 +121,29 @@ def _register_item(out_item, product, input_hash: str):
         "input_hash": input_hash,
     }
     item.properties = props
-    item.save()
+    item.save(update_fields=["properties", "modified"])
     return item
 
 
-def _register_asset(item, oa, writer, materializer, clipper=None):
+def _register_asset(item, oa, writer, materializer, clipper=None, expected=None):
     """Materialize an array asset through the shared ingestion sequence, or
-    write a GeoJSON document. Returns ``(assets, grid)`` where ``grid`` is the
-    ``(bounds, width, height)`` the array was actually written with (post-crop)
-    — ``run_unit`` stamps the item with it.
+    write a GeoJSON document. Returns the assets. Each records where it is (of an
+    array, the grid it was actually written with, post-crop), and ``item`` then says
+    what is true of all of its own. ``expected`` are the bounds of an array that says none.
 
     An array OutputAsset always yields the served COG via
     ``AssetMaterializer``, exactly what ingestion writes; visual textures are
     derived on demand by Titiler (ADR 0021)."""
-    from georiva.ingestion.utils import normalize_bounds
-
     if oa.array is not None:
-        bounds = oa.bounds if oa.bounds is not None else item.bounds
+        bounds = next((b for b in (oa.bounds, expected, item.grid_bounds) if b is not None), None)
         if bounds is None:
             raise ValueError("OutputAsset needs bounds (its own or the item's) to materialize")
-        # A global grid's cell edges lie half a cell past the poles and the antimeridian: the COG is
-        # written within longitude and latitude (as ingestion writes it), and its Item says so too.
-        bounds = normalize_bounds(bounds)
         data = oa.array
         stats = oa.stats or None
         if clipper is not None:
-            data, bounds = materializer.clip_array(data, bounds, clipper)
+            data, bounds = materializer.clip_array(data, bounds, clipper, oa.crs)
             stats = None  # full-grid stats are stale after cropping
-        assets = materializer.materialize_variable(
+        return materializer.materialize_variable(
             item=item,
             variable=oa.variable,
             data=data,
@@ -157,8 +154,6 @@ def _register_asset(item, oa, writer, materializer, clipper=None):
             stats=stats,
             checksum=oa.checksum,
         )
-        height, width = data.shape[:2]
-        return assets, (list(bounds), width, height)
 
     if oa.document is not None:
         return _register_document(item, oa, writer)
@@ -169,13 +164,14 @@ def _register_asset(item, oa, writer, materializer, clipper=None):
 def _register_document(item, oa, writer):
     """Write a GeoJSON document under the asset's org-first, time-partitioned key (ADR 0066 §18).
 
-    Returns ``([asset], grid)``: the grid is the bounds of what the areas were drawn
-    over, the Item's footprint, with no cells to count."""
+    Returns ``[asset]``, which records the bounds of what the areas were drawn over, with no
+    cells to count."""
     import hashlib
     import json
 
-    from georiva.core.models import Asset
-    from georiva.ingestion.utils import normalize_bounds
+    from georiva.core import grids
+    from georiva.core.models import Asset, Item
+    from georiva.ingestion.materialization import settle_item
 
     content = json.dumps(oa.document, separators=(",", ":")).encode()
     path = _asset_output_path(item, oa.variable, oa.format)
@@ -183,7 +179,9 @@ def _register_document(item, oa, writer):
         # A local save beside an existing name takes another; a rewrite keeps its key.
         writer.bucket.delete(path)
     href, _ = writer.bucket.put(path, content)
-    asset, _ = Asset.objects.update_or_create(
+    where = grids.recorded(oa.bounds, oa.crs) if oa.bounds is not None else {}
+    row = Item.objects.select_for_update().get(pk=item.pk)
+    asset, added = Asset.objects.update_or_create(
         item=item,
         variable=oa.variable,
         format=oa.format,
@@ -194,10 +192,27 @@ def _register_document(item, oa, writer):
             "file_size": len(content),
             "checksum": hashlib.sha256(content).hexdigest(),
             "extra_fields": {"areas": oa.summary or {}},
+            **where,
         },
     )
-    grid = (normalize_bounds(oa.bounds), None, None) if oa.bounds is not None else None
-    return [asset], grid
+    settle_item(item, row, asset, added=added)
+    return [asset]
+
+
+def _drop_superseded_assets(item, written) -> None:
+    """Delete the assets ``item`` has from an earlier build that this one did not write: a raster now made as
+    areas, a band no longer made. Their files follow on commit (ADR 0032)."""
+    from georiva.core import grids
+    from georiva.core.models import Asset, Item
+
+    superseded = Asset.objects.filter(item=item).exclude(pk__in=[asset.pk for asset in written])
+    if not superseded.exists():
+        return
+    row = Item.objects.select_for_update(of=("self",)).select_related("collection").get(pk=item.pk)
+    superseded.delete()
+    grids.settle(row)
+    for name in grids.ITEM_FIELDS:
+        setattr(item, name, getattr(row, name))
 
 
 def _write_links(item, resolved, product, input_hash: str):
@@ -371,6 +386,10 @@ def _run_unit(
         return UnitResult(status="locked")
     logger.info("[unit %s] %s lock acquired (run_id=%s worker=%s)", pos, tag, run.pk, worker_id or "-")
 
+    if not product.makes(unit):
+        return _drop(product, unit, run, pos, tag)
+
+    ihash = ""
     try:
         logger.info("[unit %s] %s step 1/6 — resolving inputs…", pos, tag)
         resolved = product.resolve_inputs(unit)
@@ -389,13 +408,21 @@ def _run_unit(
 
         ihash = compute_input_hash(resolved, product.version)
 
+        # What retention left of its inputs never replaces an output made from all of them (ADR 0041).
+        state = input_state(product, run, resolved)
+        if state is InputState.KEPT:
+            logger.info("[unit %s] %s SKIP — retention deleted inputs of its output, which is kept as it is", pos, tag)
+            event = run.mark_skipped(input_hash=run.input_hash)
+            _log_progress(origin, unit_total)
+            return UnitResult(status="skipped", input_hash=run.input_hash, event_id=event.pk)
+
         # Readiness comes before ``outputs``: a product maps a unit onto its
         # output item *from* its inputs, which a deleted input no longer offers.
         logger.info("[unit %s] %s step 2/6 — readiness check…", pos, tag)
         if not product.readiness(unit, resolved):
             missing = [ri.name for ri in resolved.values() if ri.required and not ri.present]
             if run.produced_item_id is not None:
-                if run.input_hash == ihash:
+                if state is InputState.UNCHANGED:
                     # Nothing it was built from has changed; a readiness that
                     # turned false on its own (a count, a window) withdraws nothing.
                     event = run.mark_skipped(input_hash=ihash)
@@ -455,10 +482,15 @@ def _run_unit(
             time.monotonic() - t_tx,
         )
 
+        # A gated output is denied in storage before its first file is written. Here, not in
+        # the transaction below, which would hold the policy's lock while writing.
+        from georiva.downloads.applied_policy import ensure_denied
+
+        ensure_denied(oa.variable for oa in out_assets)
+
         logger.info("[unit %s] %s step 5/6 — writing %d asset(s) + registering item…", pos, tag, len(out_assets))
         with transaction.atomic():
             item = _register_item(out_item, product, ihash)
-            item_grid = None
             written = []
             for j, oa in enumerate(out_assets, 1):
                 logger.info(
@@ -471,15 +503,10 @@ def _run_unit(
                     oa.format,
                     ",".join(oa.roles),
                 )
-                assets, grid = _register_asset(item, oa, writer, materializer, clipper)
-                written.extend(assets)
-                if item_grid is None and grid is not None:
-                    item_grid = grid
-            if item_grid is not None:
-                # The grid the arrays were actually written with (post-crop) —
-                # the one source of truth the map places the PNG by.
-                item.bounds, item.width, item.height = item_grid
-                item.save(update_fields=["bounds", "width", "height"])
+                written.extend(_register_asset(item, oa, writer, materializer, clipper, out_item.bounds))
+            _drop_superseded_assets(item, written)
+            # Every COG widened it already; a GeoJSON document has nothing else to do it.
+            item.collection.widen_extent(item.time, item.time, item.bounds)
             _write_links(item, resolved, product, ihash)
             event = run.mark_completed(produced_item=item, input_hash=ihash)
             _record_published(out_item, item, event)
@@ -508,6 +535,12 @@ def _run_unit(
         _log_progress(origin, unit_total)
         return UnitResult(status="completed", item_id=item.pk, input_hash=ihash, event_id=event.pk)
 
+    except DerivationRun.NotUpdated:
+        # Its row went while it ran: the product was published without this unit, or deleted.
+        # Nothing it registered is committed.
+        logger.info("[unit %s] %s DROPPED — its product stopped making it while it ran", pos, tag)
+        return UnitResult(status="dropped")
+
     except Exception as exc:
         logger.exception(
             "[unit %s] %s FAILED after %.1fs — %s",
@@ -516,9 +549,25 @@ def _run_unit(
             time.monotonic() - t_start,
             exc,
         )
-        run.mark_failed(str(exc))
+        run.mark_failed(str(exc), input_hash=ihash)
         _log_progress(origin, unit_total)
         raise
+
+
+def _drop(product, unit, run, pos, tag) -> UnitResult:
+    """Forget a unit its product no longer makes, and withdraw what it made: it was queued or parked before
+    the product was published without it."""
+    from django.db import transaction
+
+    from georiva.core.models import Item
+
+    logger.info("[unit %s] %s DROPPED — its product no longer makes it", pos, tag)
+    with transaction.atomic():
+        item = Item.objects.filter(pk=run.produced_item_id).select_related("collection__catalog").first()
+        if item is not None:
+            product.withdraw(unit, item)
+        run.delete()
+    return UnitResult(status="dropped")
 
 
 def _retract(product, unit, run, pos, tag, missing, origin, unit_total) -> UnitResult:
@@ -625,25 +674,34 @@ def run(product, selector, *, dispatch: bool = True, worker_id="", origin=None, 
         )
 
     if dispatch:
+        from .models import DerivationRun
         from .tasks import run_unit_task
 
-        for i, unit in enumerate(units, 1):
-            logger.info(
-                "[run] product=%s origin=%s — queuing unit %d/%d hash=%s to georiva-processing",
-                product.type,
-                origin,
-                i,
-                total,
-                unit_hash(unit)[:8],
-            )
-            run_unit_task.delay(
-                engine_type=product.type,
-                unit=unit,
-                origin=origin,
-                unit_index=i,
-                unit_total=total,
-                reason=reason,
-            )
+        DerivationRun.note_queued(product.type, units, digest=product.version, origin=origin)
+        sent = 0
+        try:
+            for i, unit in enumerate(units, 1):
+                logger.info(
+                    "[run] product=%s origin=%s — queuing unit %d/%d hash=%s to georiva-processing",
+                    product.type,
+                    origin,
+                    i,
+                    total,
+                    unit_hash(unit)[:8],
+                )
+                run_unit_task.delay(
+                    engine_type=product.type,
+                    unit=unit,
+                    origin=origin,
+                    unit_index=i,
+                    unit_total=total,
+                    reason=reason,
+                )
+                sent = i
+        finally:
+            # The broker refused one: it and those after it are left for the next sweep to queue.
+            if sent < total:
+                DerivationRun.note_not_queued(product.type, units[sent:])
         logger.info(
             "[run] product=%s origin=%s — dispatched %d unit task(s); watch '[unit i/%d]' "
             "and '[progress]' lines in the processing-worker logs",

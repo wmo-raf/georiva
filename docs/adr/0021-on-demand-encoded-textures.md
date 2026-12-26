@@ -8,6 +8,9 @@ accepted
 > Variable's curve.** A pixel is `int(255 · f(t))`, with `f` chosen by `scale_type` (`linear`, `sqrt`, `log`), not a
 > linear rescale; the texture names its curve in `X-Image-Curve` beside `X-Image-Unscale`. The vector texture stays
 > linear. Everything else here is untouched.
+>
+> **Amended (#1080): `v` names the data as well as the render config, and `immutable` is sent only when it names what
+> was drawn.** See the last section.
 
 ## Context
 
@@ -115,7 +118,9 @@ A particle layer needs u and v together, so the same on-demand rule serves a
   must belong to the one collection in the path, so the nginx gate's existing
   collection-level decision (ADR 0015) covers both and nothing in `scope_of`
   or `auth_view` changed. `titiler_vector_preview_url` refuses a pair from
-  two collections.
+  two collections. *(Since #1080 the gate also asks that u and v each be an
+  active Variable of that collection: ADR 0015's amendment on a variable
+  switched off.)*
 - **One range for both bands**: the union of the two variables' current
   `vmin`/`vmax`, announced as `X-Image-Unscale`. Per-band ranges would bend
   every decoded angle.
@@ -125,3 +130,68 @@ A particle layer needs u and v together, so the same on-demand rule serves a
   because resampling would distort direction.
 - **The `v=` token** hashes both variables' render-range bases in order, so
   an edit to either component's range is a new URL and `immutable` stays honest.
+
+## Amendment (#1074, #1080): a projected raster's texture is drawn on longitude and latitude
+
+*2026-12-25.* A page lays a texture over an area in longitude and latitude (`Asset.extent`, the STAC `bbox`), and
+stretches it evenly between the edges. The rows and columns of a raster in a projected CRS (UTM, Web Mercator) are
+even in metres, so its own grid would be drawn in the wrong place.
+
+- **Both textures are warped to EPSG:4326** wherever the source's coordinates are not longitude and latitude as WGS84
+  counts them, which every projected CRS is a case of (`_whole_extent` in `titiler-app/app/main.py`). `X-Image-Bounds` is then that same area in longitude and latitude.
+- **The warp takes the nearest cell**, so every pixel is a value the data holds. A pixel off the raster has alpha 0.
+- **A raster in longitude and latitude is not warped**: its texture is its own grid, as before. *Geographic* does not
+  say that much: a CRS counting its longitudes from Paris or Jakarta, or its latitudes from a rotated pole, is
+  geographic too. `is_lon_lat` decides, by whether the CRS puts places within half a degree of where WGS84 does. Django
+  (`geoprocessing/placement.py`) and Titiler (`app/longitudes.py`) each hold a copy of the rule: change both together.
+- **A raster on both sides of the antimeridian, or over a pole, keeps the extent -180..180** that its Asset, the STAC
+  `bbox` and the WMTS bounding box record. A box past 180, or one with its west east of its east, was not chosen: map
+  clients and the spatial queries would each need to learn it. The texture gets pixels no larger than the raster's
+  cells instead, up to the 4096 of any other. Beyond that it is as coarse as any global texture at the cap, 0.09
+  degrees a pixel. Most of it is empty, and compresses to little. The cap holds whatever `max_size` a request gives: this is the one
+  texture made larger than its raster, so nothing else would bound the memory it takes.
+- **The vector texture's 422 stays** for components on different grids. Two on one projected grid are warped alike.
+  The warp moves the arrows and does not turn them: components measured along a projected grid's own axes, not
+  east and north, still point off by the angle between grid north and true north, as they do wherever they are read.
+- **`preview.webp` keeps the raster's own grid.** It is a thumbnail, and nothing lays it over a map.
+
+## Amendment: the token names the data too, and is checked (#1080, 2026-12-25)
+
+Two things were left out above. A range is not all that is baked into a texture: the data is, and a COG keeps its key
+when its data is corrected (ADR 0032), so the old texture stayed `immutable` at an unchanged address. And nothing
+compared `v` with what was drawn: a page opened before a range edit asked for the old address, was drawn the new range,
+and that picture was kept under the old one.
+
+- **`v` has two halves**, `{render token}-{data version}`: what the picture is drawn with, and which data it is drawn
+  from (`data_version_token`, of the Asset's `modified` and `checksum`). The vector texture carries u's and v's, joined
+  by a dot. `preview.webp` carries the same with its style token (ADR 0023). The two are no longer hashed together, so
+  that each can be checked.
+- **Django publishes both.** The render tokens ride in the palette payload (`texture_version`, `style_version`). The
+  data versions have a hash of their own for each Variable, `georiva:data-versions:{org}:{catalog}:{collection}:{variable}`,
+  timestep → version, for every asset Titiler can draw, local or Remote.
+- **Titiler says `immutable` only when `v` names both as they were drawn**, and `no-store` otherwise: another range or
+  data, a `v` naming only one half, no `v` at all, or a config or timestep Django has published no version of.
+- **GDAL is made to forget a COG whose version changed.** It answers from memory once it has opened an address. Each
+  worker keeps the version it last read at each address, and drops GDAL's memory when it meets another. That covers
+  tiles and point reads too, whose addresses carry no version. A version counts as read only when nothing older is
+  still being read in that worker, for such a reader could put old bytes back.
+- **A COG is marked before it is overwritten** (`rewriting`), and its new version is published once its row commits. In
+  between Titiler reads it afresh each time and no cache keeps what it draws; a picture drawn across the change is not
+  kept either, because the version is read again after drawing. The mark is set just before the bytes are sent, and taken
+  back where storage answered that it refused them.
+- **Otherwise a mark stays until a write of that timestep is recorded.** The write got no answer, or its row was rolled
+  back after it: storage may then hold other bytes than the row's version names. No whole publish (a harvest,
+  `warm_palette`) puts that version back over them, or a texture kept under it would show one data and the tiles
+  another. The timestep is drawn slowly, and right, until its file or unit is tried again. The limit: the mark is
+  only in Redis. If Redis loses it before then, or the Variable is renamed, the old version is published over the new bytes.
+
+What it costs: a Redis hash field for each drawable asset, about 100 bytes, and one more Redis read for each tile. A
+missing version is always safe and slow, so a release that does not know of versions, or a Redis that lost them, draws
+as before without caching until `warm_palette` runs, as it does at each start.
+
+A client that builds a texture address itself, from the render token alone, still gets the right picture, `no-store`.
+To have it kept, such a client takes each step's data version from `/api/runs/{catalog}/{collection}/?variable=<slug>`
+(`data_versions`, ADR 0026) and writes `v` as above. The forecast viewer does.
+
+Rejected: asking storage for the COG's ETag on every open. It needs nothing published, but costs a request for each
+tile, more for a Remote asset, and says nothing about whether `v` is the version drawn.

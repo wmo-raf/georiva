@@ -112,7 +112,7 @@ class TimeseriesStorePanelTests(TestCase):
 
     def test_a_full_zarr_collection_without_runs_and_no_store_yet_waits_for_its_period_to_end(self):
         self.full_zarr()
-        Collection.objects.filter(pk=self.collection.pk).update(is_forecast=False)
+        Collection.objects.filter(pk=self.collection.pk).update(is_forecast=False, time_resolution="daily")
 
         response = self.client.get(self.url)
 

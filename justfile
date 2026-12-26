@@ -173,6 +173,22 @@ titiler-test *args:
 stac-browser-test:
     docker run --rm -v "{{ justfile_directory() }}/deploy/stac-browser":/t:ro -w /t node:22 node --test
 
+# Run the tests of the admin's and public pages' scripts (<app>/tests/js), in a Node container (CI runs this too)
+admin-js-test:
+    docker run --rm -v "{{ justfile_directory() }}/georiva/src/georiva":/t:ro -w /t node:22 node --test "*/tests/js/*.test.mjs"
+
+# Run deploy.sh against throwaway releases and containers (CI runs this too)
+deploy-test:
+    .github/scripts/test-deploy.sh
+
+# Run the build-time plugin installer against a local git repository (CI runs this too)
+install-plugin-test:
+    .github/scripts/test-install-plugin.sh
+
+# Record a changed nginx.conf or martin/config.yaml in the compose files, so deploys apply it
+deploy-config-hashes:
+    .github/scripts/check-compose-drift.sh --write-hashes
+
 # ======================
 # Core dependencies (uv, on the host, not in Docker)
 # ======================

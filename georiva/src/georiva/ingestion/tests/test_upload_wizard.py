@@ -4,13 +4,14 @@ from unittest.mock import MagicMock, patch
 import numpy as np
 import xarray as xr
 from django.contrib.auth import get_user_model
-from django.test import SimpleTestCase, TestCase
+from django.test import SimpleTestCase, TestCase, override_settings
 from django.urls import reverse
 
 from georiva.core.models import Catalog, Collection, Unit, Variable
 from georiva.core.time_statistic import Declared
+from georiva.ingestion.derived_variables import primary_source_name
 from georiva.ingestion.models import PushFeed
-from georiva.ingestion.upload_wizard_views import SAMPLE_MAX_BYTES, _thinned
+from georiva.ingestion.upload_wizard_views import SAMPLE_MAX_BYTES, _thinned, provision_collections, provision_variables
 from georiva.organisations.testing import dial_org, join_org, make_organisation, org_host
 
 User = get_user_model()
@@ -129,6 +130,26 @@ class Step1CatalogTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
 
+    def _create(self, **overrides):
+        posted = {"catalog_mode": "create", "new_catalog_name": "የዝናብ መጠን", "new_catalog_format": "grib2"}
+        return self.client.post(STEP1_URL, {**posted, **overrides})
+
+    def test_step1_name_that_makes_no_slug_is_refused_and_kept_on_the_page(self):
+        response = self._create(new_catalog_slug="")
+        self.assertContains(response, "The slug must be")
+        self.assertContains(response, "የዝናብ መጠን")
+        self.assertNotIn(SESSION_KEY, self.client.session)
+
+    def test_step1_slug_storage_cannot_be_filed_under_is_refused(self):
+        for slug in ("rain/fall", "rain fall", "ዝናብ", "r" * 101):
+            with self.subTest(slug):
+                self.assertContains(self._create(new_catalog_slug=slug), "The slug must be")
+
+    def test_step1_name_in_any_script_is_accepted_with_a_slug(self):
+        response = self._create(new_catalog_slug="rainfall")
+        self.assertRedirects(response, STEP2_URL, fetch_redirect_response=False)
+        self.assertEqual(self.client.session[SESSION_KEY]["new_catalog_name"], "የዝናብ መጠን")
+
     def test_step1_select_existing_catalog(self):
         catalog = _make_catalog("existing")
         response = self.client.post(
@@ -182,6 +203,12 @@ class Step2ConfigNameTests(TestCase):
         stored = self.client.session[SESSION_KEY]
         self.assertEqual(stored["files_per_run"], 4)
         self.assertEqual(stored["expected_interval_hours"], 6.0)
+
+    @override_settings(GEORIVA_ADMIN_LANGUAGE="fr")
+    def test_step2_shows_the_interval_again_in_a_language_with_decimal_commas(self):
+        """A number input takes 1.5 only, and shows nothing for 1,5."""
+        self.client.post(STEP2_URL, {"feed_name": "WRF", "files_per_run": "4", "expected_interval_hours": "1.5"})
+        self.assertContains(self.client.get(STEP2_URL), 'value="1.5"')
 
     def test_step2_interval_may_be_left_empty(self):
         self.client.post(STEP2_URL, {"feed_name": "WRF", "files_per_run": "1", "expected_interval_hours": ""})
@@ -287,6 +314,18 @@ class UploadSampleAjaxTests(TestCase):
         unit = Unit.objects.get(symbol="K")
         var = self._post_sample(self._mock_plugin(units="kelvin")).json()["variables"][0]
         self.assertEqual(var["unit_id"], unit.pk)
+
+    def test_a_unit_with_a_factor_is_not_matched_to_the_unit_without_it(self):
+        # "0.1 mm" is not mm: a raw 50 is 5 mm (#1079, bug 7).
+        var = self._post_sample(self._mock_plugin(units="0.1 mm")).json()["variables"][0]
+        self.assertIsNone(var["unit_id"])
+        self.assertTrue(var["can_create"])
+
+    def test_a_unit_whose_case_is_its_size_is_not_matched_to_another(self):
+        # Mm is a megametre; the seeded mm is a millimetre.
+        var = self._post_sample(self._mock_plugin(units="Mm")).json()["variables"][0]
+        self.assertIsNone(var["unit_id"])
+        self.assertTrue(var["can_create"])
 
     def test_unmatched_valid_unit_is_creatable(self):
         # 'mph' is pint-valid but not among the seeded units
@@ -452,6 +491,30 @@ class Step3CombinedTests(TestCase):
         )
         self.assertEqual(response.status_code, 200)
 
+    def test_step3_from_file_content_is_refused_for_geotiff(self):
+        """A GeoTIFF has no time inside it (#1074, bug 4)."""
+        _seed_session(
+            self.client,
+            {
+                "catalog_mode": "create",
+                "new_catalog_name": "Imagery",
+                "new_catalog_slug": "imagery",
+                "new_catalog_format": "geotiff",
+                "feed_name": "Bands",
+            },
+        )
+        response = self.client.post(
+            STEP3_URL,
+            {
+                "sample_filename": "20250115.tif",
+                "variables_json": json.dumps([{"name": "band_1", "long_name": "", "units": ""}]),
+                "selected_variables_json": json.dumps(["band_1"]),
+                "valid_time_format": "CONTENT",
+            },
+        )
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("valid_time_format", self.client.session[SESSION_KEY])
+
     def test_step3_show_filename_format_false_for_grib(self):
         response = self.client.get(STEP3_URL)
         self.assertFalse(response.context["show_filename_format"])
@@ -536,6 +599,28 @@ class Step4CollectionsTests(TestCase):
         )
         self.assertRedirects(response, STEP5_URL, fetch_redirect_response=False)
 
+    def test_step4_asks_for_each_collections_time_resolution(self):
+        """Without one a collection that is no forecast can keep no timeseries store (#1081)."""
+        self.assertContains(self.client.get(STEP4_URL), '<option value="dekadal">Dekadal</option>', html=True)
+
+        collections = [{"name": "Rain", "slug": "rain", "time_resolution": "daily"}]
+        response = self.client.post(
+            STEP4_URL,
+            {"collections_json": json.dumps(collections), "assignments_json": json.dumps([_assignment()])},
+        )
+
+        self.assertRedirects(response, STEP5_URL, fetch_redirect_response=False)
+        self.assertContains(self.client.get(STEP5_URL), "Daily")
+
+    def test_step4_a_time_resolution_that_is_not_a_choice_is_refused(self):
+        collections = [{"name": "Rain", "slug": "rain", "time_resolution": "fortnightly"}]
+        response = self.client.post(
+            STEP4_URL,
+            {"collections_json": json.dumps(collections), "assignments_json": json.dumps([_assignment()])},
+        )
+
+        self.assertContains(response, "Choose a time resolution from the list for collection")
+
     def test_step4_empty_collection_name_rerenders(self):
         collections = [{"name": "", "slug": ""}]
         assignments = [_assignment()]
@@ -547,6 +632,48 @@ class Step4CollectionsTests(TestCase):
             },
         )
         self.assertEqual(response.status_code, 200)
+
+    def test_step4_collection_whose_name_makes_no_slug_is_refused(self):
+        for posted, reason in (
+            ({"name": "የዝናብ መጠን", "slug": ""}, "needs a name with a Latin letter or digit in it"),
+            ({"name": "Rain", "slug": "rain/fall"}, "cannot have the slug"),
+        ):
+            with self.subTest(posted["name"]):
+                response = self.client.post(
+                    STEP4_URL,
+                    {"collections_json": json.dumps([posted]), "assignments_json": json.dumps([_assignment()])},
+                )
+                self.assertContains(response, reason)
+                self.assertNotIn("collections", self.client.session[SESSION_KEY])
+
+    def test_step4_two_collections_whose_names_make_one_slug_are_refused_by_name(self):
+        """Saved, the second would be merged into the first without a word."""
+        response = self.client.post(
+            STEP4_URL,
+            {
+                "collections_json": json.dumps([{"name": "ዝናብ 2024"}, {"name": "ሙቀት 2024"}]),
+                "assignments_json": json.dumps(
+                    [_assignment(), _assignment(variable_name="tp", collection_idx=1)],
+                ),
+            },
+        )
+
+        [message] = [str(m) for m in response.context["messages"]]
+        self.assertIn("'ዝናብ 2024' and 'ሙቀት 2024' would both have the slug '2024'", message)
+        self.assertNotIn("collections", self.client.session[SESSION_KEY])
+
+    def test_step4_file_variable_whose_name_makes_no_slug_is_refused(self):
+        response = self.client.post(
+            STEP4_URL,
+            {
+                "collections_json": json.dumps([{"name": "Rain"}]),
+                "assignments_json": json.dumps([_assignment(variable_name="ዝናብ")]),
+            },
+        )
+
+        [message] = [str(m) for m in response.context["messages"]]
+        self.assertIn("'ዝናብ' has no Latin letter or digit in its name", message)
+        self.assertNotIn("collections", self.client.session[SESSION_KEY])
 
     def test_step4_collection_with_no_variables_rerenders(self):
         # Two collections but only one variable — second collection is empty
@@ -891,6 +1018,19 @@ class Step5ReviewTests(TestCase):
 # =============================================================================
 
 
+class StaleTimeFormatTests(TestCase):
+    def test_a_catalog_changed_to_geotiff_after_the_sample_is_not_provisioned(self):
+        """Its session still says "From file content", which a GeoTIFF has none of (#1074, bug 4)."""
+        dial_org(self.client)
+        self.client.force_login(User.objects.create_superuser("admin_stale", "s@t.com", "pw"))
+        _seed_session(self.client, {**_full_session(), "new_catalog_format": "geotiff"})
+
+        response = self.client.post(PROVISION_URL)
+
+        self.assertRedirects(response, STEP3_URL, fetch_redirect_response=False)
+        self.assertFalse(PushFeed.objects.exists())
+
+
 class ProvisionTests(TestCase):
     def setUp(self):
         self.user = User.objects.create_superuser("admin6", "g@h.com", "pw")
@@ -917,6 +1057,68 @@ class ProvisionTests(TestCase):
         self.assertEqual(var.slug, "2t")
         self.assertEqual(var.collection, collection)
         self.assertEqual(var.name, "2m temperature")
+
+    def test_provision_gives_a_collection_its_time_resolution(self):
+        session = _full_session()
+        session["collections"][0]["time_resolution"] = "daily"
+        _seed_session(self.client, session)
+
+        self.client.post(PROVISION_URL)
+
+        self.assertEqual(Collection.objects.get().time_resolution, "daily")
+
+    def test_provision_fills_a_blank_time_resolution_and_never_changes_one(self):
+        catalog = _make_catalog("held", "grib2")
+        blank = _make_collection(catalog, "blank")
+        hourly = _make_collection(catalog, "hourly")
+        Collection.objects.filter(pk=hourly.pk).update(time_resolution="hourly")
+
+        provision_collections(
+            catalog,
+            [
+                {"name": "blank", "slug": "blank", "time_resolution": "daily"},
+                {"name": "hourly", "slug": "hourly", "time_resolution": "daily"},
+            ],
+        )
+
+        blank.refresh_from_db()
+        hourly.refresh_from_db()
+        self.assertEqual((blank.time_resolution, hourly.time_resolution), ("daily", "hourly"))
+
+    def test_provision_keeps_a_time_resolution_set_while_it_ran(self):
+        catalog = _make_catalog("held", "grib2")
+        collection = _make_collection(catalog, "blank")
+        get_or_create = Collection.objects.get_or_create
+
+        def beaten(**kwargs):
+            found = get_or_create(**kwargs)
+            Collection.objects.filter(pk=collection.pk).update(time_resolution="hourly")
+            return found
+
+        with patch.object(type(Collection.objects), "get_or_create", side_effect=beaten):
+            found = provision_collections(catalog, [{"name": "blank", "slug": "blank", "time_resolution": "daily"}])
+
+        collection.refresh_from_db()
+        self.assertEqual((collection.time_resolution, found[0].time_resolution), ("hourly", "hourly"))
+
+    def _provision_two_of_one_slug(self, *names):
+        session = _full_session()
+        session["assignments"] = [_assignment(variable_name=name) for name in names]
+        _seed_session(self.client, session)
+        self.client.post(PROVISION_URL)
+        return {primary_source_name(v): v.slug for v in Variable.objects.all()}
+
+    def test_provision_keeps_two_file_variables_whose_names_make_one_slug_apart(self):
+        self.assertEqual(self._provision_two_of_one_slug("T.2m", "T2m"), {"T.2m": "t2m", "T2m": "t2m-2"})
+
+    def test_provisioning_the_two_again_in_either_order_adds_nothing(self):
+        collection = _make_collection(_make_catalog(), slug="c")
+        assignments = [_assignment(variable_name="T.2m"), _assignment(variable_name="T2m")]
+        first = provision_variables({0: collection}, assignments, [])
+        again = provision_variables({0: collection}, assignments[::-1], [])
+
+        self.assertEqual([v.pk for v in again], [v.pk for v in first[::-1]])
+        self.assertEqual(collection.variables.count(), 2)
 
     def test_provision_records_the_incoming_unit_beside_the_output_unit(self):
         celsius = Unit.objects.get_or_create(symbol="degC", defaults={"name": "Celsius"})[0]

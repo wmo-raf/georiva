@@ -15,8 +15,11 @@ A feed over a forecast store has a Rolling window in place of the fixed one
 
 import json
 from copy import deepcopy
+from datetime import UTC
 
 from django import forms
+from django.utils import timezone
+from django.utils.text import format_lazy
 from django.utils.translation import gettext_lazy as _
 
 from georiva.sources.models import DataFeed, DataFeedForm
@@ -25,9 +28,46 @@ from georiva.sources.models import DataFeed, DataFeedForm
 MAPPINGS = "variable_mappings"
 
 
+class UtcDateTimeField(forms.DateTimeField):
+    """Shows and reads UTC, whatever time zone the admin is in."""
+
+    def prepare_value(self, value):
+        with timezone.override(UTC):
+            return super().prepare_value(value)
+
+    def to_python(self, value):
+        with timezone.override(UTC):
+            return super().to_python(value)
+
+
+class UtcEndField(UtcDateTimeField):
+    """Where a window ends: a day with no time is the whole of that day, as the wizard saves it (#1077)."""
+
+    def to_python(self, value):
+        read = super().to_python(value)
+        if read is not None and isinstance(value, str) and not {":", "T"} & set(value.upper()):
+            read = read.replace(hour=23, minute=59, second=59)
+        return read
+
+
+def windows_in_utc(form):
+    """The windows say which items a feed takes, and an item's time is UTC."""
+    for name in ("window_start", "window_end", "materialize_start", "materialize_end"):
+        if field := form.fields.get(name):
+            ends = name.endswith("_end")
+            said = _("In UTC. A day with no time is the whole of that day.") if ends else _("In UTC.")
+            form.fields[name] = (UtcEndField if ends else UtcDateTimeField)(
+                label=field.label,
+                help_text=format_lazy("{} {}", field.help_text, said),
+                required=field.required,
+                widget=field.widget,
+            )
+
+
 class HarvestFeedForm(DataFeedForm):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        windows_in_utc(self)
         self._keep_one_window()
         if self.instance.is_store:
             # A Store asset is a slice of a store, not a file to copy (ADR 0044).
@@ -163,10 +203,12 @@ class HarvestFeedForm(DataFeedForm):
                 row.add_error("asset_key", _("This is not an array the upstream store offers for mapping."))
             elif offered is not None:
                 self._check_selection(row, row_cleaned)
+            if problem := vector_mapping_problem(variable):
+                row.add_error("variable", problem)
             if row_cleaned.get("fixed_field") and (problem := fixed_field_problem(variable.time_statistic)):
                 row.add_error("fixed_field", problem)
         if self.instance.is_store and collection is not None:
-            self._check_vector_parts(formset, collection)
+            self._check_vector_parts(formset)
 
     def _check_selection(self, row, row_cleaned):
         """A row of an array with extra axes names one value the survey saw of
@@ -175,17 +217,35 @@ class HarvestFeedForm(DataFeedForm):
         if problem:
             row.add_error("selection", problem)
 
-    def _check_vector_parts(self, formset, collection):
+    def _check_vector_parts(self, formset):
         """An array a vector Variable is computed from stays mapped while the
-        vector names it (ADR 0048): unmapped, the vector would quietly go blank."""
-        kept = [
-            (row_cleaned["asset_key"], row_cleaned.get("selection"))
-            for row in formset.forms
-            if (row_cleaned := getattr(row, "cleaned_data", None) or {}).get("asset_key")
-            and not row_cleaned.get("DELETE")
-        ]
-        for problem in lost_vector_parts(collection, kept):
+        vector names it (ADR 0048): unmapped, the vector would quietly go blank.
+        A row read from another array takes the vector along (``VariableMapping.save``)."""
+        saved = {row.pk: row.field_key for row in self._saved_rows()}
+        kept, moved = [], set()
+        for row in formset.forms:
+            row_cleaned = getattr(row, "cleaned_data", None) or {}
+            if not row_cleaned.get("asset_key") or row_cleaned.get("DELETE"):
+                continue
+            kept.append((row_cleaned["asset_key"], row_cleaned.get("selection")))
+            if row.instance.pk in saved:
+                moved.add(saved[row.instance.pk])
+        for problem in lost_vector_parts(self.instance, kept, moved=moved):
             self.add_error(None, problem)
+
+    def _saved_rows(self):
+        """The mapping as it is saved, whatever the form's own rows say."""
+        from .models import VariableMapping
+
+        return VariableMapping.objects.filter(feed=self.instance) if self.instance.pk else []
+
+    def save(self, commit=True):
+        """What was harvested before follows a changed mapping (``HarvestFeed.harvest_if_remapped``)."""
+        before = self.instance.read_from() if self.instance.pk else {}
+        feed = super().save(commit=commit)
+        if commit:
+            feed.harvest_if_remapped(before)
+        return feed
 
 
 def selection_problem(feed, asset_key, selection) -> str | None:
@@ -233,13 +293,28 @@ def fixed_field_problem(time_statistic) -> str | None:
     )
 
 
-def lost_vector_parts(collection, kept) -> list[str]:
-    """For each vector Variable of ``collection`` computed from an array no longer among
-    ``kept`` — (asset key, selection) pairs, the mapping as it would be — why it may not be
-    unmapped (ADR 0048)."""
+def vector_mapping_problem(variable) -> str | None:
+    """Why ``variable`` may not be read from an upstream asset or array, or None: a vector
+    Variable is computed from two others' (ADR 0048), and mapped it would show the one."""
+    if not variable.is_vector:
+        return None
+    return str(
+        _("“%(name)s” is computed from its two parts, so it is not read from upstream itself. Leave it unmapped.")
+        % {"name": variable.name}
+    )
+
+
+def lost_vector_parts(feed, kept, *, moved=frozenset()) -> list[str]:
+    """For each vector Variable of ``feed``'s collection computed from an array this change
+    unmaps — one mapped now, not among ``kept``, (asset key, selection) pairs, the mapping as
+    it would be — why it may not be unmapped (ADR 0048). Not for one in ``moved``: its row is
+    read from another array, and the vector goes along. Nor for a vector that is switched
+    off, or cannot be computed in any case, the store no longer offering one of its arrays."""
     from georiva.core.models import Variable
     from georiva.core.models.variable import VECTOR_TRANSFORMS
     from georiva.core.selection import SelectionInvalid, field_key, selection_of
+
+    from .models import VariableMapping
 
     # By field key, as a vector names its parts: an array at a Selection (#830).
     keys = set()
@@ -248,13 +323,17 @@ def lost_vector_parts(collection, kept) -> list[str]:
             keys.add(field_key(asset_key, selection_of(selection or {})))
         except SelectionInvalid:
             continue
+    mapped = {row.field_key for row in VariableMapping.objects.filter(feed=feed)}
+    unmapped = mapped - keys - set(moved)
     problems = []
-    for variable in Variable.objects.filter(collection=collection, transform_type__in=VECTOR_TRANSFORMS):
+    for variable in Variable.objects.filter(
+        collection=feed.collection, transform_type__in=VECTOR_TRANSFORMS, is_active=True
+    ):
         components = variable.vector_components
         if components is None:
             continue
-        lost = [array for array in components.arrays if array not in keys]
-        if lost:
+        lost = [array for array in components.arrays if array in unmapped]
+        if lost and all(_still_offered(feed, array) for array in components.arrays):
             problems.append(
                 str(
                     _("“%(name)s” is computed from %(arrays)s. Keep it mapped, or change “%(name)s” first.")
@@ -262,3 +341,12 @@ def lost_vector_parts(collection, kept) -> list[str]:
                 )
             )
     return problems
+
+
+def _still_offered(feed, field: str) -> bool:
+    """Whether the survey last saw ``field``, an array at its Selection. Taken to be so while nothing was surveyed."""
+    from georiva.core.selection import as_dict, split_field_key
+
+    offered = {key for key, _label in feed.surveyed_asset_keys}
+    path, selection = split_field_key(field)
+    return not offered or (path in offered and selection_problem(feed, path, as_dict(selection)) is None)

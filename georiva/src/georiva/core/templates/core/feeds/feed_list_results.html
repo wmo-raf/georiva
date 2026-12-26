@@ -32,9 +32,11 @@
             {% blocktrans trimmed count counter=row.extras.accepted_files with n=row.extras.accepted_files|intcomma %}<b>{{ n }}</b> file{% plural %}<b>{{ n }}</b> files{% endblocktrans %}
             {% if row.extras.accepted_bytes %}&middot; {{ row.extras.accepted_bytes|filesizeformat }}{% endif %}
         {% endif %}
+        {% if row.cadence_label or row.extras.accepted_files %}&middot;{% endif %}
+        {% include "core/feeds/_collection_count.html" %}
     {% else %}
         {{ row.cadence_label }} &middot;
-        {% blocktrans trimmed count counter=row.feed.collection_count %}<b>{{ counter }}</b> collection{% plural %}<b>{{ counter }}</b> collections{% endblocktrans %}
+        {% include "core/feeds/_collection_count.html" %}
         {% if row.feed.total_runs %}
             &middot; {% blocktrans trimmed count counter=row.feed.total_runs with n=row.feed.total_runs|intcomma %}<b>{{ n }}</b> run{% plural %}<b>{{ n }}</b> runs{% endblocktrans %}
             {% if row.feed.total_bytes_transferred %}&middot; {{ row.feed.total_bytes_transferred|filesizeformat }}{% endif %}
@@ -44,7 +46,7 @@
 
 {% block card_actions %}
     {% if row.kind == "push" %}
-        <a class="button button-small button-secondary" href="{% url 'push_feed_upload' row.feed.pk %}">{% trans "Upload" %}</a>
+        {% if row.extras.upload_url %}<a class="button button-small button-secondary" href="{{ row.extras.upload_url }}">{% trans "Upload" %}</a>{% endif %}
     {% else %}
         <a class="button button-small button-secondary" href="{{ row.detail_url }}">{% trans "Runs" %}</a>
     {% endif %}
@@ -54,13 +56,15 @@
 {% block card_body %}
     {% comment %}
         Under the row: its last runs or deliveries, oldest first, and when it next runs (#943);
-        then why the last run failed, or how many deliveries were turned away.
+        then why the last run failed, what it is waiting on upstream, or how many deliveries were turned away.
     {% endcomment %}
     <div class="gr-cards-card__body">
         {% include "core/feeds/_history_strip.html" with row=row %}
 
         {% if row.extras.failure_reason %}
             <p class="gr-cards-card__reason">{{ row.extras.failure_reason }}</p>
+        {% elif row.extras.waiting_on %}
+            <p class="gr-cards-card__reason gr-cards-card__reason--waiting">{{ row.extras.waiting_on }}</p>
         {% elif row.extras.recent_rejections %}
             <p class="gr-cards-card__reason gr-cards-card__reason--note">
                 {% blocktrans count counter=row.extras.recent_rejections %}{{ counter }} rejected in the last 7 days{% plural %}{{ counter }} rejected in the last 7 days{% endblocktrans %}

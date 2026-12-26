@@ -2,7 +2,6 @@ import json
 import logging
 
 from celery import shared_task
-from django.db.models import Min
 from django_celery_beat.models import IntervalSchedule, PeriodicTask
 
 from georiva.config.celery import app
@@ -10,6 +9,11 @@ from georiva.events.tasks import ChainedTask, EntryTask, SweepTask
 from georiva.utils.periodic import PeriodicSpec, interval_schedule, register_periodic_tasks
 
 logger = logging.getLogger(__name__)
+
+#: A fetch is acknowledged as it starts, so one whose worker is killed or stopped is never
+#: brought back by the broker: the recovery sweep interrupts its run and retries it, a
+#: bounded number of times (ADR 0071).
+RECOVERED_BY_SWEEP = {"acks_late": False, "reject_on_worker_lost": False}
 
 
 @app.task(
@@ -35,6 +39,9 @@ def sweep_stale_fetch_runs():
     queue="georiva-ingestion",
     bind=True,
     acks_late=True,
+    # A file that kills the worker would kill it again, from the head of the queue; the
+    # recovery sweep fails the record it leaves Fetching (ADR 0071).
+    reject_on_worker_lost=False,
     max_retries=0,
 )
 def retry_fetched_file(self, fetched_file_id):
@@ -80,6 +87,7 @@ def setup_stale_fetch_run_sweep_beat(sender, **kwargs):
     name="georiva.sources.tasks.run_data_feed_loader",
     base=EntryTask,
     queue="georiva-ingestion",
+    **RECOVERED_BY_SWEEP,
 )
 def run_data_feed_loader(self, data_feed_id):
     """
@@ -112,6 +120,7 @@ def run_data_feed_loader(self, data_feed_id):
     name="georiva.sources.tasks.continue_data_feed_tick",
     base=ChainedTask,
     queue="georiva-ingestion",
+    **RECOVERED_BY_SWEEP,
 )
 def continue_data_feed_tick(self, data_feed_id, link_ids, source_down_in=None):
     """
@@ -136,9 +145,14 @@ def _run_and_hand_on(tick):
     return result
 
 
+def schedule_name(data_feed_id) -> str:
+    """The name of a feed's PeriodicTask, whatever the feed's species."""
+    return f"georiva.sources.tasks.run_data_feed_loader:{data_feed_id}"
+
+
 def create_or_update_data_feed_periodic_task(data_feed):
     """Create/update one PeriodicTask per DataFeed (not per collection)."""
-    name = f"georiva.sources.tasks.run_data_feed_loader:{data_feed.pk}"
+    name = schedule_name(data_feed.pk)
     # The feed's own species decides which task its schedule fires.
     data_feed = data_feed.get_real_instance()
 
@@ -156,10 +170,7 @@ def create_or_update_data_feed_periodic_task(data_feed):
     if data_feed_collections.exists():
         # Fire at the shortest effective interval so no collection is starved.
         # Per-collection overrides can be shorter than the feed's global interval.
-        min_override = data_feed_collections.aggregate(m=Min("interval_minutes"))["m"]
-        min_interval = min(x for x in [data_feed.interval_minutes, min_override] if x is not None)
-
-        options["interval"] = interval_schedule(min_interval, IntervalSchedule.MINUTES)
+        options["interval"] = interval_schedule(data_feed.wake_interval_minutes(), IntervalSchedule.MINUTES)
 
         if data_feed.is_active:
             options["enabled"] = True
@@ -177,6 +188,11 @@ def update_collection_data_feed_periodic_task(sender, instance, **kwargs):
             create_or_update_data_feed_periodic_task(link.data_feed)
     elif isinstance(instance, DataFeed):
         create_or_update_data_feed_periodic_task(instance)
+
+
+def delete_data_feed_periodic_task(sender, instance, **kwargs):
+    """A deleted feed's schedule goes with it, or beat fires it for good (#1076)."""
+    PeriodicTask.objects.filter(name=schedule_name(instance.pk)).delete()
 
 
 def update_link_data_feed_periodic_task(sender, instance, **kwargs):

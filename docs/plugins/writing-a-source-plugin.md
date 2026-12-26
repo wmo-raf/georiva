@@ -114,7 +114,8 @@ Each selected entry provisions one `Collection`, one `Variable` per declared
 variable, and one `DataFeedCollectionLink`.
 
 Per-collection fields, besides `name`, `time_resolution` and `variables`:
-`description`, `default_interval_minutes` (pre-fills the link's interval),
+`description`, `default_interval_minutes` (the link's interval when the operator
+leaves it blank, in the wizard or adding the collection later),
 `groups`, and `is_forecast` — set it for a collection whose items belong to
 model runs, so each run is kept apart.
 
@@ -215,6 +216,11 @@ This is the only genuinely source-specific code. The contract
   month/pentad/dekad boundary.
 - **`get_default_start_date()`** — the backfill floor when nothing is stored yet.
 - **`get_latest_available()`** — optional remote probing for the newest file.
+- **`not_published(request, fetch_result) -> NotPublished | None`** — for an
+  upstream that publishes late: answer `NotPublished(due_by=...)` for a failed
+  fetch (a 404, say) of a file that is not out yet, and the run waits for it
+  instead of failing (ADR 0070). Answer only before its release date; after it,
+  return `None` so a file that really is missing still fails.
 - **`post_process_fetched_file(request, local_path) -> (path, filename)`** — the
   escape hatch, called after fetch and before storage. CHIRPS uses it to gunzip
   `.tif.gz` → `.tif`, validate with rasterio, and stamp nodata.
@@ -223,14 +229,44 @@ Two subtleties that will bite you:
 
 **The filename is a contract with the format plugin.** CHIRPS embeds
 `YYYY-MM-DDTHH:MM:SS` in every filename because `GeoTIFFFormatPlugin.get_timestamps()`
-parses it back out. Check what your target format plugin expects before you
+parses it back out. (It also reads `YYYYMMDD`, with an hour, minutes and seconds after it
+where the name has them; a number of any other length is not a time.) Check what your target format plugin expects before you
 choose a naming scheme.
 
 **Fetch strategy is a separate concern.** `HTTPFetchStrategy` / `FTPFetchStrategy`
 know *how* to retrieve; your source knows *what*. Pass the strategy **class**
-(not an instance) — `Loader` instantiates it with no arguments. For
-queued APIs there is `FetchMode.ASYNC` with `check_status(job_id)`; look at
-`georiva-source-cds` rather than CHIRPS for that pattern.
+(not an instance) — `Loader` instantiates it with no arguments, so bind
+the configuration of one that needs some (below). For queued APIs there is
+`FetchMode.ASYNC` with `check_status(job_id)`; look at `georiva-source-cds` rather
+than CHIRPS for that pattern.
+
+`HTTPFetchStrategy` retries a passing server error itself, but hands a 429, or a
+503 with `Retry-After`, straight back: the Loader decides how long to wait. If
+your strategy calls the session directly, it sees those answers too, and should
+return them as failures rather than ask for something else. It asks for files
+uncompressed (`Accept-Encoding: identity`); a body sent compressed anyway is
+stored decoded, except a `.gz` file, which is stored as the `.gz` it is.
+
+`FTPFetchStrategy` speaks FTP, FTPS and SFTP:
+
+```python
+from functools import partial
+
+super().__init__(config, fetch_strategy=partial(FTPFetchStrategy, {
+    "protocol": "sftp",
+    "host": "sftp.example.org",
+    "username": config["username"],
+    "password": config["password"],   # or "private_key": the unencrypted key's text
+    "host_key": "ssh-ed25519 AAAAC3Nza...",
+}))
+```
+
+Over SFTP the server must show the `host_key` you give, or nothing is sent to it,
+so that a password never goes to someone else's machine. It takes a line of
+`ssh-keyscan <host>` or of a `known_hosts` file, or several. Leave it out and the
+connection is refused with an error that holds the key the server offered: check
+it with whoever runs the server, then set it. `"verify_host_key": False` trusts
+whoever answers. The strategy does not check an FTPS server's certificate.
 
 ### 5. Derived products — optional
 
@@ -250,8 +286,9 @@ collection definitions and the templates can never disagree about a name.
 
 `DataFeed.run_now()` → `Loader.run()`, and for each `FileRequest`:
 
-1. Skip if the file already exists in storage (it also checks sibling
-   collections, so a shared file isn't downloaded twice).
+1. Skip if the file already exists in storage. If a sibling collection holds a
+   file of that name, fetched by a request for the same content, it is copied
+   instead of downloaded (see below).
 2. Fetch to a temp path via the fetch strategy.
 3. Call your `post_process_fetched_file()`.
 4. Store it in the sources bucket.
@@ -259,18 +296,28 @@ collection definitions and the templates can never disagree about a name.
 
 You never write storage paths, STAC items, or Celery tasks.
 
-Four things the Loader does that shape what you yield:
+Five things the Loader does that shape what you yield:
 
 - **The plan is recorded before anything is fetched.** Every request becomes a
   pending `FetchedFile` row on the run, so a run shows what it meant to fetch
   as well as what it got.
 - **One request per storage path.** Two requests that would be stored under
   the same key are a slip in the source: the second is dropped with a warning.
+- **A file is shared between collections only when their requests ask for the
+  same content.** With `HTTPFetchStrategy` or `FTPFetchStrategy`, and no
+  `post_process_fetched_file()` of your own, that means the same `url` or
+  `remote_path`. Otherwise the whole requests must be equal. So put
+  everything that decides a file's content in the request: a selection of
+  variables or an area left out of it would let a collection get a sibling's
+  file. A strategy of your own that stores the file whole, and reads one param
+  only, can say so with `whole_file_param = "<that param>"`. A subclass that
+  overrides `fetch()` does not inherit it.
 - **A failure's scope decides whether the run goes on.** A fetch strategy
   marks a failed `FetchResult` with a `FailureScope`: `FILE` (this file only —
   a 404) lets the run continue; `SOURCE` (the source cannot serve us now)
   stops it at once; `TRANSIENT`, the default, stops it after several in a row.
-  A stopped run retries its own plan later (ADR 0031).
+  A stopped run retries its own plan later (ADR 0031). So does one that
+  reached its time limit (2 hours by default): you need not plan around it.
 - **A retry rebuilds your requests from storage.** Each request is saved with
   `FileRequest.to_dict()` and brought back with `from_dict()`, so everything
   you put in `params` must be JSON-safe. A request that cannot be serialised

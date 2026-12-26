@@ -38,13 +38,24 @@ georiva/src/georiva/          # Main Django application
 │   ├── storage/              # Objects in buckets and the keys naming them
 │   │                         #   manager.py (Bucket + StorageManager singleton),
 │   │                         #   path_resolution.py, filename.py, asset_cleanup.py
+│   │                         #   raster_opener.py — never hand rasterio an `opener` any other way: a read that
+│   │                         #   raises inside one can abort the process (#1104)
 │   ├── menus.py              # The admin menus core owns and plugins register into: Publications and Apps
 │   │                         #   (top level), and Settings' groups Maps & styling, Website, Instance — one hook
 │   │                         #   each; `open_web_app_item(plugin)` links to where a plugin's app is served
 │   ├── machine_plane/        # Where the tenant travels in the address (ADR 0013/0015)
 │   │                         #   addresses.py, auth_view.py, config_view.py, palette_cache.py,
+│   │                         #   data_versions.py (which data each timestep holds: whoever writes an Asset's row with a
+│   │                         #   queryset `update` publishes it, #1080),
 │   │                         #   remote_assets.py (where Titiler finds a Remote asset, ADR 0043, or a Store
 │   │                         #   asset's store, array and pins, ADR 0044 §9)
+│   ├── lead_times.py         # A lead time written out exactly: `lead_label` ("+1h30min"; an Item's own is `item.lead_label`)
+│   │                         #   and `iso_duration` ("PT1H30M") — never round one to hours
+│   ├── raster_crs.py         # The CRS a collection's rasters are in, asked of its Items; `Collection.crs` is the extent's
+│   ├── extent_recalculation.py # After Items are deleted, asks once per commit for the extent of what is left
+│   ├── grids.py              # The grid is each Asset's (`Asset.grid`, `Asset.extent`); `settle` makes the Item say
+│   │                         #   what is true of all its Assets. Never read a grid off an Item for one of its Assets,
+│   │                         #   and set one beside values read through `core.values` as `asset.grid.as_read` (ADR 0046 §10)
 │   ├── concurrency.py        # `held` and `a_slot`: Redis limits on what runs at once across the instance
 │   ├── values/               # What values an asset holds (ADR 0046 §10): `values.session()` reads a field,
 │   │                         #   window, point or series of a local or Remote COG, north-up float32 / NaN;
@@ -54,11 +65,14 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   store.py reads a Store asset: its store opened once per session at one
 │   │                         #   snapshot (or kept by the process for a session given `stores_opened_since`, #984), with its feed's Pinned locations only (ADR 0044 §11, ADR 0046 §12);
 │   │                         #   a vector Store asset (`asset.store_vector`) is computed from its u and v (ADR 0048).
+│   │                         #   longitudes.py lays a 0..360 grid out from 180 west (Titiler's copy: `app/longitudes.py`);
 │   │                         #   Every value reader goes through it; core/tests/test_values_guard.py fails
 │   │                         #   any other rasterio.open / xarray.open_* / read_bytes outside its allow-list
 │   ├── build_discipline/     # Shared build discipline (ADR 0027/0054/0055): states, dispatch, heartbeat, sweep
 │   ├── publishing/           # `PublicationSink` (sink.py) and completion markers — how a plugin writes objects (ADR 0027)
 │   ├── style_catalogue/      # Bundled style-template catalogues (earthkit-plots, Magics; ADR 0050)
+│   ├── boundaries.py         # What a catalog's data is cut to (`boundary_to_clip_to`), and catalogs kept clipped when
+│   │                         #   boundaries are loaded again or deleted (`Catalog.lost_boundary`, ADR 0038)
 │   ├── web_apps.py           # Plugin page routes: `WebApp`, mounts, app links (ADR 0039/0063)
 │   ├── views/                # Wagtail admin surface. A Catalog, Collection or Variable is created by a wizard
 │   │                         #   and changed one Settings tab at a time; none has an add or edit form (ADR 0059).
@@ -85,6 +99,8 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   (last runs or deliveries, the last one, what happens next), then a strip of tabs, each
 │   │                         #   kind's tabs declared there; every tab, and every page under one,
 │   │                         #   extends templates/core/feeds/page/base.html with `shell_context`;
+│   │                         #   feed_collections.py is its Collections tab: the collections it fills
+│   │                         #   (`feed.filled_collections()`, never a derived product's output), to look at only;
 │   │                         #   feed_settings.py is a feed's Settings tab (ADR 0061): a strip of steps that
 │   │                         #   follow its wizard (`steps()`), each a page extending templates/core/feeds/settings/
 │   │                         #   base.html with `settings_context`; its Catalog, Collections and Variables are
@@ -102,12 +118,16 @@ georiva/src/georiva/          # Main Django application
 ├── ingestion/                # Data ingestion pipeline
 │   ├── service.py            # Main IngestionService (orchestrates full pipeline)
 │   ├── tasks.py              # Celery tasks (process_incoming_file, sweep_unprocessed)
-│   ├── models.py             # FileIngestion (distributed locking, state machine), RunIngestion, PushFeed, Delivery
+│   ├── models.py             # FileIngestion (distributed locking, state machine), WrittenVariable (the times a file
+│   │                         #   wrote each Variable at, by which its data is told from another file's), RunIngestion, PushFeed, Delivery
+│   ├── rewrites.py           # A key written again after its file ended: a fetched file is ingested only if its content
+│   │                         #   changed, else its copy is deleted; anything sent over a failed file is ingested
 │   ├── extractor.py          # Data extraction
 │   ├── asset_writer.py       # COG asset writer (encoded textures on-demand, ADR 0021)
 │   └── clipper.py            # Boundary clipping (clip_mode none/bbox/mask; `display` crops only the map, ADR 0038)
 ├── formats/                  # Format handler plugins (GRIB, NetCDF, GeoTIFF)
 │   ├── base.py               # BaseFormatPlugin ABC
+│   ├── field_name.py         # A field named with what tells it apart: `t (isobaricInhPa=850)`, `tp (run_start)`
 │   └── registry.py           # FormatRegistry (decorator-based registration)
 ├── sources/                  # Data source plugin framework
 │   ├── source.py             # DataSource protocol + BaseDataSource ABC
@@ -134,7 +154,9 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   the verdict on an Upstream store (map-shaped and decodable, or why not) and which of
 │   │                         #   its arrays can become Variables
 │   ├── runs.py               # A store harvest's model runs: opened, closed as `store_held`, settled runs not asked
-│   │                         #   again, reopened by a re-check ("Run now"), forgotten once aged out (ADR 0044 §6)
+│   │                         #   again, reopened by a re-check ("Run now"), forgotten once aged out or replaced (ADR 0044 §6, §7)
+│   ├── drops.py              # What a harvest dropped by its collection's settings or its window (`HarvestDrop`), noted as it
+│   │                         #   goes: how a product tells a dropped input from a lost one (ADR 0042 §14)
 │   ├── harvester.py          # The harvest loop, on the run-tracking spine; no FetchedFile rows. `_listed` is the one
 │   │                         #   place it asks which shape its Upstream is: a store's Held steps become items, each
 │   │                         #   with a Store asset (`format=ZARR`, `store_array`) per array held there (ADR 0044 §6),
@@ -151,8 +173,10 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   derived products only (there are no recipes, ADR 0066 §1)
 │   ├── units.py              # What the engine passes around: ProductionUnit, ResolvedInput, OutputItem/OutputAsset,
 │   │                         #   unit_hash, compute_input_hash
-│   ├── invocation.py         # The sweeps and redispatch of known units: stale inputs, stale locks, parked units,
-│   │                         #   forward invalidation through DerivationLink
+│   ├── staleness.py          # Whether a unit's inputs changed since its output was made, or only aged out (`input_state`):
+│   │                         #   the engine and the sweep ask here, never compare a run's `input_hash` themselves
+│   ├── invocation.py         # The sweeps and redispatch of known units: stale inputs, stale locks, parked and
+│   │                         #   failed units, forward invalidation through DerivationLink
 │   ├── models.py             # DerivationRun, DerivationLink (lineage: derived Item ← source Item),
 │   │                         #   DerivedProduct, ProductOutputPublished / ProductOutputRetracted (ADR 0066)
 │   ├── products/             # Derived products, one module per concern, all imported from `processing.products`:
@@ -162,7 +186,9 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   `delete(keep_outputs=)`), drafts.py (draft beside live, ADR 0066 §12: `edit`,
 │   │                         #   `edited`, `discard_draft`), reading.py (inputs/readers_of/producer_of),
 │   │                         #   unit_list.py (units, `run_units`, product_units by engine type `product:<pk>`),
-│   │                         #   run_modes.py (what fixed/per_run/per_arrival decide), arrivals.py, signals.py,
+│   │                         #   run_modes.py (what fixed/per_run/per_arrival decide), forecast_runs.py (the runs a
+│   │                         #   per-run product is run for, of a forecast or of another product's output),
+│   │                         #   forecast_windows.py (whether a run holds a whole window), arrivals.py, signals.py,
 │   │                         #   engine_adapter.py (`ProductUnits`: a product as the engine sees it), events.py
 │   ├── previews.py           # One unit up to any step, on georiva-processing, into the `previews` bucket
 │   │                         #   (expires after a day): no Item, no lineage; cached by digest, arguments, unit
@@ -177,26 +203,40 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   preview.py (the preview page, MapLibre), forms.py, steps.py
 │   └── product_templates.py  # Core's generic templates (climatologies); domain ones live in their plugin
 ├── geoprocessing/            # Pure compute library — no Django, no storage, no request layer
-│                             #   algebra.py, calendar.py, regrid.py, temporal.py, wind.py, zonal.py
+│                             #   algebra.py, calendar.py, geojson.py (`read_geometry`: a client's GeoJSON geometry, read or
+│                             #   refused with a ValueError), placement.py (a raster's extent in longitude and
+│                             #   latitude; its own edges are never cut; `is_lon_lat`, never rasterio's `is_geographic`, says
+│                             #   whether a CRS is in them — Titiler's copy: `app/longitudes.py`, change both together),
+│                             #   regrid.py, temporal.py, wind.py, zonal.py
 ├── organisations/            # Multi-tenancy (ADR 0011–0018)
 │   ├── ownership.py          # scope_rows / belongs_to_active_org — the tenancy choke point
 │   ├── access.py             # may_see_private, require_active_org
+│   ├── scoping.py            # OrgScopedViewSetMixin and the viewset seams; the guard on routes naming any model
+│   ├── bulk_actions.py       # Wagtail's one bulk-action route, pages and snippets alike, on this org's rows only
+│   ├── claimed_routes.py     # as_wagtail_serves_it: wraps a view that takes over one of Wagtail's admin routes
+│   ├── pages_api.py          # The admin's pages API, inside the org's tree
 │   └── pages.py              # Closes Wagtail's own pk-taking page views (ADR 0016)
 ├── stac/                     # STAC API (views, serializers, URLs)
+│                             #   filters.py is the one reader of an items listing's and a search's parameters, by GET and
+│                             #   POST: one that cannot be read is a 400 naming it, never dropped; paging.py pages them
 ├── edr/                      # EDR API — metadata plane only (data queries not yet implemented)
 ├── analysis/                 # Analysis modules: timeseries/ + zonal_stats/ (no operator registry);
 │                             #   timeseries reads each asset in the window by Direct read, local or Remote (ADR 0058)
 ├── timeseries_store/         # Timeseries store (ADR 0058): a Full Zarr Collection's Icechunk repo on the zarr bucket,
 │                             #   one chunk per run; a closing run rebuilds it on `georiva-bookkeeping`, a beat sweep backs it up;
 │                             #   switching to Full Zarr backfills it one run per task, back to Direct blocks it until an
-│                             #   admin confirms deleting it (views.py)
+│                             #   admin confirms deleting it (views.py); a store holds one grid, and refusals.py says which runs
+│                             #   are left out, for theirs or for a file that cannot be read, and when they are tried again
 ├── wmts/                     # WMTS capabilities (per-org); GetTile lives in titiler-app/app/wmts.py
 ├── visualization/            # The admin's item preview page; viz itself is tile-config/Titiler/Martin
-├── accounts/                 # Per-user identity: API keys (grv_…) + DRF auth + account panel
+├── accounts/                 # Per-user identity: API keys (grv_…) + DRF auth + account panel; emails.py keeps one
+│                             #   account per email, and finds a person by exact email (`find_account`)
 ├── downloads/                # Download access (ADR 0057): access.py is the one resolver (`effective_download_access`,
 │                             #   `is_restricted`, `may_download`, `asset_public_url`, `download_gate_path`); views.py is
 │                             #   the Download gate; models.py the DownloadLog. Never decide access from a `download_access` field — it is one
 │                             #   object's own setting, and the answer is inherited; reading it to show that setting is fine
+│                             #   bucket_policy.py generates and puts the storage policy that makes it real; applied_policy.py
+│                             #   says where storage does not follow the settings yet
 │                             #   display.py is the display address of Shapes (a GeoJSON a page draws itself, ADR 0067):
 │                             #   visibility only, no Download access, no log; build it with `display_path`
 ├── pages/                    # Wagtail CMS pages (home, datasets)
@@ -212,7 +252,8 @@ georiva/src/georiva/          # Main Django application
   with the service's MinIO keys, so a Restricted prefix still draws (ADR 0057 §6); `app/store.py` reads a Store asset's field from its
   Upstream store, following only the feed's pinned places (ADR 0044 §9, §11), and computes a vector one from its
   u and v (ADR 0048); `app/warm.py` opens each published
-  store as a worker starts, in the background (#684; `GEORIVA_STORE_WARM`)
+  store as a worker starts, in the background (#684; `GEORIVA_STORE_WARM`); `app/longitudes.py` has a 0..360 raster
+  read from 180 west, by the same rule as `core/values/longitudes.py` — change both together
 - `source-plugin-boilerplate/` — Cookiecutter template for new source plugins
 - `tools/map-tester/` — Dev tool: draws a layer's Connect-panel URLs (XYZ, WMTS KVP/REST) in Leaflet, MapLibre and
   OpenLayers side by side; check it after changing those URLs, the how-to snippets, the WMTS shim or the tile gate
@@ -238,6 +279,8 @@ just test georiva.ingestion.tests  # Django tests in the container, in parallel 
 just test --parallel 1 georiva.ingestion.tests  # serially, e.g. for pdb or a test that fails only in parallel
 just test-worktree 1 georiva.stac.tests  # Django tests from a git worktree, slot 1 (see below)
 just titiler-test                  # Titiler tests, on the host
+just admin-js-test                 # Tests of the admin's and public pages' scripts (<app>/tests/js), in a Node container
+just stac-browser-test             # STAC Browser config tests, in a Node container
 
 # Production (plain compose, no just)
 docker compose build && docker compose up -d
@@ -255,8 +298,8 @@ run serially. Dev Redis runs with 256 databases (`docker-compose.dev.yml`); a Re
 
 **In a git worktree**: run Django tests with `just test-worktree <slot> <labels>`, never `just test` — that one
 tests the main checkout's code, whatever folder it is run from. Each worktree keeps one slot (1–9) for its lifetime
-and no two share one; if you were not told your slot, ask. `just format`, `just lint` and `just titiler-test` work in
-a worktree as usual. Every other Docker command belongs to the main checkout, and the running app serves its code
+and no two share one; if you were not told your slot, ask. `just format`, `just lint`, `just titiler-test` and
+the two Node test recipes work in a worktree as usual. Every other Docker command belongs to the main checkout, and the running app serves its code
 only.
 
 **Docker entry points** (see `docker-entrypoint.sh`):
@@ -275,6 +318,17 @@ Environment variables in `.env` (see `.env.sample` for all options):
 - `GEORIVA_LOG_LEVEL` — Logging level
 - `AWS_*` / `MINIO_*` — S3/MinIO connection
 - `GEORIVA_CELERY_*_WORKER_CONCURRENCY` — Worker scaling
+- `TIME_ZONE` / `LANGUAGE_CODE` — what the admin starts in (`config/admin_locale.py`); Django's own settings stay UTC
+  and `en-us`. An admin template showing when data is of, or when a run, delivery or event happened, writes
+  `{{ time|utc|date:"Y-m-d H:i e" }}`, whose `e` prints "UTC"; only times about accounts and access (API keys, grants, the
+  download log) follow the reader's zone. A number that is not only read by
+  people — in an `<input>`'s value, a `data-` or `style` attribute, an inline script — takes `|unlocalize`: French
+  writes 1.5 as `1,5`, which a number input shows as blank. A Django form's own widgets need nothing
+
+A setting is read with `env` from `config/env.py` (blank or unreadable means the default; where blank means something
+else, as in `GEORIVA_WEB_APP_PATH_PREFIX`, read `os.environ` and say so there), passed in both compose files
+and listed in `.env.sample`; `.github/scripts/check-compose-drift.sh` fails when compose does not use a listed one, or
+passes one no code reads.
 
 Settings split: `config/settings/base.py` (shared) → `dev.py` / `production.py` (overrides).
 
@@ -291,7 +345,8 @@ Defined in `api/urls.py`:
   run is incomplete until it closes again; ADR 0026). `?valid_times=1` adds each run's valid times and
   `?reference_time=<iso>` narrows the listing to one run — the bounded answer EDR's windowed `x-georiva.runs` points at.
   `?variable=<slug>` narrows each run's times to the steps holding a drawable asset for that variable (an
-  accumulation has no step 0; #896) — a timeline per layer, not per run
+  accumulation has no step 0; #896) — a timeline per layer, not per run — and adds `data_versions`, one for each of
+  `valid_times`, which a client writing its own texture address puts in `v=` after the render token (#1080)
 - `/api/analysis/` — Analysis API (e.g. `timeseries/point`, `timeseries/area`); `POST area-statistics/` has one asset's
   zonal statistics at one boundary level computed for the item page's area map, if they are not there yet (ADR 0065),
   and answers with what to draw: the statistic the Variable's Styling page chose, its stops and its legend
@@ -328,6 +383,9 @@ Defined in `api/urls.py`:
   only when `collection_settings.may_change(user)`; likewise `catalog_settings`, `variable_settings`). A new field on
   one of these models is not editable until it is put on a tab. Download access is set only through
   `DatasetTree.propose` — on the Download access page, or a feed's Download access step
+- **Feed permissions**: a feed view that changes something asks `core/feed_permissions.py` (`may_add`, `may_change`,
+  `may_delete`, `may_delete_collections`), and so does the link or button leading to it; `register_admin_urls` checks
+  admin access only. `core/tests/test_feed_permissions.py` posts to every feed route as a member holding no permission
 - **Feeds in the admin**: everything a feed's wizard set up is changed from the feed's Settings (ADR 0061), whose steps
   follow the wizard — a new wizard question gets a place on its step, and a Catalog, Collection or Variable reached
   from a feed is linked with `feed_settings.collection_url(feed, obj)` (likewise `catalog_url`, `variable_url`), not
@@ -336,7 +394,9 @@ Defined in `api/urls.py`:
   that changes code, without blocking it (ADR 0069). What a plugin may rely on is `docs/plugins/what-a-plugin-may-rely-on.md`: a change to
   anything listed there says so in its PR and gets a PR in the plugin too
 - **Singletons**: `storage`, `format_registry`, `data_feed_viewset_registry` — import from their modules
-- **Celery tasks**: Late imports inside task body to avoid circular imports; `bind=True` + `acks_late=True`
+- **Celery tasks**: Late imports inside task body to avoid circular imports; `bind=True` + `acks_late=True`,
+  except a pull feed's fetch, which is acknowledged as it starts (`RECOVERED_BY_SWEEP`) because the recovery sweep
+  retries it. A stopping worker raises `SystemExit` in its task: a `finally` must not read that as success (ADR 0071)
 - **Celery queues**: split by what waits on the task, not by weight (ADR 0025). `georiva-ingestion` carries fetch
   and extraction *and nothing else* — it runs one pool process, so anything on it delays every file behind it;
   the admitted set is closed and asserted in `ingestion/tests/test_queue_routing.py`. Derived work something
@@ -347,7 +407,9 @@ Defined in `api/urls.py`:
   and harvests (ADR 0042 §11) to `georiva-default`. Declare the queue on the task and dispatch with `delay(...)` — never
   `apply_async(queue=...)`, which silently overrides the declaration
 - **Celery retries**: ingestion tasks use `max_retries=0` (recovery via the `sweep_unprocessed` periodic task); some
-  newer tasks (e.g. `zonal_stats`) use bounded `max_retries`
+  newer tasks (e.g. `zonal_stats`) use bounded `max_retries`. A product's unit is retried by the derivations sweep, not
+  by Celery, and is dispatched only through `engine.run` or `invocation._dispatch_unit`, which note it as queued
+  (`DerivationRun.queued_at`), so that no sweep queues it again while it waits
 - **Wagtail hooks**: Each app owns its admin integration via `wagtail_hooks.py`
 - **Serving visibility**: never filter `visibility` by hand — go through `Collection.objects.visible_to(request)`
   (or `visible_q(request, prefix=...)` across a relation). `public` → anyone, `private` → members of the
@@ -363,7 +425,8 @@ Defined in `api/urls.py`:
   written only by the instance admin (ADR 0011). Scope through the dispatcher — `organisations/ownership.py`'s
   `scope_rows` for a queryset, `belongs_to_active_org` for an object in hand — never by reading declarations
   yourself. Wagtail pages are org-owned through the Site → root-page link; the dispatcher scopes them, and
-  Wagtail's own pk-taking page views are closed by `organisations/pages.py` (ADR 0016)
+  Wagtail's own pk-taking page views are closed by `organisations/pages.py` (ADR 0016). Register a snippet only with a
+  viewset that mixes in `OrgScopedViewSetMixin`: a bare `register_snippet` on a model an organisation owns is a 404
 - **Storage paths**: Org-first, time-partitioned: `{org}/{catalog}/{collection}/{variable}/{year}/{month}/{day}/`
   — the first segment of every key on every bucket is the owning organisation's slug. One exception, on the
   `publications` bucket only: `PublicationSink.instance_wide(root)` roots a publication at `{root}/` for a foreign

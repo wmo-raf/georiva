@@ -37,6 +37,14 @@ asked, through ``visible_to`` — the same seam STAC, EDR and the portal read, s
 the tile plane cannot drift from them on what a caller may see. ``internal`` is
 in neither queryset, so it is denied without a rule of its own.
 
+*Every variable drawn from is active.* A variable switched off is offered
+nowhere, whatever a cache still holds of it: a texture nginx stored is answered
+only after this gate, so refusing here is what withdraws it (#1080). The same
+rule covers Martin, whose statistics are of a variable too. It narrows the
+collections asked about, so it costs no query of its own, and a name that
+matches no active variable — unknown, or spelt encoded — is refused like one
+that is off.
+
 Denials are 403, which nginx turns into the 404 the other planes already give:
 a private tile a caller may not see does not exist, and a status that
 distinguished "forbidden" from "absent" would answer precisely the question the
@@ -52,12 +60,13 @@ alone (#372). The decision is still entirely this view's; the gateway only
 spells it in a dialect those clients can read.
 """
 
+from django.db.models import Exists, OuterRef
 from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from georiva.core.machine_plane import scope_of
-from georiva.core.models import Collection
+from georiva.core.models import Collection, Variable
 
 #: The header nginx forwards the original request line in. The subrequest's own
 #: URI is this endpoint's, so the address being judged has to travel separately.
@@ -97,6 +106,9 @@ class TileAuthView(APIView):
             catalog__slug=scope.catalog,
             slug=scope.collection,
         )
+        for slug in set(scope.variables):
+            active = Variable.objects.filter(collection=OuterRef("pk"), slug=slug, is_active=True)
+            collections = collections.filter(Exists(active))
         if collections.public().exists():
             # The fast path, and the reason it is first: a public tile is
             # settled by one indexed query and never reads a membership row.

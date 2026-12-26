@@ -29,6 +29,7 @@ Flow:
 import logging
 import mimetypes
 from datetime import datetime
+from hashlib import sha256
 from typing import BinaryIO
 
 from django.conf import settings
@@ -49,6 +50,18 @@ _MISSING_KEY_CODES = ("404", "NoSuchKey", "NotFound")
 #: How ``Bucket.version_of`` marks a VersionId, telling it apart from the
 #: ``ETag@LastModified`` form older FileIngestion rows hold (#773).
 _VERSION_ID_PREFIX = "vid:"
+
+
+#: What S3 answers when the write a request names is not there any more.
+_WRITE_GONE_CODES = ("PreconditionFailed", "NoSuchVersion", *_MISSING_KEY_CODES)
+
+
+def content_digest(file: BinaryIO) -> str:
+    """The SHA-256 of what ``file`` holds from here on, read in chunks."""
+    digest = sha256()
+    while chunk := file.read(8 * 1024 * 1024):
+        digest.update(chunk)
+    return digest.hexdigest()
 
 
 #: The GDAL options every raster in our buckets is opened with. GDAL lists no
@@ -196,14 +209,17 @@ class Bucket:
         GDAL is told not to list the object's folder for sidecar files: a COG has none,
         each listing is an S3 LIST, and a listing a long-lived worker kept hid every
         object written into that folder after it (the next forecast step).
+
+        A read that storage fails is a ``RasterioIOError``, here or on reading the raster.
         """
         import fsspec
-        import rasterio
+
+        from .raster_opener import open_raster_with
 
         with raster_open_env():
             if self.is_local:
-                return rasterio.open(self.storage.path(path), opener=fsspec.filesystem("file"))
-            return rasterio.open(f"{self.bucket_name}/{path}", opener=storage.get_zarr_fs())
+                return open_raster_with(fsspec.filesystem("file"), self.storage.path(path))
+            return open_raster_with(storage.get_zarr_fs(), f"{self.bucket_name}/{path}")
 
     def delete(self, path: str) -> bool:
         """Delete a file. Returns True if it existed."""
@@ -274,6 +290,34 @@ class Bucket:
             return None
         return f"{self.size(path)}@{self.modified_time(path).isoformat()}"
 
+    @staticmethod
+    def version_in_event(s3_object: dict) -> str | None:
+        """Which write a Bucket notification reports (its ``s3.object``), as ``version_of`` names
+        it; None from an unversioned bucket, whose notification does not say."""
+        version_id = s3_object.get("versionId")
+        return f"{_VERSION_ID_PREFIX}{version_id}" if version_id and version_id != "null" else None
+
+    @staticmethod
+    def same_etag(version: str, other: str) -> bool:
+        """Whether two versions carry one ETag, which says their content is the same.
+
+        Different ETags say nothing: a multipart upload's depends on the size of its
+        parts. A VersionId or a local version carries none.
+        """
+        etag, _, _ = version.partition("@")
+        return etag.startswith('"') and etag == other.partition("@")[0]
+
+    def digest(self, path: str) -> str:
+        """The SHA-256 of what is stored at ``path``, which reads all of it."""
+        with self.open(path) as f:
+            return content_digest(f)
+
+    def _at_version(self, version: str) -> dict:
+        """What names the write ``version`` in a copy or a GET, and fails it when that write is gone."""
+        if version.startswith(_VERSION_ID_PREFIX):
+            return {"VersionId": version.removeprefix(_VERSION_ID_PREFIX)}
+        return {"IfMatch": version.partition("@")[0]}
+
     def delete_if_version(self, path: str, version: str | None) -> bool:
         """Delete the write of ``path`` that ``version`` names, and no other; True if deleted.
 
@@ -343,6 +387,20 @@ class Bucket:
         stored = self.save(path, content)
         return stored, self.version_of(stored)
 
+    @staticmethod
+    def surely_not_put(error: Exception) -> bool:
+        """Whether ``error``, raised by ``put``, says for certain that nothing was stored: storage answered the one
+        request made, and refused it. A lost answer, a server or proxy error, or a refusal of a repeated request
+        (the first may have been stored) is no such word."""
+        from botocore.exceptions import ClientError
+
+        if not isinstance(error, ClientError):
+            return False
+        answer = error.response.get("ResponseMetadata", {})
+        status = answer.get("HTTPStatusCode", 0)
+        # 507: MinIO's disk is full.
+        return answer.get("RetryAttempts", 0) == 0 and (400 <= status < 500 or status == 507)
+
     def delete_if_written(self, path: str, receipt: str | None) -> bool:
         """Delete ``path`` only while it holds the write ``put`` gave ``receipt``
         for; True if deleted. Any other write under the key is kept.
@@ -379,6 +437,17 @@ class Bucket:
 
     def modified_time(self, path: str):
         return self.storage.get_modified_time(path)
+
+    def written_at(self, path: str) -> datetime | None:
+        """When the write of ``path`` stored now was made, or None when nothing is stored.
+
+        Unlike ``modified_time``, a missing key is an answer and any other failure is
+        raised, so the two can be told apart. S3 answers to the whole second, rounded down.
+        """
+        if self.is_s3:
+            head = self._head(path)
+            return None if head is None else head["LastModified"]
+        return self.modified_time(path) if self.exists(path) else None
 
     # ---- Listing ------------------------------------------------------------
 
@@ -418,13 +487,19 @@ class Bucket:
 
         return files
 
-    def list_keys(self, path: str = "", recursive: bool = True) -> list[str]:
+    def list_keys(self, path: str = "", recursive: bool = True, on_error=None) -> list[str]:
         """Key names under a path, and nothing else.
 
         ``list_files`` costs two extra API calls per object to fill in size and
         modified time. A caller that only wants to delete a prefix, or count
         what is under one, is paying three requests where it needs one — and a
         published area is thousands of small objects.
+
+        A path nothing was ever written under holds no keys. A folder that
+        cannot be listed raises: an empty answer would have a delete report
+        success and leave everything there (#1081). A caller that would rather
+        have what could be listed passes ``on_error``, called with the folder's
+        path and the exception; that folder is then left out.
         """
         keys = []
 
@@ -436,7 +511,10 @@ class Bucket:
             # an ordinary answer on a first run — not a failure worth logging.
             return keys
         except Exception as e:
+            if on_error is None:
+                raise
             logger.error("Failed to list keys in %s: %s", path, e)
+            on_error(path, e)
             return keys
 
         keys.extend(f"{path}/{name}" if path else name for name in filenames)
@@ -444,16 +522,33 @@ class Bucket:
         if recursive:
             for dir_name in dirs:
                 dir_path = f"{path}/{dir_name}" if path else dir_name
-                keys.extend(self.list_keys(dir_path, recursive=True))
+                keys.extend(self.list_keys(dir_path, recursive=True, on_error=on_error))
 
         return keys
 
-    def list_directories(self, path: str = "") -> list[str]:
+    def folder_size(self, path: str) -> int:
+        """The bytes every object under the folder ``path`` takes together.
+
+        On S3 the listing gives them, a thousand objects a request, where
+        ``list_files`` asks about each object.
+        """
+        if not self.is_s3:
+            return sum(entry.get("size") or 0 for entry in self.list_files(path, recursive=True))
+        pages = self.storage.connection.meta.client.get_paginator("list_objects_v2").paginate(
+            Bucket=self.storage.bucket_name, Prefix=f"{path.rstrip('/')}/"
+        )
+        return sum(entry["Size"] for page in pages for entry in page.get("Contents", []))
+
+    def list_directories(self, path: str = "", on_error=None) -> list[str]:
+        """The folders directly under a path. One that cannot be listed has none; ``on_error``, when given, is
+        called with its path and the exception."""
         try:
             dirs, _ = self.storage.listdir(path)
             return [f"{path}/{d}" if path else d for d in dirs]
         except Exception as e:
             logger.error("Failed to list directories in %s: %s", path, e)
+            if on_error and not isinstance(e, FileNotFoundError):
+                on_error(path, e)
             return []
 
     # ---- Presigned URLs (S3/MinIO only) -------------------------------------
@@ -695,6 +790,8 @@ class StorageManager:
         dest: Bucket,
         src_path: str,
         dest_path: str | None = None,
+        *,
+        version: str | None = None,
     ) -> str:
         """
         Copy a file between buckets.
@@ -706,23 +803,23 @@ class StorageManager:
             dest: Destination bucket.
             src_path: Path in source bucket.
             dest_path: Path in dest bucket (defaults to src_path).
+            version: Copy this write (``Bucket.version_of``) and no other: on S3 the copy
+                fails when it is gone. Locally, whatever is there.
 
         Returns:
             The path in the destination bucket.
         """
         dest_path = dest_path or src_path
+        at = source._at_version(version) if version and source.is_s3 else {}
 
         if source.is_s3 and dest.is_s3:
             try:
                 client = source.storage.connection.meta.client
-                client.copy_object(
-                    Bucket=dest.storage.bucket_name,
-                    Key=dest_path,
-                    CopySource={
-                        "Bucket": source.storage.bucket_name,
-                        "Key": src_path,
-                    },
-                )
+                copy_source = {"Bucket": source.storage.bucket_name, "Key": src_path}
+                if "VersionId" in at:
+                    copy_source["VersionId"] = at["VersionId"]
+                conditions = {"CopySourceIfMatch": at["IfMatch"]} if "IfMatch" in at else {}
+                client.copy_object(Bucket=dest.storage.bucket_name, Key=dest_path, CopySource=copy_source, **conditions)
                 logger.info(
                     "S3 copy: %s/%s → %s/%s",
                     source.bucket_name,
@@ -732,10 +829,17 @@ class StorageManager:
                 )
                 return dest_path
             except Exception as e:
+                code = (getattr(e, "response", None) or {}).get("Error", {}).get("Code")
+                if at and code in _WRITE_GONE_CODES:
+                    raise
                 logger.warning("S3 cross-bucket copy failed, falling back: %s", e)
 
         # Fallback: read from source, write to dest
-        data = source.read_bytes(src_path)
+        if at:
+            client = source.storage.connection.meta.client
+            data = client.get_object(Bucket=source.storage.bucket_name, Key=src_path, **at)["Body"].read()
+        else:
+            data = source.read_bytes(src_path)
         saved = dest.save(dest_path, data)
         logger.info(
             "Copied: %s/%s → %s/%s",
@@ -752,10 +856,18 @@ class StorageManager:
         dest: Bucket,
         src_path: str,
         dest_path: str | None = None,
+        *,
+        version: str | None = None,
     ) -> str:
-        """Copy between buckets, then delete from source."""
-        saved = self.transfer(source, dest, src_path, dest_path)
-        source.delete(src_path)
+        """Copy one write between buckets, then delete it, and only it, from source.
+
+        ``version`` names the write (``Bucket.version_of``); by default the one stored
+        now. A newer write landing meanwhile was not copied, and stays.
+        """
+        version = version or source.version_of(src_path)
+        saved = self.transfer(source, dest, src_path, dest_path, version=version)
+        if not source.delete_if_version(src_path, version):
+            logger.info("Written again while it was moved, keeping the newer write: %s", src_path)
         return saved
 
     # ---- Pipeline helpers ---------------------------------------------------

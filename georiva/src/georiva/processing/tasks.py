@@ -2,8 +2,8 @@
 Celery tasks for the derivation engine.
 
 Per-unit compute runs on the dedicated ``georiva-processing`` queue so a heavy
-backfill cannot starve live ingestion. Recovery is via the backfill sweep
-(a later slice), so retries are bounded.
+backfill cannot starve live ingestion. Recovery is by the derivations sweep, a
+failed unit's retries included, so Celery retries nothing.
 """
 
 import logging
@@ -43,7 +43,8 @@ def setup_periodic_tasks(sender, **kwargs):
     name="georiva.processing.tasks.run_unit_task",
     base=ChainedTask,
     bind=True,
-    max_retries=2,
+    # Never retried by Celery: the sweep runs a failed unit again, a bounded number of times.
+    max_retries=0,
     acks_late=True,
     queue="georiva-processing",
     # Bound a single unit so a hung/thrashing task can't run indefinitely: the
@@ -71,10 +72,7 @@ def run_unit_task(
     (``engine.run``) so each task's logs read ``[unit i/N]`` even though units
     run in independent worker processes.
 
-    ``reason`` records why this run fired (recorded on the DerivationRun). A
-    Celery auto-retry (``self.request.retries > 0``) overrides it — from the
-    operator's view the most recent trigger is the retry itself, not whatever
-    originally dispatched the unit.
+    ``reason`` records why this run fired (recorded on the DerivationRun).
     """
     from georiva.processing.engine import run_unit
     from georiva.processing.models import DerivationRun
@@ -82,11 +80,10 @@ def run_unit_task(
 
     product = product_units(engine_type)
     if product is None:
-        logger.error("No live product '%s' — dropping unit", engine_type)
+        # Paused or held back since it was queued, say: once it runs again, what it is missing is queued.
+        logger.error("No live product '%s' that runs — dropping unit", engine_type)
+        DerivationRun.note_not_queued(engine_type, [unit])
         return
-
-    if self.request.retries:
-        reason = DerivationRun.RetryReason.CELERY_RETRY
 
     worker_id = self.request.id or ""
     pos = f"{unit_index}/{unit_total}" if unit_index and unit_total else "?"
@@ -137,39 +134,74 @@ def sweep_derivations():
     """
     Periodic backfill sweep — the write-side mirror of ``sweep_unprocessed``.
 
-    Three independent recovery passes, none depending on an event:
+    Independent recovery passes, none depending on an event:
       1. ``sweep_stale_units`` — recomputes units whose inputs changed since they
-         were last derived (recorded ``input_hash`` ≠ current).
+         were last derived (``staleness.input_state``).
       2. ``reclaim_stale_running`` — re-dispatches units stuck in RUNNING past the
          lock timeout (a worker died mid-unit), which pass 1 never inspects.
       3. ``resurrect_not_ready_units`` — re-dispatches parked NOT_READY units
          whose required inputs now resolve (ADR-0020), which passes 1–2 never
          inspect either.
+      4. ``retry_failed_units`` — re-dispatches FAILED units: at once when their
+         inputs changed, else a few times, ever further apart.
+      5. ``queue_every_missed`` — queues the units of live products that were never
+         queued: their arrival was lost, or the broker refused them (#1078).
 
+    None queues a unit that is waiting in the queue already (``DerivationRun.queued_at``).
     Before them, every live product calling a process whose version changed since it
     was published, and nothing else, is rebuilt (``follow_every_process_version``).
     """
     from georiva.processing.invocation import (
         reclaim_stale_running,
         resurrect_not_ready_units,
+        retry_failed_units,
         sweep_stale_units,
     )
-    from georiva.processing.products import follow_every_process_version
+    from georiva.processing.products import follow_every_process_version, queue_every_missed
 
     # First, so a product calling a changed process is rebuilt rather than found changed (ADR 0066 §11).
     rebuilt = follow_every_process_version()
     input_stale = sweep_stale_units(sweep="derivations")
     reclaimed = reclaim_stale_running(sweep="derivations")
     revived = resurrect_not_ready_units(sweep="derivations")
+    retried = retry_failed_units(sweep="derivations")
+    missed = queue_every_missed()
     logger.info(
         "sweep_derivations: %d products rebuilt for a changed process, %d input-stale re-dispatched, "
-        "%d stale-RUNNING reclaimed, %d not-ready revived",
+        "%d stale-RUNNING reclaimed, %d not-ready revived, %d failed retried, %d missed queued",
         rebuilt,
         input_stale,
         reclaimed,
         revived,
+        retried,
+        missed,
     )
-    return {"rebuilt": rebuilt, "input_stale": input_stale, "reclaimed": reclaimed, "revived": revived}
+    return {
+        "rebuilt": rebuilt,
+        "input_stale": input_stale,
+        "reclaimed": reclaimed,
+        "revived": revived,
+        "retried": retried,
+        "missed": missed,
+    }
+
+
+@app.task(
+    name="georiva.processing.tasks.catch_up_product",
+    base=ChainedTask,
+    bind=True,
+    # Its units wait on georiva-processing; finding them is a sweep's work, of one product.
+    queue="georiva-default",
+    acks_late=True,
+    max_retries=0,
+)
+def catch_up_product(self, product_id: int):
+    """Queue what a product missed while it was paused, or held back by one it reads (``products.catch_up``)."""
+    from georiva.processing.models import DerivedProduct
+    from georiva.processing.products import catch_up
+
+    product = DerivedProduct.objects.filter(pk=product_id).select_related("organisation").first()
+    return catch_up(product) if product is not None else 0
 
 
 @app.task(
@@ -179,20 +211,32 @@ def sweep_derivations():
     bind=True,
     max_retries=0,
     acks_late=True,
+    # One that kills the worker would kill it again, in front of everyone else's; its page gives
+    # up on it (ADR 0071).
+    reject_on_worker_lost=False,
     # A person waits on it: never behind a product's backfill on georiva-processing (ADR 0066 §25).
     queue="georiva-previews",
     soft_time_limit=RUN_UNIT_SOFT_TIME_LIMIT_SECONDS,
     time_limit=RUN_UNIT_HARD_TIME_LIMIT_SECONDS,
 )
 def preview_task(
-    self, organisation_id: int, graph: dict, parameters: dict, key: str, width: int, display: dict | None = None
+    self,
+    organisation_id: int,
+    graph: dict,
+    parameters: dict,
+    key: str,
+    width: int,
+    display: dict | None = None,
+    catalog_id: int | None = None,
 ):
     """Compute one unit of a derived product, up to a step, as a preview (ADR 0066 §25).
 
     Given the graph and its parameters as they were when it was asked for, so a
     draft changed meanwhile does not change what is drawn under this key. Writes to
     the ``previews`` bucket only. A failure is written there too, and said on the page.
+    ``catalog_id`` is the catalog the product writes to: its areas are clipped as it clips.
     """
+    from georiva.core.models import Catalog
     from georiva.organisations.models import Organisation
     from georiva.processing.previews import make
 
@@ -200,4 +244,12 @@ def preview_task(
     if organisation is None:
         logger.info("preview_task: organisation %s is gone", organisation_id)
         return None
-    return make(organisation=organisation, graph=graph, parameters=parameters, key=key, width=width, display=display)
+    return make(
+        organisation=organisation,
+        graph=graph,
+        parameters=parameters,
+        key=key,
+        width=width,
+        display=display,
+        catalog=Catalog.objects.filter(pk=catalog_id, organisation=organisation).first(),
+    )

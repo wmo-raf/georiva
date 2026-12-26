@@ -9,6 +9,7 @@ collection was since deleted, and FetchedFile.file_path then still names it.
 
 from __future__ import annotations
 
+from datetime import UTC
 from statistics import median
 
 # Liveness verdict thresholds (run_liveness). Tuning knobs, not settings —
@@ -48,6 +49,23 @@ def with_live_counters(run):
         for field, value in run.derive_counters().items():
             setattr(run, field, value)
     return run
+
+
+def failed_and_not_attempted(run) -> tuple[int, int]:
+    """How many of a run's files failed, and how many it stopped before trying.
+
+    `files_failed` counts both, as a file never reached is stored as a failed row that can be
+    retried. Nothing went wrong with it, so the pages of a run that has ended say the two apart.
+    """
+    from georiva.sources.fetch.base import FailureScope
+    from georiva.sources.models import FetchedFile, FetchRun
+
+    if run.status == FetchRun.Status.RUNNING or not run.files_failed:
+        return run.files_failed, 0
+    untried = run.fetched_files.filter(
+        status=FetchedFile.Status.FAILED, failure_scope=FailureScope.NOT_ATTEMPTED
+    ).count()
+    return max(run.files_failed - untried, 0), untried
 
 
 def run_liveness(run, now=None):
@@ -133,9 +151,9 @@ def run_progress_display(run, now=None):
     ended run whose loop named none.
 
     While it runs: each stage's status, how far through it is and its figures,
-    and when the worker running it was last heard from — `quiet` once that is
-    longer ago than the sweep's dead window. Once it has ended: how long each
-    stage took.
+    whether it was asked to stop, and when the worker running it was last heard
+    from — `quiet` once that is longer ago than the sweep's dead window. Once it has ended: how long each
+    stage took. The stage a cancelled run stopped in is "cancelled", though it is saved as failed.
     """
     from datetime import datetime
 
@@ -152,6 +170,8 @@ def run_progress_display(run, now=None):
     stages = []
     for phase in run.phases or []:
         status = phase.get("status", "pending")
+        if status == "failed" and run.status == FetchRun.Status.CANCELLED:
+            status = "cancelled"
         total, position = phase.get("total"), phase.get("position") or 0
         duration = phase.get("duration")
         if status == "running" and running and phase.get("started_at"):
@@ -168,7 +188,7 @@ def run_progress_display(run, now=None):
             }
         )
 
-    progress = {"running": running, "stages": stages}
+    progress = {"running": running, "stages": stages, "cancel_asked": running and run.cancel_asked()}
     if running and run.heartbeat_at:
         heard = (now - run.heartbeat_at).total_seconds()
         progress["heard_display"] = format_duration(heard)
@@ -201,7 +221,6 @@ def retry_display(run):
     """What the run page says about this run's place in a retry lineage (#480):
     where its own retry stands, and the run it is itself a retry of."""
     from django.urls import reverse
-    from django.utils import timezone
     from django.utils.translation import gettext as _
 
     from georiva.sources.retry_policy import max_retries
@@ -214,11 +233,11 @@ def retry_display(run):
     if retried_as is not None:
         own = {"text": _("Retried as run #%d") % retried_as.pk, "url": run_url(retried_as), "arrow": "→"}
     elif run.retry_due_at is not None:
-        due = timezone.localtime(run.retry_due_at).strftime("%H:%M")
-        text = _("Retry %(n)d/%(max)d due at %(time)s")
+        due = run.retry_due_at.astimezone(UTC).strftime("%H:%M")
+        text = _("Retry %(n)d/%(max)d due at %(time)s UTC")
         own = {"text": text % {"n": run.retry_number, "max": max_retries(), "time": due}}
     elif run.parked:
-        done = run.resume_generation()
+        done = run.retries_used()
         own = {"text": _("Retries exhausted (%(n)d/%(max)d)") % {"n": done, "max": max_retries()}}
 
     earlier = run.resumed_from

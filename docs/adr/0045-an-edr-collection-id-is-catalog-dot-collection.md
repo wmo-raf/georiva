@@ -17,6 +17,8 @@ harvests of `noaa-gfs-forecast-virtual` — and `/api/edr/collections/noaa-gfs-f
 
 ADR-0010 rejected globally unique collection slugs partly because "STAC/EDR URLs already namespace by catalog". STAC
 does (`/api/stac/collections/{catalog}/{collection}/…`). EDR did not.
+(STAC's ids did not either, only its addresses:
+[ADR-0072](0072-a-stac-collection-id-names-its-catalog.md).)
 
 ## Decision
 

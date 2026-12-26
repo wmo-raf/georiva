@@ -83,3 +83,47 @@ def grib_of_runs(path: Path, *runs: datetime) -> Path:
             finally:
                 eccodes.codes_release(handle)
     return path
+
+
+def grib_fields(path: Path, *fields: dict) -> Path:
+    """A GRIB2 file of one message per field, in the order given, over a 3 by 3 grid (1N to 1S, 0 to 2E).
+
+    A field is its ecCodes keys — ``shortName``, ``step`` or ``startStep`` and ``endStep``, ``level``... — with
+    ``run`` (``RUN`` when not given) and ``value``, which every cell of it holds. ``member`` makes it one of an
+    ensemble."""
+    with open(path, "wb") as out:
+        for field in fields:
+            keys = {**field}
+            run, value, member = keys.pop("run", RUN), keys.pop("value"), keys.pop("member", None)
+            short_name = keys.pop("shortName")
+            if member is not None:
+                keys = {
+                    "productDefinitionTemplateNumber": 1,
+                    "numberOfForecastsInEnsemble": 50,
+                    "perturbationNumber": member,
+                    **keys,
+                }
+            handle = eccodes.codes_grib_new_from_samples("regular_ll_sfc_grib2")
+            try:
+                for key, setting in {
+                    "Ni": 3,
+                    "Nj": 3,
+                    "latitudeOfFirstGridPointInDegrees": 1.0,
+                    "latitudeOfLastGridPointInDegrees": -1.0,
+                    "longitudeOfFirstGridPointInDegrees": 0.0,
+                    "longitudeOfLastGridPointInDegrees": 2.0,
+                    "iDirectionIncrementInDegrees": 1.0,
+                    "jDirectionIncrementInDegrees": 1.0,
+                    "dataDate": int(run.strftime("%Y%m%d")),
+                    "dataTime": int(run.strftime("%H%M")),
+                    # The template a statistic needs comes first, and the name after it: some names set a level.
+                    **{k: v for k, v in keys.items() if k in ("productDefinitionTemplateNumber", "stepType")},
+                    "shortName": short_name,
+                    **{k: v for k, v in keys.items() if k not in ("productDefinitionTemplateNumber", "stepType")},
+                }.items():
+                    eccodes.codes_set(handle, key, setting)
+                eccodes.codes_set_values(handle, np.full(9, float(value)))
+                eccodes.codes_write(handle, out)
+            finally:
+                eccodes.codes_release(handle)
+    return path

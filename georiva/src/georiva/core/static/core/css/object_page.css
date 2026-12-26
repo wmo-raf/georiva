@@ -98,10 +98,14 @@
 
 /* A card's Variables: where each comes from in what arrives. */
 .gr-object-card__variables summary {
+    /* Wagtail's reset takes the marker away: without it a folded list reads as plain text. */
+    display: list-item;
+    list-style: disclosure-closed inside;
     cursor: pointer;
     font-size: 0.875rem;
     font-weight: 600;
 }
+.gr-object-card__variables[open] summary { list-style-type: disclosure-open; }
 .gr-object-card__variables table { margin-top: 0.5rem; }
 
 .gr-object-empty {

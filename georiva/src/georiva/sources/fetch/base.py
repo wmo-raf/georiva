@@ -2,7 +2,7 @@ import logging
 import time
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import date, datetime
 from enum import Enum
 from pathlib import Path
 
@@ -95,6 +95,25 @@ class FailureScope(str, Enum):
         return self.value.replace("_", " ").capitalize()
 
 
+@dataclass(frozen=True)
+class NotPublished:
+    """A source's answer that a file it failed to fetch is not published yet:
+    the upstream has not put it out, and asking again later is how it arrives.
+
+    Not a failure: the file is not counted as failed, not retried, and does not
+    count against the feed's health. A source gives it only while the file is
+    expected not to be there yet; past that, the same failure is a failure.
+    """
+
+    #: When the upstream is expected to have published it, if the source knows.
+    due_by: date | None = None
+
+    def describe(self) -> str:
+        if self.due_by:
+            return f"not published yet, due by {self.due_by.isoformat()}"
+        return "not published yet"
+
+
 @dataclass
 class FetchResult:
     """Result of fetching a single file."""
@@ -148,6 +167,11 @@ class BaseFetchStrategy(ABC):
     type: str = ""  # Unique identifier: 'http', 'ftp', 's3'
     label: str = ""  # Human-readable: 'HTTP/HTTPS', 'FTP/SFTP'
 
+    #: The one request param naming the file, for a strategy whose `fetch` stores that
+    #: file whole and reads nothing else of the request. Two collections asking for the
+    #: same one then share a download, whatever each reads of it (#1076).
+    whole_file_param: str | None = None
+
     def __init__(self, config: dict = None):
         if not self.type:
             raise ValueError(f"{self.__class__.__name__} must define 'type'")
@@ -160,6 +184,18 @@ class BaseFetchStrategy(ABC):
         self.max_file_seconds = self.config.get("max_file_seconds", DEFAULT_MAX_FILE_SECONDS)
         # Monotonic seconds; a seam so tests can drive the deadline without waiting.
         self.clock = time.monotonic
+
+    @classmethod
+    def shared_file_param(cls) -> str | None:
+        """`whole_file_param` as it holds for this class, or None when any part of a
+        request may decide what is fetched. A subclass with a `fetch` of its own may
+        read more of the request than its parent did, so it has to say so again."""
+        for klass in cls.__mro__:
+            if "whole_file_param" in vars(klass):
+                return klass.whole_file_param
+            if "fetch" in vars(klass):
+                return None
+        return None
 
     def file_timeout_error(self) -> str:
         return f"download exceeded its time limit ({self.max_file_seconds:g}s)"

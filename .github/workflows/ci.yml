@@ -2,7 +2,8 @@ name: CI
 
 # The test gate. Two suites run in parallel: the Django suite inside the real
 # dev image, and the Titiler app's pytest suite on the bare runner. Our STAC
-# Browser config has a few tests of its own, quick enough to run every time.
+# Browser config and the admin scripts have a few tests of their own, quick
+# enough to run every time.
 #
 # `push: main` is not redundant with `pull_request`. A GHA cache written on a PR
 # branch is visible only to that PR; only entries written on the default branch
@@ -164,12 +165,18 @@ jobs:
         with:
           context: .
           target: prod
+          load: true
           tags: georiva:prod
           build-args: |
             UID=${{ steps.ids.outputs.uid }}
             GID=${{ steps.ids.outputs.gid }}
           cache-from: type=gha
           cache-to: ${{ github.event_name == 'push' && 'type=gha,mode=max,ignore-error=true' || '' }}
+
+      # The suite runs from the source, so it cannot see a file the install left out.
+      - name: Check the prod image holds every file
+        if: matrix.shard == 0
+        run: .github/scripts/check-image-files.sh georiva:prod
 
       - name: Write container environment
         run: |
@@ -278,6 +285,21 @@ jobs:
       - name: Run the config tests
         run: just stac-browser-test
 
+  admin-js-tests:
+    name: Admin script tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    steps:
+      - uses: actions/checkout@v7
+
+      - uses: extractions/setup-just@v4
+        with:
+          just-version: "1.58.0"
+
+      - name: Run the admin scripts' tests
+        run: just admin-js-test
+
   lint:
     name: Lint
     runs-on: ubuntu-latest
@@ -312,12 +334,44 @@ jobs:
 
     # deploy/docker-compose.yml is the image-only copy of the root file that
     # servers run. Both are rendered by compose and diffed, less the
-    # differences deploy/ is meant to have; the script lists those.
+    # differences deploy/ is meant to have; the script lists those. It also
+    # checks the hashes that make a deploy apply a changed nginx.conf.
     steps:
       - uses: actions/checkout@v7
 
       - name: Check deploy/docker-compose.yml against docker-compose.yml
         run: .github/scripts/check-compose-drift.sh
+
+  deploy-test:
+    name: Deploy script tests
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    # Moves a stand-in server up, back and sideways between releases with the
+    # real deploy.sh, and asks its proxy and Martin which config they run. Then
+    # the plugin installer that image builds use, on a local git repository.
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Run deploy.sh against throwaway releases
+        run: .github/scripts/test-deploy.sh
+
+      - name: Run install_plugin.sh against a local git repository
+        run: .github/scripts/test-install-plugin.sh
+
+  release-version:
+    name: Release tag matches version.py
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    # The check is a step, not a condition on the job: publish needs this job,
+    # and a skipped job would skip publish on main too.
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the tag against version.py
+        if: github.ref_type == 'tag'
+        run: .github/scripts/check-release-version.sh "$GITHUB_REF_NAME"
 
   publish:
     name: Publish ${{ matrix.image.name }}
@@ -326,7 +380,7 @@ jobs:
 
     # Only a push to main or a release tag, and only once every check is green:
     # an image that failed its tests is never published. PRs never reach this.
-    needs: [django, titiler, stac-browser-tests, lint, compose-drift]
+    needs: [django, titiler, stac-browser-tests, admin-js-tests, lint, compose-drift, deploy-test, release-version]
     if: github.event_name == 'push'
 
     # The one job that may write packages. GITHUB_TOKEN is minted per job and

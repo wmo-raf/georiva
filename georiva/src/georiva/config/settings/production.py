@@ -37,4 +37,4 @@ CSRF_TRUSTED_ORIGINS = [
 ] + env.list("CSRF_TRUSTED_ORIGINS", cast=None, default=[])
 
 CORS_ALLOW_ALL_ORIGINS = False
-CORS_ALLOWED_ORIGINS = env.list("CORS_ALLOWED_ORIGINS", cast=None, default=[])
+CORS_ALLOWED_ORIGINS = env.origins("CORS_ALLOWED_ORIGINS")

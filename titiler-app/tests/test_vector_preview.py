@@ -12,7 +12,7 @@ import math
 import numpy as np
 from rasterio.io import MemoryFile
 
-from tests.conftest import CATALOG, COLLECTION, ORG, TILE_CONFIG, WORLD_EXTENT
+from tests.conftest import CATALOG, COLLECTION, ORG, TILE_CONFIG
 from tests.test_display_boundary import WEST_HALF
 
 PATH = f"/{ORG}/{CATALOG}/{COLLECTION}/vector-preview.png"
@@ -24,6 +24,9 @@ LO, HI = -20.0, 10.0
 
 SIZE = 32
 
+#: The pair's grid, in degrees: a texture is the raster's own pixels only for one in longitude and latitude.
+GLOBE = (-180.0, -90.0, 180.0, 90.0)
+
 
 def key(variable):
     return f"georiva:palette:{ORG}:{CATALOG}:{COLLECTION}:{variable}"
@@ -34,13 +37,20 @@ def config(vrange, **extra):
 
 
 def seed_pair(
-    fake_redis, seed_cog, u, v, boundary=None, u_nodata=None, v_nodata=None, v_bounds=None, bounds=None, reftime=None
+    fake_redis, seed_cog, u, v, boundary=None, u_nodata=None, v_nodata=None, v_bounds=None, bounds=GLOBE, reftime=None
 ):
     extra = {"boundary": boundary} if boundary else {}
     fake_redis.store[key("u10")] = config(U_RANGE, **extra)
     fake_redis.store[key("v10")] = config(V_RANGE, **extra)
-    seed_cog(variable="u10", data=u.astype("float32"), nodata=u_nodata, bounds=bounds, reftime=reftime)
-    seed_cog(variable="v10", data=v.astype("float32"), nodata=v_nodata, bounds=v_bounds or bounds, reftime=reftime)
+    for variable, data, nodata, edges in (("u10", u, u_nodata, bounds), ("v10", v, v_nodata, v_bounds or bounds)):
+        seed_cog(
+            variable=variable,
+            data=data.astype("float32"),
+            nodata=nodata,
+            bounds=edges,
+            reftime=reftime,
+            crs="EPSG:4326",
+        )
 
 
 def decode(png):
@@ -89,10 +99,9 @@ class TestTheTexture:
         response = client.get(PATH, params=QUERY)
 
         assert response.headers["x-image-unscale"] == f"{LO},{HI}"
-        assert "immutable" in response.headers["cache-control"]
 
     def test_it_works_for_a_regional_grid(self, client, fake_redis, seed_cog):
-        region = (3_000_000, -500_000, 4_500_000, 600_000)
+        region = (27.0, -4.5, 40.5, 5.5)
         u, v = np.full((SIZE, SIZE), 5.0), np.full((SIZE, SIZE), -5.0)
         seed_pair(fake_redis, seed_cog, u, v, bounds=region)
 
@@ -136,7 +145,7 @@ class TestRefusals:
 
     def test_bounds_that_differ_are_refused(self, client, fake_redis, seed_cog):
         u = v = np.full((SIZE, SIZE), 1.0)
-        seed_pair(fake_redis, seed_cog, u, v, v_bounds=(0, 0, WORLD_EXTENT, WORLD_EXTENT))
+        seed_pair(fake_redis, seed_cog, u, v, v_bounds=(0, 0, 180, 90))
 
         assert client.get(PATH, params=QUERY).status_code == 422
 

@@ -6,6 +6,7 @@ from django.utils.translation import gettext_lazy
 
 from georiva.core.models import Variable
 from georiva.core.provisioning import build_source_block, resolve_unit
+from georiva.formats.field_name import split_level, with_level
 
 TRANSFORMS = {
     Variable.TransformType.VECTOR_MAGNITUDE: gettext_lazy("wind speed"),
@@ -13,9 +14,20 @@ TRANSFORMS = {
 }
 
 
+def source_block(role: str, file_variable: str) -> dict:
+    """One ``sources`` block reading a file variable, by the name the sample's scan gave it: a level
+    in the name (``t (isobaricInhPa=850)``) is stored as the source's vertical dimension and value."""
+    return build_source_block(role, *split_level(file_variable))
+
+
+def file_variable(value) -> str:
+    """The name ``source_block`` was given, from a stored source block's value."""
+    return with_level(value["source_name"], value.get("vertical_dimension") or "", value.get("vertical_value"))
+
+
 def derived_sources(u_source: str, v_source: str) -> list:
     """The ``sources`` value of a derived Variable: its U and V components."""
-    return [build_source_block("u_component", u_source), build_source_block("v_component", v_source)]
+    return [source_block("u_component", u_source), source_block("v_component", v_source)]
 
 
 def is_direction(transform: str) -> bool:
@@ -48,7 +60,7 @@ def read_derived(variable) -> dict | None:
     """``{transform, u_source, v_source}`` of a stored derived Variable, or None for a passthrough."""
     if variable.transform_type == Variable.TransformType.PASSTHROUGH:
         return None
-    blocks = {block.block_type: block.value["source_name"] for block in variable.sources or []}
+    blocks = {block.block_type: file_variable(block.value) for block in variable.sources or []}
     return {
         "transform": variable.transform_type,
         "u_source": blocks.get("u_component", ""),
@@ -57,8 +69,8 @@ def read_derived(variable) -> dict | None:
 
 
 def primary_source_name(variable) -> str:
-    """The file variable a passthrough Variable reads, or ''."""
+    """The file variable a passthrough Variable reads, with its level where it names one, or ''."""
     for block in variable.sources or []:
         if block.block_type == "primary":
-            return block.value["source_name"]
+            return file_variable(block.value)
     return ""

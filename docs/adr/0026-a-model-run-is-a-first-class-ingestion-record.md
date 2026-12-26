@@ -5,9 +5,12 @@
 > **Amended by [ADR 0034](0034-push-feeds-replace-manual-upload.md)** — a push feed closes a run as `declared_set`
 > once its `files_per_run` deliveries have ingested.
 
-> **Also amended**, in sections of their own below: by [ADR 0030](0030-domain-events-beside-run-rows.md) (domain events), and by the public runs route
-> (issue #592, headed "ADR 0036" below). [ADR 0044](0044-an-upstream-store-is-harvested-step-by-step-and-titiler-reads-the-store.md) §6 adds a closer: a store harvest closes a run once every mapped
-> Variable holds every step.
+> **Also amended**, in sections of their own below: by [ADR 0030](0030-domain-events-beside-run-rows.md) (domain
+> events), by the public runs route (issue #592, headed "ADR 0036" below), on when the upload closer is asked (#1075),
+> on what a pull feed's declared set holds (#1074), on partly ingested files (#1074), and on *Keep the latest run
+> only*, which waits for a complete run (#1079). A variable's steps in the runs route carry data versions (#1080).
+> [ADR 0044](0044-an-upstream-store-is-harvested-step-by-step-and-titiler-reads-the-store.md) §6
+> adds a closer: a store harvest closes a run once every mapped Variable holds every step.
 
 ## Status
 
@@ -104,8 +107,8 @@ ingestion it is bookkeeping for.
 
 | Route | Closer | Fires |
 | --- | --- | --- |
-| DataFeed | every declared key has arrived | on arrival |
-| Manual upload | every feeding session is closed and all its stored files have ingested | on arrival |
+| DataFeed | every declared key has arrived | on arrival, and when a fetch ends (#1074) |
+| Manual upload | every feeding session is closed and all its stored files have ingested | on arrival, and when a session settles (#1075) |
 | Drop / sweep | quiet period | periodic task, `georiva-default` |
 
 The first two fire on a file *arriving*, because the last file to arrive is the
@@ -248,3 +251,138 @@ time along. The bound and the answer are split between the two routes a forecast
   of a 48-step model is ~9,600 timestamps, worse than what was reported. `reference_time` narrows the `runs` listing only,
   never `latest_complete`, exactly as `closed_by` touches only `latest_complete`; unparseable is a 400 and no match is
   an empty listing.
+
+## Amendment — a settling session asks the upload closer again (issue #1075)
+
+The upload closer was asked only when a file arrived, on the ground that the last file to arrive is the only moment
+its condition becomes true. It is not: a person's batch can end with a file being **rejected**, or abandoned, after
+its others were ingested. No file arrives after that, so the run waited for the quiet period.
+
+`UploadSession.close_if_settled` now asks the closer, once the session's end is committed, about the open runs the
+session's ingested files belong to (`run_closers.close_runs_fed_by`). The condition is unchanged: the session is closed
+*and* every file it stored has ingested. So the reason for not closing on session completion still holds: a session that
+settles before its files are ingested closes nothing, and the last of them to arrive does.
+
+## Amendment — the declared set is the whole plan, and the end of a fetch asks too (issue #1074)
+
+The declared-set closer read only the plan's `stored` and `skipped` rows. That was the whole set when it was written;
+since #474 the Loader writes every row as `pending` first, so a run whose first file was ingested while the rest were
+being fetched had a declared set of one and closed as `declared_set`. Each later file reopened and closed it again, and
+`/api/runs/` offered a one-step run as `latest_complete`. Now:
+
+- **The declared set includes the files a running fetch has not brought yet** (`pending` and `fetching` rows). Such a
+  row counts only while its `FetchRun` is running: one left behind by a fetch that ended brings nothing.
+- **A file being fetched again counts as still to come**, though an earlier fetch brought it. A run published again
+  therefore closes once more, not once per file. The cost: two overlapping fetches hold a run open until both have
+  passed it, even when the first brought everything.
+- **The end of a fetch asks the closer** about the open runs it planned files of (`run_closers.close_runs_fetched_by`),
+  however it ended: completed, stopped, cancelled, or declared dead by the recovery sweep. A plan can end with a file
+  that failed, is not published yet or was never reached, and no arrival follows it. It is asked from
+  `FetchRun._finish`, once the end is committed.
+- **The quiet period waits for a running fetch**: one slower than the settle window is not quiet. It also waits for a
+  failed ingestion with tries left, which the Sweep takes up again.
+
+Unchanged: a file the fetch failed to bring is not waited for, so its retry (ADR 0031 §7) reopens the run, once. A file
+that was fetched and whose *ingestion* fails for good stays in the declared set, and its run closes as `quiet_period`:
+the run is short of a file it was promised.
+
+## Amendment — a partly ingested file opens its run and has not arrived (issue #1074)
+
+A file of which some was written and some was lost used to be `completed`, so it counted as arrived and a run could
+close on evidence without the missing variable or step. It is now `failed` until an attempt ingests all of it. For the
+run that means:
+
+- **It opens (or reopens) the run**, since its data is served: a run with items and no row would be missing from
+  `/api/runs/`. This is the one opener besides `mark_completed`; both go through `FileIngestion._record_run_arrival`.
+- **It is not counted**: not in `file_count`, nor by any closer that asks which files arrived (`arrived_paths`). No
+  evidence-based closer is asked when it lands.
+- **A run short of it for good closes on quiet**, recorded as `quiet_period`. The quiet period waits
+  while it has tries left, as for any failed file (the amendment above); a later attempt reopens the run.
+
+## Amendment — a file fetched again counts once, and only a changed one reopens its run (issue #1074)
+
+A file fetched again after it was ingested used to be left in `sources`, never read. It is now ingested if its content
+changed, and otherwise deleted. For the run:
+
+- **An unchanged file does nothing to its run.** Its ingestion stays completed, so it has arrived, and a run whose files
+  are all unchanged is neither reopened nor closed again.
+- **A changed file is pending again before the fetch counts it as stored.** The Loader compares it, rather than leaving
+  that to the Bucket notification: otherwise the end of the fetch would find every file completed, close the run on its
+  old content, and each notification would reopen it. A republished run closes once, when its last changed file is in.
+
+## Amendment — *Keep the latest run only* waits for a complete run (issue #1079)
+
+The Context names `retain_latest_run_only` as a consumer paying for the missing run boundary. It went on paying: it held
+the run of the newest Item, so the first step of a new run deleted the whole previous one, and the collection served a
+step or two until the new run arrived, or for good if it did not. Retention (`core/retention.py`) now reads this record:
+
+- **The latest run is the newest closed one** that still holds an Item retention does not delete for its age. Runs older
+  than it are deleted, complete or not, so one that arrives late goes at the next prune. Newer ones are arriving and
+  are kept. While no run is closed, none is deleted. `closed_by` is not asked: a run closed on quiet counts, as it
+  does for `latest_complete`.
+- **A closed run lacking a declared file is not complete here.** A pull feed's run closes when its fetch ends, without
+  the files that failed or are not published yet, so that nobody waits for them. One file of 41 would then replace the
+  whole run before it. So a closed run does not count while a file its fetches declared never reached the bucket: a
+  declared path no fetch has stored, or skipped as already there; nor while such a file, first stored after the run
+  closed, has not been ingested and the run closed again with it. It is kept, and so is the newest complete run before
+  it; older ones go. A path stored once that fails when fetched again is not lacking. A run no fetch declared (uploads,
+  pushes, drops) is complete once closed. When runs close, `latest_complete` and every other reader are as they were
+  (`run_closers.runs_closed_without_declared_files`).
+- **A feed whose plan always holds a file that never comes has no complete run**, so this setting drops none of its
+  older runs. They go only as their steps pass, where past forecasts are not kept; where they are, every run stays until
+  the plan is put right.
+- **A reopened run is incomplete**, so it deletes nothing until it closes again. What was deleted while it was closed
+  stays *retired*: its closings say it was complete once, and the Sweep does not bring the older run back to be deleted
+  again. A run that lacked a declared file at each closing never retired one.
+- **A forecast a per-run product makes** has no `RunIngestion` rows (#1078), so its product's units say which run is
+  the latest: the newest run held whose units have all ended, each with its output (`forecast_runs.whole_runs`). The
+  first outputs of a new run delete nothing.
+  - A unit that failed, or was never queued, lacks its output, and the run before stays until it is made. One that
+    keeps failing keeps that run until a later run is whole.
+  - A parked unit lacks its output only if its forecast was to give that day. A product may ask for three days of a
+    forecast two days long, so a day past the run's last step is not waited for, provided the forecast holds that run
+    whole by the rules above. The run's last step is that of the Variables the product reads: temperature may go on
+    for days after rain ends. Nor is a day waited for whose first steps the forecast, still holding the run whole, has
+    let go of for their age. A day in the middle of the run that could not be made is.
+    A pushed or uploaded run that closed on quiet without the last files of a Variable the product reads is taken to
+    end there, as the forecast itself takes that run for complete. A **harvested** run says more: closed by hand or
+    on quiet with a Shortfall (ADR 0062), it is not whole, and a run made of it that lacks a day replaces none (#817).
+    What can be made of it is made all the same.
+  - Once the forecast holds nothing of the run, it excuses no missing day: a partial run does not become whole because
+    its input was dropped. A run that was whole but for days past its forecast's end is then no longer known to be. It
+    stays until the next whole run, one run too many at most times, and what it had replaced stays retired.
+  - An output past its time, where past forecasts are not kept, is not asked about.
+  - A run that is open again, or is being made anew, deletes nothing. What it had already replaced stays retired, so
+    neither catching up nor a reader further down the chain takes those outputs for lost. An output of the older run
+    that is still there is not withdrawn on that ground.
+- **A collection with neither run records nor such a product** drops no run for another: none is known to be complete.
+  Before, it held its newest run. No run arrives there: every forecast file ingested records its run. What is left is
+  the outputs kept of a deleted product, whose newest run may have been half made; a collection last fed before runs
+  were recorded, or before it was made a forecast; and what a deleted harvest feed left. If files come again, their
+  first complete run replaces the older ones.
+- **The two settings are independent.** *Keep past forecasts* says whether a step stays once its valid time has passed;
+  *Keep the latest run only* whether an older run does. With both, the latest run is held whole, its past steps
+  included, and STAC serves them. Before, the first setting switched the second off.
+- **Area statistics follow the Items**: their sweeps ask the same rule (`retention.retained_items_q`), so what
+  retention keeps keeps its statistics. They apply it only where retention prunes (`retention.is_prunable`): a harvested
+  collection's Items keep their statistics, and have missing ones computed again, until the harvest deletes the Item,
+  which takes its statistics with it.
+
+A harvested collection is still pruned only by its harvest (ADR 0042 §14), which carries both settings out by this same
+rule since #817: "the latest run" is the newest complete one there too, and must be one the harvest holds whole itself.
+
+## Amendment — a variable's steps carry their data versions (issue #1080)
+
+*2026-12-25.* Caches keep a texture only when its `v=` names the data as well as the render config (ADR 0021). A client
+that writes its own texture addresses had no way to learn the data half without asking for each step's Item.
+
+- **`?variable=<slug>` adds `data_versions` to each run** (and to `latest_complete`): one short string for each of
+  `valid_times`, in the same order. A list beside the times, not objects in place of them, so a client that reads
+  `valid_times` sees no change, and a run of 60 steps grows by under 1 KB. Without `variable` there is none: a step
+  then has as many versions as it has variables.
+- **It is computed from the asset's row by `data_version_token`**, as the addresses core writes and the version the
+  tile server is told are. It comes from the query that finds the steps, so it costs no other.
+- **A vector pair is two listings**, u's and v's, matched by valid time. Such a client already asks for both, to know
+  the steps both hold.
+- **The response is `no-store`.** Kept, it would name the version from before a correction. An old version draws the
+  corrected data all the same, only uncached.

@@ -31,6 +31,12 @@ narrowed to band 1 with nodata as NaN (#725). A file declaring no nodata is
 given none. Its statistics are band 1's, the band its Variable maps and every
 reader draws, without the nodata value.
 
+Two things are not copied as they are, for our files say neither (#1077). A
+file packed with a scale and an offset is saved as the values it stands for, as
+floats with NaN for nodata, so that no reader has a scale to apply. A cell the
+file's mask or alpha band hides is saved as nodata: the file's own value, or, in
+a file declaring none, NaN, its bands then floats.
+
 Nor is it clipped to the catalog's boundary, as an ingested file is: its Remote
 neighbours are served as the Upstream publishes them, and a Mixed collection
 shows one footprint across the boundary between the two (#726). A `display`
@@ -47,6 +53,14 @@ the href (ADR 0043 §2).
 The write is taken under a lock on the row, still Remote and still the feed's:
 a Mirror judging the row at the same time either removes it first — and the
 materialization finds it gone and writes nothing — or waits and finds it local.
+Nor is it taken for a row a harvest re-synced during the fetch, to another href
+or another `updated`: the bytes in hand are the superseded file's. The asset
+stays Remote and due, its claim released, and is fetched again (#1077).
+
+A paused feed makes no local copies (#1077): its harvests, an operator's own
+included, open no lane, an asset already sent is not fetched when its task runs,
+and the lane closes there. One whose fetch had begun is finished. The next
+harvest after the feed is active again opens the lane, and the window carries on.
 
 The COG is written to storage before the row is locked, so the Mirror never
 waits on an upload. The upstream's checksum and metadata describe its file, not
@@ -79,7 +93,9 @@ from django.db.models.expressions import RawSQL
 from django.db.models.fields.json import KeyTextTransform, KeyTransform
 from django.db.models.functions import Cast
 
+from georiva.core.machine_plane import data_versions
 from georiva.core.storage.asset_location import remote_q
+from georiva.ingestion.domain_signals import items_published
 
 from .asset_hosts import AssetHostAllowlist
 from .extra_fields import rewritten
@@ -96,6 +112,10 @@ MATERIALIZED = "materialized"
 LEFT = "left"
 #: The asset is still Remote, and no longer inside its feed's materialization window.
 NOT_DUE = "not due"
+#: The asset's feed is paused: it makes no local copies until it is active again.
+PAUSED = "paused"
+#: The Upstream published the asset again while its bytes were fetched: they are not kept, and it is still due.
+CHANGED = "changed"
 #: The asset's href no longer passes its feed's Asset host allowlist.
 REFUSED = "refused"
 #: The Upstream could not give the asset's bytes, or they were not a raster.
@@ -180,8 +200,9 @@ def due(feed, collection):
 def enqueue_due(feed, collection) -> int:
     """Open `feed`'s lane with the newest asset it should make local and has
     not, sent to the ingestion queue as the caller's writes commit; say how
-    many were sent — none while its lane is open already, or nothing is due."""
-    if not feed.materializes:
+    many were sent — none while its lane is open already, the feed is paused,
+    or nothing is due."""
+    if not (feed.materializes and feed.is_active):
         return 0
     lane = Lane.open(feed.pk)
     if lane is None:
@@ -203,17 +224,24 @@ def materialize_in_lane(asset_id: int, lane: str | None, *, upstream=None, write
     """Materialize one asset, then pass its feed's `lane` on to the next asset
     due — whatever came of this one. The lane is renewed as the task starts,
     so its lease never ran out on the queue's account; a task whose lane is no
-    longer its feed's — or that was sent without one — passes nothing on."""
+    longer its feed's — or that was sent without one — passes nothing on. Nor
+    does one whose worker is told to stop: its message goes back to the queue
+    with the lane, and passes it on once run (ADR 0071)."""
     current = Lane.parse(lane) if lane else None
     passes_on = current is not None and current.renew()
     try:
         return materialize(asset_id, upstream=upstream, writer=writer)
+    except (SystemExit, KeyboardInterrupt):
+        passes_on = False
+        raise
     finally:
         if passes_on:
             try:
                 _pass_on(current)
             except Exception:
                 logger.exception("Materialization: lane %s could not be passed on; the next harvest opens it", current)
+                # Renewed just now, and nothing in it: left taken, no harvest could open it for a day.
+                current.close()
 
 
 @dataclass(frozen=True)
@@ -315,11 +343,11 @@ def _send_next(feed, collection, lane: Lane) -> bool:
 
 def _pass_on(lane: Lane) -> None:
     """Send the lane's feed's next asset due in it, while the lane is still
-    the feed's; close it when nothing is."""
+    the feed's; close it when nothing is, or the feed is paused."""
     from .models import HarvestFeed
 
     feed = HarvestFeed.objects.filter(pk=lane.feed_id).first()
-    collection = feed.collection if feed is not None and feed.materializes else None
+    collection = feed.collection if feed is not None and feed.materializes and feed.is_active else None
     if collection is not None and lane.renew() and _send_next(feed, collection, lane):
         return
     lane.close()
@@ -329,7 +357,7 @@ def materialize(asset_id: int, *, upstream=None, writer=None) -> str:
     """
     Make one Remote asset local: fetch its bytes and ingest them in place.
     Returns what came of it — one of `MATERIALIZED`, `LEFT`, `NOT_DUE`,
-    `REFUSED` or `UNREACHABLE`.
+    `PAUSED`, `CHANGED`, `REFUSED` or `UNREACHABLE`.
 
     `upstream` is the Upstream catalog client, the feed's own when not given;
     `writer` the COG writer, our assets bucket's when not given.
@@ -350,6 +378,10 @@ def materialize(asset_id: int, *, upstream=None, writer=None) -> str:
     item = asset.item
     if asset.format != Asset.Format.COG or item.reference_time is not None or not feed.materializes_at(item.time):
         return NOT_DUE
+    if not feed.is_active:
+        # Not kept waiting out its claim once the feed is active again.
+        _release_claim(claim_key(asset.pk))
+        return PAUSED
 
     upstream = upstream or feed.upstream_client()
     allowlist = AssetHostAllowlist(feed.allowed_asset_hosts, allow_http=feed.allow_http, resolve=upstream.resolve_host)
@@ -380,13 +412,26 @@ def materialize(asset_id: int, *, upstream=None, writer=None) -> str:
             logger.warning("Harvest %s: asset %s not kept locally — unreadable: %s", feed.name, asset.pk, unreadable)
             return UNREACHABLE
 
-    return MATERIALIZED if _write(asset, feed, raster, writer) else LEFT
+    outcome = None
+    try:
+        outcome = _write(asset, feed, raster, writer)
+    finally:
+        if outcome != MATERIALIZED:
+            # Still drawn from upstream, whatever became of our object: `write_cog` had said its data was
+            # about to change.
+            data_versions.publish_asset(asset.pk)
+    if outcome == CHANGED:
+        logger.info("Harvest %s: asset %s was published again as it was fetched; it is due again", feed.name, asset.pk)
+        _release_claim(claim_key(asset.pk))
+    return outcome
 
 
 @dataclass(frozen=True)
 class _Raster:
-    """An upstream file as read: in its own dtype, north up — a grid for a
-    one-band file, else its bands first — and the nodata value it declares, or None."""
+    """An upstream file as read: real values, in its own dtype unless they need
+    floats (`_real_values`), north up — a grid for a one-band file, else its bands
+    first — placed by its own bounds in its own CRS, and the nodata value it
+    holds, or None."""
 
     data: numpy.ndarray
     nodata: float | None
@@ -395,16 +440,18 @@ class _Raster:
 
 
 def _read(path: Path) -> _Raster:
-    """The file's every band as it holds them, north up."""
+    """The file's every band as the values it holds, north up."""
     import numpy
     import rasterio
 
     from georiva.formats.geotiff import GeoTIFFFormatPlugin
+    from georiva.geoprocessing.placement import wgs84_extent
 
     with rasterio.open(path) as src:
-        data = src.read()
-        bounds, _, crs, needs_flip = GeoTIFFFormatPlugin._spatial_from_rasterio(src, None)
-        nodata = src.nodata
+        data, nodata = _real_values(src)
+        bounds, _, crs, needs_flip = GeoTIFFFormatPlugin._spatial_from_rasterio(src)
+    # Refuses a file with no place on Earth here, before anything is written for it.
+    wgs84_extent(bounds, crs)
     if needs_flip:
         data = numpy.flip(data, axis=1)
     if len(data) == 1:
@@ -412,13 +459,49 @@ def _read(path: Path) -> _Raster:
     return _Raster(data=data, nodata=nodata, bounds=bounds, crs=crs)
 
 
-def _write(asset, feed, raster: _Raster, writer) -> bool:
-    """Ingest `raster` as `asset`, if it is still the feed's and still
-    Remote; False when it has left the Jurisdiction meanwhile.
+def _real_values(src) -> tuple[numpy.ndarray, float | None]:
+    """Every band of `src`, and the nodata value among them, or None: the cells
+    as stored, unless the file scales them, or hides some with a mask while
+    declaring no nodata. Those become floats wide enough to lose nothing, NaN
+    where there is no value."""
+    import numpy
+
+    from georiva.formats.mask import hidden_cells
+
+    data, nodata = src.read(), src.nodata
+    by_band = [hidden_cells(src, band) for band in src.indexes]
+    hidden = None
+    if any(cells is not None for cells in by_band):
+        shown = numpy.zeros(src.shape, dtype=bool)
+        hidden = numpy.stack([shown if cells is None else cells for cells in by_band])
+    scaled = any(scale != 1.0 for scale in src.scales) or any(src.offsets)
+
+    if not scaled and (hidden is None or nodata is not None):
+        if hidden is not None:
+            data[hidden] = nodata
+        return data, nodata
+
+    values = data.astype(numpy.result_type(data.dtype, numpy.float32))
+    if scaled:
+        values *= numpy.reshape(src.scales, (-1, 1, 1))
+        values += numpy.reshape(src.offsets, (-1, 1, 1))
+    # Told by the cells as stored, which is what a nodata value is of.
+    if nodata is not None:
+        values[data == nodata] = numpy.nan
+    if hidden is not None:
+        values[hidden] = numpy.nan
+    return values, numpy.nan
+
+
+def _write(asset, feed, raster: _Raster, writer) -> str:
+    """Ingest `raster`, read from the file `asset` named before the fetch, as
+    that asset: `MATERIALIZED`. `LEFT` when it is no longer the feed's or no
+    longer Remote, `CHANGED` when a harvest has re-synced it to another version
+    of its file meanwhile: neither is written.
 
     The COG is written to storage first, and only then is the row locked and
     rewritten: a Mirror judging the row waits on a row update, never on an
-    upload. An object written for a row that went meanwhile is removed again,
+    upload. An object written for a row that went or changed meanwhile is removed again,
     unless some asset already names it."""
     from georiva.core.models import Asset
     from georiva.core.storage import storage
@@ -447,20 +530,36 @@ def _write(asset, feed, raster: _Raster, writer) -> bool:
             .values("href", "checksum", "extra_fields")
             .first()
         )
-        if upstream is not None:
+        if upstream is None:
+            outcome = LEFT
+        elif _version(upstream["href"], upstream["extra_fields"]) != _version(asset.href, asset.extra_fields):
+            outcome = CHANGED
+        else:
+            outcome = MATERIALIZED
             # The same row: `update_or_create` on (item, Variable, COG) finds it,
-            # and rewrites only what ingestion writes — its Provenance is not among them.
+            # and rewrites only what ingestion writes — its Provenance is not among them. The file has been
+            # read, so the asset says its grid, whatever the Upstream said of it (#1074).
             (local,) = materializer.record_cog(item=item, variable=asset.variable, written=written, timestamp=item.time)
             # The upstream's checksum and metadata describe its file, not ours: kept as history only.
             Asset.objects.filter(pk=local.pk).update(
                 checksum="",
                 extra_fields={**local.extra_fields, UPSTREAM_HISTORY: _history(upstream)},
             )
-    if upstream is None:
+            # Its values are read from another file now: what was made from it is made again (ADR 0066 §13).
+            transaction.on_commit(partial(items_published.send, sender=None, collection=item.collection, items=[item]))
+    if outcome != MATERIALIZED:
         drop_unrecorded(materializer.writer.bucket, written.href, written.receipt)
-        return False
+        return outcome
     logger.info("Harvest %s: asset %s is kept locally from now on", feed.name, asset.pk)
-    return True
+    return outcome
+
+
+def _version(href: str, extra_fields: dict | None) -> tuple[str, str | None]:
+    """Which publication of its file a Remote asset's row names: where it is,
+    and the `updated` its upstream item had — a file may be replaced at one href."""
+    from .harvester import UPSTREAM_UPDATED
+
+    return href, (extra_fields or {}).get(UPSTREAM_UPDATED)
 
 
 def _history(upstream: dict) -> dict:
@@ -593,3 +692,13 @@ def _try_claim(key: str, period: timedelta = MATERIALIZE_CLAIM) -> bool:
         return cache.add(key, 1, timeout=int(period.total_seconds()))
     except Exception:
         return True
+
+
+def _release_claim(key: str) -> None:
+    """Let what `key` claims be sent again at once. A cache outage leaves it to lapse."""
+    from django.core.cache import cache
+
+    try:
+        cache.delete(key)
+    except Exception:
+        logger.warning("Materialization: claim %s not released — the cache could not be reached", key)

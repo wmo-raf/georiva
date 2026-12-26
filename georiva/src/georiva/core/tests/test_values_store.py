@@ -17,15 +17,18 @@ from unittest import mock
 
 import icechunk
 import numpy as np
+import xarray as xr
 import zarr
 from affine import Affine
 from django.test import SimpleTestCase, TestCase
 
 from georiva.core import values
 from georiva.core.models import Asset, Variable
+from georiva.core.models.variable import VectorComponents
 from georiva.harvest import upstream
 from georiva.harvest.models import HarvestFeed
 from georiva.harvest.testing import LocalStore, StoreArray, StoreVariable, StoreVector
+from georiva.harvest.upstream import read_store_arrays
 from georiva.organisations.testing import make_organisation
 
 STORE = "https://dynamical-noaa-gfs.s3.us-west-2.amazonaws.com/noaa-gfs-forecast-virtual/v0.1.0.icechunk"
@@ -239,6 +242,177 @@ class StoreReadTests(ReadsALocalStore, SimpleTestCase):
 
         with self.assertRaises(values.StepNotHeld):
             values.field(values.StoreSlice(STORE, ARRAY, run, run))
+
+
+#: A field as whole numbers of a hundredth of a degree from 273.15 K, its first cell missing — how xarray
+#: writes a packed array — and what each cell means.
+PACKED = {"scale_factor": 0.01, "add_offset": 273.15, "_FillValue": -32768}
+
+
+def stored_numbers(*cells, dtype="i2", rest=1500) -> np.ndarray:
+    """A field as its array stores it, north-up: `cells` along its first row, `rest` everywhere else."""
+    numbers = np.full((4, 8), rest, dtype=dtype)
+    numbers[0, : len(cells)] = cells
+    return numbers
+
+
+class PackedStoreTests(ReadsALocalStore, SimpleTestCase):
+    """An array's CF attributes say what its stored numbers mean: which are missing, and how the rest are packed."""
+
+    def write(self, numbers, attributes, *, name="packed"):
+        def build(store):
+            array = zarr.create_array(
+                store,
+                name=name,
+                shape=(2, 3, 4, 8),
+                chunks=(1, 1, 4, 8),
+                dtype=numbers.dtype,
+                dimension_names=["init_time", "lead_time", "latitude", "longitude"],
+                attributes=attributes,
+            )
+            array[0, 0] = np.flipud(numbers)  # south first, as the store keeps its latitudes
+
+        self.store.commit(build)
+
+    def read(self, name="packed"):
+        with values.session() as s:
+            return s.field(self.store.at(name, 0, 0)).data
+
+    def first_row(self, numbers, attributes):
+        self.write(numbers, attributes)
+        return self.read()[0, :4].tolist()
+
+    def test_a_packed_field_is_read_as_its_real_values_and_its_missing_cells_as_gaps(self):
+        self.write(stored_numbers(-32768, 1500, 0), PACKED)
+
+        data = self.read()
+
+        self.assertEqual(data.dtype, np.float32)
+        np.testing.assert_allclose(data[0, :3], [np.nan, 288.15, 273.15], rtol=1e-6)
+        with values.session() as s:
+            self.assertAlmostEqual(s.point(self.store.at("packed", 0, 0), 25.0, -5.0), 288.15, places=4)
+            self.assertTrue(np.isnan(s.point(self.store.at("packed", 0, 0), 5.0, 15.0)))
+
+    def test_it_reads_as_xarray_reads_the_same_store(self):
+        self.write(stored_numbers(-32768, 1500, -7), PACKED)
+
+        with xr.open_zarr(self.store.repository.readonly_session("main").store, consolidated=False) as ds:
+            truth = np.flipud(ds["packed"].values[0, 0])
+
+        np.testing.assert_allclose(self.read(), truth, rtol=1e-6)
+
+    def test_a_fill_value_and_a_missing_value_both_mark_missing_cells(self):
+        row = self.first_row(stored_numbers(-32768, -1, 10, 20), {**PACKED, "missing_value": -1})
+
+        np.testing.assert_allclose(row, [np.nan, np.nan, 273.25, 273.35], rtol=1e-6)
+
+    def test_a_field_of_real_numbers_has_its_missing_cells_as_gaps_too(self):
+        # A fraction float32 cannot hold exactly still matches the cells written with it.
+        row = self.first_row(
+            stored_numbers(-9999.9, 1e20, 280.5, rest=281, dtype="f4"), {"_FillValue": -9999.9, "missing_value": [1e20]}
+        )
+
+        np.testing.assert_array_equal(row, [np.nan, np.nan, 280.5, 281.0])
+
+    def test_a_fill_value_as_xarray_writes_one_for_real_numbers_is_understood(self):
+        import base64
+        import struct
+
+        encoded = base64.b64encode(struct.pack("<d", -9999.0)).decode()
+
+        row = self.first_row(stored_numbers(-9999.0, 280.5, rest=281, dtype="f4"), {"_FillValue": encoded})
+
+        np.testing.assert_array_equal(row, [np.nan, 280.5, 281.0, 281.0])
+
+    def test_a_missing_value_that_is_no_number_marks_nothing(self):
+        row = self.first_row(stored_numbers(1, 2, 3, 4), {"missing_value": "none"})
+
+        self.assertEqual(row, [1.0, 2.0, 3.0, 4.0])
+
+    def test_whole_numbers_said_to_be_unsigned_are_read_so(self):
+        # A NetCDF that has no unsigned type says so beside the numbers: -2 is 65534.
+        row = self.first_row(
+            stored_numbers(-1, -2, 10, 20), {"_Unsigned": "true", "_FillValue": -1, "scale_factor": 0.5}
+        )
+
+        self.assertEqual(row[1:], [32767.0, 5.0, 10.0])
+        self.assertTrue(np.isnan(row[0]))
+
+    def test_a_field_whose_packing_is_no_number_is_refused_not_read_raw(self):
+        self.write(stored_numbers(1), {"scale_factor": "a tenth"})
+
+        with self.assertRaisesRegex(values.StoreUnreadable, "packed"):
+            self.read()
+
+    def test_packed_latitudes_and_longitudes_place_a_map_by_their_real_values(self):
+        def pack(scale):
+            def build(store):
+                for name, real in (("latitude", self.store.latitudes), ("longitude", self.store.longitudes)):
+                    zarr.create_array(
+                        store,
+                        name=name,
+                        shape=(len(real),),
+                        dtype="i4",
+                        dimension_names=[name],
+                        attributes={"scale_factor": scale, "add_offset": 1.0, "units": "degrees"},
+                        overwrite=True,
+                    )[:] = np.round((np.array(real) - 1) / scale)
+
+            return build
+
+        # Read raw, the first would be placed at twice its degrees and the second off the globe.
+        for scale in (0.5, 0.01):
+            with self.subTest(scale):
+                self.store.commit(pack(scale))
+                array = self.store.arrays[0].path
+
+                np.testing.assert_allclose(values.field(self.store.at(array, 0, 0)).bounds, (0, -20, 80, 20))
+                self.assertEqual(read_store_arrays(self.store.storage)[array].why_misplaced, "")
+
+    def test_a_vector_is_computed_from_the_real_values_of_its_parts(self):
+        self.write(stored_numbers(-32768, rest=30), {"scale_factor": 0.1, "_FillValue": -32768}, name="u")
+        self.write(stored_numbers(0, 0, rest=-60), {"scale_factor": 0.1, "add_offset": 10.0}, name="v")
+        vector = VectorComponents("u", "v", Variable.TransformType.VECTOR_MAGNITUDE)
+
+        with values.session() as s:
+            speed = s.field(replace(self.store.at("", 0, 0), vector=vector)).data
+
+        # u = 3 and v = 4 but in the first row's second cell, where v = 10; u is missing in its first.
+        np.testing.assert_allclose(speed[0, :3], [np.nan, np.hypot(3, 10), 5.0], rtol=1e-6)
+
+
+class ShardedStoreTests(ReadsALocalStore, SimpleTestCase):
+    """A store may keep several maps in one file, a shard (#1077)."""
+
+    def write(self, shards):
+        def build(store):
+            array = zarr.create_array(
+                store,
+                name="sharded",
+                shape=(2, 3, 4, 8),
+                chunks=(1, 1, 4, 8),
+                shards=shards,
+                dtype="f4",
+                dimension_names=["init_time", "lead_time", "latitude", "longitude"],
+            )
+            array[1] = np.stack([np.flipud(expected(1, step)) for step in range(3)])
+
+        self.store.commit(build)
+
+    def test_a_shard_of_several_steps_is_a_misdescribed_store_not_a_step_not_held(self):
+        self.write(shards=(1, 3, 4, 8))
+
+        with values.session() as s:
+            for step in range(3):
+                with self.assertRaisesRegex(values.StoreUnreadable, "one map per time step") as raised:
+                    s.field(self.store.at("sharded", 1, step))
+                self.assertNotIsInstance(raised.exception, values.StepNotHeld)
+
+    def test_a_shard_of_one_step_is_read(self):
+        self.write(shards=(1, 1, 4, 8))
+
+        with values.session() as s:
+            np.testing.assert_array_equal(s.field(self.store.at("sharded", 1, 2)).data, expected(1, 2))
 
 
 class OnlyPinnedPlacesAreFollowedTests(ReadsALocalStore, SimpleTestCase):

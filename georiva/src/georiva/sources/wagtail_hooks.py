@@ -9,16 +9,17 @@ from .registry import data_feed_viewset_registry
 from .utils import get_all_child_models
 from .views import (
     data_feed_add_select,
-    data_feed_collections,
     data_feed_delete,
     data_feed_detail,
     data_feed_edit,
+    data_feed_fetch_run_cancel,
     data_feed_fetch_run_detail,
     data_feed_fetch_run_history,
     data_feed_fetch_run_progress,
     data_feed_fetch_run_recover,
     data_feed_fetch_runs,
     data_feed_ingestions,
+    data_feed_settings_collections,
     definition_collection_add,
     definition_collection_edit,
     definition_collection_remove_confirm,
@@ -48,7 +49,11 @@ def urlconf_georivasources():
         ),
         path("data-feeds/select/", data_feed_add_select, name="data_feed_add_select"),
         path("data-feeds/<int:pk>/", data_feed_detail, name="data_feed_detail"),
-        path("data-feeds/<int:pk>/collections/", data_feed_collections, name="data_feed_collections"),
+        path(
+            "data-feeds/<int:pk>/settings/collections/",
+            data_feed_settings_collections,
+            name="data_feed_settings_collections",
+        ),
         path("data-feeds/<int:feed_pk>/fetch-runs/", data_feed_fetch_runs, name="data_feed_fetch_runs"),
         path(
             "data-feeds/<int:feed_pk>/fetch-runs/<int:run_pk>/",
@@ -64,6 +69,11 @@ def urlconf_georivasources():
             "data-feeds/<int:feed_pk>/fetch-runs/<int:run_pk>/recover/",
             data_feed_fetch_run_recover,
             name="data_feed_fetch_run_recover",
+        ),
+        path(
+            "data-feeds/<int:feed_pk>/fetch-runs/<int:run_pk>/cancel/",
+            data_feed_fetch_run_cancel,
+            name="data_feed_fetch_run_cancel",
         ),
         path("data-feeds/<int:feed_pk>/ingestions/", data_feed_ingestions, name="data_feed_ingestions"),
         path("data-feeds/<int:pk>/edit/", data_feed_edit, name="data_feed_edit"),
@@ -138,3 +148,14 @@ def get_data_feed_viewsets():
 def register_viewset():
     data_feed_viewsets = get_data_feed_viewsets()
     return admin_viewsets + data_feed_viewsets
+
+
+@hooks.register("register_permissions")
+def register_data_feed_permissions():
+    """``add`` and ``change`` of every kind of pull feed at once (``core/feed_permissions.py``). Each
+    kind's own permissions come with its viewset."""
+    from django.contrib.auth.models import Permission
+
+    return Permission.objects.filter(
+        content_type__app_label="georivasources", codename__in=["add_datafeed", "change_datafeed"]
+    )

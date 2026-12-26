@@ -6,3 +6,8 @@ class AccountsConfig(AppConfig):
     name = "georiva.accounts"
     label = "accounts"
     verbose_name = "Accounts"
+
+    def ready(self):
+        from .emails import refuse_taken_emails
+
+        refuse_taken_emails()

@@ -5,6 +5,8 @@ import numpy as np
 import pandas as pd
 import pytz
 
+from georiva.geoprocessing.placement import turned, wgs84_extent
+
 
 def iter_windows(width: int, height: int, block_size: int = 2048) -> Generator[tuple[int, int, int, int], None, None]:
     """
@@ -17,28 +19,19 @@ def iter_windows(width: int, height: int, block_size: int = 2048) -> Generator[t
             yield x, y, w, h
 
 
-def normalize_bounds(bounds: list | tuple) -> list:
-    """
-    Normalise bounds to valid WGS84 range.
-
-    Handles:
-      - 0–360 longitude convention (common in GRIB/ERA5) → -180 to 180
-      - Latitude clamping to -90/90 (guards against floating point drift)
-      - Longitude clamping to -180/180
-    """
-    west, south, east, north = bounds
-
-    if west > 180:
-        west -= 360
-    if east > 180:
-        east -= 360
-
-    south = max(-90.0, min(90.0, south))
-    north = max(-90.0, min(90.0, north))
-    west = max(-180.0, min(180.0, west))
-    east = max(-180.0, min(180.0, east))
-
-    return [west, south, east, north]
+def grid_fields(bounds: list | tuple, crs: str, width: int | None, height: int | None) -> dict:
+    """What an Item records of the raster written for it: ``bounds``, the extent
+    in longitude and latitude, and ``raster_bounds``, the raster's own in its
+    ``crs`` where the extent does not say them."""
+    extent = wgs84_extent(bounds, crs)
+    own = list(turned(bounds, crs))
+    return {
+        "bounds": extent,
+        "raster_bounds": own if width and own != extent else None,
+        "crs": crs,
+        "width": width,
+        "height": height,
+    }
 
 
 def ensure_utc(dt) -> datetime | None:

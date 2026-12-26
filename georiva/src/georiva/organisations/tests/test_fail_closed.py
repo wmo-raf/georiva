@@ -13,7 +13,9 @@ institution's data.
 
 import re
 
+from django.apps import apps
 from django.contrib.auth.models import Group, Permission
+from django.contrib.contenttypes.models import ContentType
 from django.db import models
 from django.test import TestCase, override_settings
 from django.urls import get_resolver, reverse
@@ -23,6 +25,7 @@ from georiva.downloads.models import AccessGroup
 from georiva.events.testing import event_context
 from georiva.ingestion.models import (
     FileIngestion,
+    FileIngestionJob,
     PushFeed,
     RunIngestion,
     UploadSession,
@@ -40,7 +43,7 @@ from georiva.sources.models import (
 from georiva.sources.tests.support import ensure_base_datafeed_viewset
 
 from .factories import PASSWORD, add_member, make_user
-from .urlsweep import flatten_url_patterns
+from .urlsweep import flatten_url_patterns, route_of
 
 # The colliding slug both organisations use.
 SHARED_SLUG = "forecast"
@@ -58,25 +61,41 @@ SHARED_SLUG = "forecast"
 #:   produced anything yet. They are reached only through a parent the request
 #:   has already scoped;
 #: * an API key belongs to a *person*, who may be a member of several
-#:   institutions, and is nobody's tenant data.
+#:   institutions, and is nobody's tenant data;
+#: * the assets bucket policy's state is one row for the instance, holding every
+#:   organisation's denied prefixes. ``downloads.applied_policy`` narrows it.
 NOT_ORM_SCOPABLE_MODELS = {
     "georivaingestion.FileIngestion",
     "georivaingestion.FileIngestionJob",
     "georivaingestion.LoaderJob",
     "georivaprocessing.DerivationRun",
     "accounts.ApiKey",
+    "georivadownloads.AssetsPolicyState",
 }
 
 #: Admin URLs the listing sweep must not simply GET:
 #: - failwhale is Wagtail's deliberate-500 page, where raising is the point;
 #: - the SSE feed never closes, so a test client GET would hang forever. Its
-#:   org filtering is covered directly in ingestion's SSE tests instead.
+#:   org filtering is covered directly in ingestion's SSE tests instead;
+#: - logout ends the session, and every listing after it would be a redirect to
+#:   the sign-in page, which the sweep has nothing to say about.
 _SWEEP_EXEMPT_LISTINGS = frozenset(
     {
         "admin/failwhale/",
         "admin/api/ingestion/events/",
+        "admin/logout/",
     }
 )
+
+
+#: URL ids by which one admin view serves many models: the app label, the model.
+#: Such a route is dialled once per model, so its ids are not looked up by name.
+_APP_LABEL_IDS = frozenset({"app_label", "app_name", "content_type_app_name"})
+_MODEL_NAME_IDS = frozenset({"model_name", "content_type_model_name"})
+
+#: What names the other organisation in a rendered page: its rows' names, and the
+#: key its files are stored under, which is all a file's record has to say whose it is.
+_UGANDAN = (b"Uganda Forecast", b"uganda/x/y/z.tif")
 
 
 class Undeclared(models.Model):
@@ -149,7 +168,14 @@ def build_org_tree(organisation, *, name):
         catalog=push_catalog, name=name, valid_time_format=PushFeed.ValidTimeFormat.YYYYMMDD
     )
     session = UploadSession.objects.create(push_feed=push_feed)
-    file_ingestion = FileIngestion.objects.create(bucket="sources", file_path=f"{organisation.slug}/x/y/z.tif")
+    file_path = f"{organisation.slug}/x/y/z.tif"
+    file_ingestion = FileIngestion.objects.create(bucket="sources", file_path=file_path)
+    file_ingestion_job = FileIngestionJob.objects.create(
+        content_type=ContentType.objects.get_for_model(FileIngestionJob),
+        user=make_user(f"{organisation.slug}-worker"),
+        bucket="sources",
+        file_path=file_path,
+    )
     model_run = RunIngestion.objects.create(collection=collection, reference_time="2026-01-01T00:00:00Z")
     with event_context(organisation_id=organisation.pk):
         model_run.close(RunIngestion.Closer.MANUAL)
@@ -176,6 +202,7 @@ def build_org_tree(organisation, *, name):
         "model_run": model_run,
         "attempt": attempt,
         "file_ingestion": file_ingestion,
+        "file_ingestion_job": file_ingestion_job,
         "page": build_org_page(organisation, name=name),
     }
 
@@ -333,13 +360,16 @@ class AdminUrlSweepTests(TestCase):
         cls.uganda_tree = build_org_tree(cls.uganda, name="Uganda Forecast")
 
     def setUp(self):
+        self.make_operator()
+        self.client.login(username="amina", password=PASSWORD)
+        self.client.defaults["HTTP_HOST"] = "kenya.georiva.test"
+
+    def make_operator(self):
         self.user = make_user("amina")
         add_member(self.user, self.kenya, role=OrganisationMembership.Role.ADMIN)
         everything = Group.objects.create(name="everything")
         everything.permissions.add(*Permission.objects.all())
         self.user.groups.add(everything)
-        self.client.login(username="amina", password=PASSWORD)
-        self.client.defaults["HTTP_HOST"] = "kenya.georiva.test"
 
     def _foreign_pks(self):
         """Uganda's primary keys, keyed by the URL id names that name them."""
@@ -365,6 +395,11 @@ class AdminUrlSweepTests(TestCase):
             "correlation_id": tree["attempt"].correlation_id,
             "event_id": tree["attempt"].pk,
             "file_ingestion_id": tree["file_ingestion"].pk,
+            "job_id": tree["file_ingestion_job"].pk,
+            # As a generic view's URL spells them: the model's name, run together.
+            "fileingestionjob": tree["file_ingestion_job"].pk,
+            "fileingestion": tree["file_ingestion"].pk,
+            "runingestion": tree["model_run"].pk,
             "run": tree["run"].pk,
             "run_pk": tree["run"].pk,
             "session": tree["session"].pk,
@@ -406,11 +441,11 @@ class AdminUrlSweepTests(TestCase):
         pks = self._foreign_pks()
         urls = []
         for pattern, prefix in flatten_url_patterns(get_resolver().url_patterns):
-            route = str(pattern.pattern)
+            route = route_of(pattern.pattern)
             if not prefix.startswith("admin/"):
                 continue
             names = re.findall(r"<(?:[a-z]+:)?(\w+)>", route)
-            if not names:
+            if not names or _MODEL_NAME_IDS & set(names):
                 continue
             resolved = [self._resolve_id(name, prefix + route, pks) for name in names]
             if any(pk is None for pk in resolved):
@@ -421,10 +456,77 @@ class AdminUrlSweepTests(TestCase):
             urls.append("/" + url)
         return urls
 
+    def _foreign_site_settings(self):
+        """Uganda's site pk under every registered site setting, which is addressed by it."""
+        from wagtail.contrib.settings.models import BaseSiteSetting
+        from wagtail.contrib.settings.registry import registry
+
+        return {model._meta: self.uganda.site_id for model in registry if issubclass(model, BaseSiteSetting)}
+
+    def _model_named_urls(self):
+        """Every admin route that takes its model from the path, once per model of Uganda's.
+
+        ``(url, names_a_row)``: whether the URL carries one of Uganda's pks, in its
+        path or its query string, or only asks for whatever the model has.
+        """
+        from wagtail.admin.views.bulk_action.registry import bulk_action_registry
+
+        rows = {}
+        for value in self.uganda_tree.values():
+            rows.setdefault(type(value)._meta, value.pk)
+        # A page is addressed by its own type and by the base type alike.
+        rows[apps.get_model("wagtailcore", "page")._meta] = self.uganda_tree["page"].pk
+        rows |= self._foreign_site_settings()
+
+        for pattern, prefix in flatten_url_patterns(get_resolver().url_patterns):
+            route = prefix + route_of(pattern.pattern)
+            names = re.findall(r"<(?:[a-z]+:)?(\w+)>", route)
+            if not route.startswith("admin/") or not _MODEL_NAME_IDS & set(names):
+                continue
+            for meta, pk in rows.items():
+                known = {name: meta.app_label for name in _APP_LABEL_IDS}
+                known |= {name: meta.model_name for name in _MODEL_NAME_IDS}
+                actions = ["delete"]
+                if "action" in names:
+                    registered = bulk_action_registry.get_bulk_actions_for_model(meta.app_label, meta.model_name)
+                    actions = [action.action_type for action in registered]
+                for action in actions:
+                    path = re.sub(
+                        r"<(?:[a-z]+:)?(\w+)>",
+                        lambda found, known=known | {"action": action}, pk=pk: str(known.get(found[1], pk)),
+                        route,
+                    )
+                    in_path = bool(set(names) - _APP_LABEL_IDS - _MODEL_NAME_IDS - {"action"})
+                    yield f"/{path}", in_path
+                    yield f"/{path}?id={pk}", in_path or "action" in names
+                    yield f"/{path}?id=all", in_path
+
+    def assert_names_nobody_else(self, url, response):
+        content = b"".join(response.streaming_content) if response.streaming else response.content
+        for mark in _UGANDAN:
+            self.assertNotIn(mark, content, f"{url} names another organisation's data")
+
+    def test_no_url_that_takes_its_model_from_the_path_serves_another_organisation(self):
+        checked = 0
+        for url, names_a_row in self._model_named_urls():
+            response = self.client.get(url)
+            checked += 1
+            with self.subTest(url=url):
+                self.assert_names_nobody_else(url, response)
+                if names_a_row:
+                    self.assertIn(response.status_code, (302, 403, 404, 405))
+        self.assertGreater(checked, 50, "the sweep found too few of these URLs to be meaningful")
+
     def test_the_sweep_reaches_the_page_admin(self):
         """Pages are the one org-owned thing with no FK, so prove they are swept."""
         page_urls = [url for url in self._foreign_admin_urls() if url.startswith("/admin/pages/")]
         self.assertGreater(len(page_urls), 5)
+
+    def test_the_sweep_reaches_the_page_routes_written_as_regular_expressions(self):
+        page = self.uganda_tree["page"].pk
+        urls = self._foreign_admin_urls()
+        self.assertIn(f"/admin/api/main/pages/{page}/", urls)
+        self.assertIn(f"/admin/pages/{page}/revisions/compare/live...live/", urls)
 
     def test_the_sweep_reaches_the_access_group_views(self):
         group_urls = [url for url in self._foreign_admin_urls() if url.startswith("/admin/data-access/groups/")]
@@ -455,7 +557,7 @@ class AdminUrlSweepTests(TestCase):
         """
         checked = 0
         for pattern, prefix in flatten_url_patterns(get_resolver().url_patterns):
-            route = str(pattern.pattern)
+            route = route_of(pattern.pattern)
             if not prefix.startswith("admin/") or re.search(r"<[^>]+>", prefix + route):
                 continue
             if prefix + route in _SWEEP_EXEMPT_LISTINGS:
@@ -467,12 +569,20 @@ class AdminUrlSweepTests(TestCase):
                 continue
             checked += 1
             with self.subTest(url=prefix + route):
-                self.assertNotIn(
-                    b"Uganda Forecast",
-                    response.content,
-                    f"/{prefix}{route} names another organisation's data",
-                )
+                self.assert_names_nobody_else(f"/{prefix}{route}", response)
         self.assertGreater(checked, 5, "the sweep found too few admin listings to be meaningful")
+        self.assertIn("_auth_user_id", self.client.session, "a listing signed the operator out part-way")
+
+
+class InstanceAdminUrlSweepTests(AdminUrlSweepTests):
+    """The same sweep for the instance admin, who holds every permission.
+
+    The host is then all that separates the organisations, so this proves the
+    tenancy of each surface and not the person's permissions on it.
+    """
+
+    def make_operator(self):
+        self.user = make_user("amina", superuser=True)
 
 
 class OrgOwnedLookupDeclarationTests(TestCase):
@@ -484,8 +594,6 @@ class OrgOwnedLookupDeclarationTests(TestCase):
     """
 
     def _own_models(self):
-        from django.apps import apps
-
         return [
             model
             for model in apps.get_models()
@@ -579,8 +687,6 @@ class OrgOwnedLookupDeclarationTests(TestCase):
         self.assertGreater(checked, 1)
 
     def test_declarations_made_on_wagtails_behalf_name_real_models(self):
-        from django.apps import apps
-
         for label in ownership.EXTERNAL_DECLARATIONS:
             with self.subTest(label=label):
                 self.assertIsNotNone(apps.get_model(label))
@@ -592,8 +698,6 @@ class OrgOwnedLookupDeclarationTests(TestCase):
         we did not write — checked to the same standard, because a report leaks
         the same way whoever wrote the model.
         """
-        from django.apps import apps
-
         pairs = [(model, getattr(model, LOOKUP_ATTR, None)) for model in self._own_models()]
         pairs += [(apps.get_model(label), declared) for label, declared in ownership.EXTERNAL_DECLARATIONS.items()]
         return [(model, declared) for model, declared in pairs if declared]

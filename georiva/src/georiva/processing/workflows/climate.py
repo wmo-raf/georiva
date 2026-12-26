@@ -18,7 +18,9 @@ import numpy as np
 
 from georiva.geoprocessing import slots
 
+from .load import on_grid_of
 from .processes import Field, Group, Kind, StatisticRule, UnitRule, process
+from .standard import same_label
 
 #: A ramp diverging from zero, laid evenly about it (``products.display``): drier in browns, wetter in blues —
 #: how a departure from a normal of rain is read.
@@ -65,7 +67,7 @@ SLOT_RESOLUTION = "slot_resolution"
     palette=True,
     accepts=Kind.RASTER,
     units=UnitRule.DIFFERENCE,
-    version="1",
+    version="2",
     fields={"normal": Field.STEP},
     display={"": {"diverging": DRY_TO_WET}},
     labels={"relative": "Relative: a fraction of the normal"},
@@ -78,7 +80,7 @@ def slot_anomaly(data, normal, relative: bool = False):
     it, whatever year that normal is filed under, and only that normal is read. The
     anomaly is ``data - normal``, in the difference unit of the data's unit; with
     ``relative`` it is ``(data - normal) / normal``, without a unit, and has no value
-    where the normal is zero.
+    where the normal is zero. A normal on another grid than the data's is refused.
     """
     from georiva.core.unit_utils import difference_unit
     from georiva.geoprocessing.algebra import safe_divide
@@ -86,11 +88,12 @@ def slot_anomaly(data, normal, relative: bool = False):
     if not _by_slot(normal):
         raise ValueError("The normal is not a collection of calendar slot normals: it has no slot to match on")
     units = data.attrs.get("units")
-    if normal.attrs.get("units") != units:
+    if not same_label(normal.attrs.get("units") or "", units or ""):
         raise ValueError(f"The normal is in {normal.attrs.get('units')!r}, the data in {units!r}: one unit, please")
     matched, missing = _matched_by_slot(normal, data)
     if missing:
         raise ValueError(f"The normal has no {missing[0]}")
+    matched = on_grid_of(data, matched, names=("the data", "the normal"))
     difference = data - matched
     if relative:
         result = safe_divide(difference, matched)
@@ -131,8 +134,9 @@ def xclim_stats():
     """``xclim.compute.stats``, imported without letting xclim take over pint's application registry.
 
     Importing xclim sets pint's application registry to its own, which holds none of the
-    units and contexts GeoRiva adds to it (``core.unit_utils``): every unit conversion in
-    the process after it would be wrong or refused. The registry is put back as it was.
+    units and contexts GeoRiva adds to it (``core.unit_utils``). GeoRiva's conversions hold
+    theirs and are not touched; whatever else asks pint for the registry would get xclim's.
+    It is put back as it was.
     """
     import pint
 
@@ -332,13 +336,14 @@ def spi(data, alpha, beta, prob_zero):
     if not all(_by_slot(band) for band in parameters.values()):
         raise ValueError("The parameters are not a collection of calendar slot fits: they have no slot to match on")
     units = data.attrs.get("units")
-    if beta.attrs.get("units") != units:
+    if not same_label(beta.attrs.get("units") or "", units or ""):
         raise ValueError(f"The fit is in {beta.attrs.get('units')!r}, the data in {units!r}: one unit, please")
     matched = {}
     for name, band in parameters.items():
         matched[name], missing = _matched_by_slot(band, data)
         if len(missing) == data.sizes["t"]:
             raise ValueError(f"The fit has no {missing[0]}")
+        matched[name] = on_grid_of(data, matched[name], names=("the data", "the fit"))
     shape, scale, dry = matched["alpha"], matched["beta"], matched["prob_zero"]
 
     def cdf(x, a, b):
@@ -374,22 +379,28 @@ def decimal_years(times) -> np.ndarray:
     units=UnitRule.DIFFERENCE,
     statistic=StatisticRule.INSTANT,
     display={"": {"diverging": DIVERGING}},
-    version="1",
+    labels={"min_count": "Fewest values for a trend"},
+    version="2",
 )
-def linear_trend(data):
+def linear_trend(data, min_count: int = 3):
     """The change of each place per year: the slope of a straight line fitted to its values over time.
 
     The line is fitted by least squares against each step's date, in years, missing
     values left out. A trend of the years' means is fitted to a cube aggregated to
-    years first; a trend of the months themselves, to a monthly cube. Its unit is a
-    difference of the input's, per year.
+    years first; a trend of the months themselves, to a monthly cube. A place with fewer
+    than ``min_count`` values, missing ones not counted, has no trend; it is two at the
+    least, as one value has no slope. Its unit is a difference of the input's, per year.
     """
     from georiva.core.unit_utils import difference_unit
 
+    fewest = max(int(min_count), 2)
+    if data.sizes["t"] < fewest:
+        raise ValueError(f"A trend is fitted to {fewest} or more time steps, and the data holds {data.sizes['t']}")
     dated = data.assign_coords(t=decimal_years(data.indexes["t"]))
     if dated.chunks is not None:
         dated = dated.chunk({"t": -1})
     slope = dated.polyfit(dim="t", deg=1, skipna=True).polyfit_coefficients.sel(degree=1, drop=True)
+    slope = slope.where(dated.notnull().sum("t") >= fewest)
     slope.attrs = {**data.attrs, "units": difference_unit(data.attrs.get("units", ""))}
     slope.name = data.name
     return slope

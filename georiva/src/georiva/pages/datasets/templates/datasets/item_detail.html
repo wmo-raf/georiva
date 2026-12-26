@@ -54,7 +54,7 @@
                                 </span>
                                 <span class="gr-item-meta-chip">
                                     <i class="bi bi-clock"></i>
-                                    +{{ item.horizon_hours|floatformat:0 }}h
+                                    {{ item.lead_label }}
                                 </span>
                             {% endif %}
                             {% if collection.time_resolution %}
@@ -207,7 +207,7 @@
                             </div>
                             <div class="gr-map-time-row">
                                 <dt>{% trans "Lead" %}</dt>
-                                <dd>+{{ item.horizon_hours|default:0|floatformat:0 }}h</dd>
+                                <dd>{{ item.lead_label }}</dd>
                             </div>
                         {% endif %}
                     </dl>
@@ -361,11 +361,17 @@
                 </div>
             </div>
             <div class="gr-timeseries-run" id="grTsRunCharted" hidden></div>
+            {# Shown when the whole series was more than one request may read, and the chart is part of it (#1084). #}
+            <div class="gr-timeseries-run" id="grTsPeriod" hidden>
+                {% trans "The full series is too long to chart at once. Showing the period nearest this item:" %}
+                <span id="grTsPeriodDates"></span>
+            </div>
             <div class="gr-timeseries-loading" id="grTsLoading" style="display:none">
                 <div class="gr-map-spinner"></div>
                 <span>Loading timeseries…</span>
             </div>
             <div id="grTsChart" class="gr-timeseries-chart"></div>
+            <div class="gr-timeseries-error" id="grTsEmpty" hidden>{% trans "No values at this point." %}</div>
             <div class="gr-timeseries-error" id="grTsError" style="display:none">
                 <i class="bi bi-exclamation-triangle"></i>
                 <span id="grTsErrorMsg">Failed to load timeseries data.</span>
@@ -418,7 +424,7 @@
                 {% endif %}
                 <tr>
                     <th scope="row"><i class="bi bi-globe"></i> {% trans "CRS" %}</th>
-                    <td class="gr-mono">{{ item.crs }}</td>
+                    <td class="gr-mono">{{ item.crs_label }}</td>
                 </tr>
                 {% if item.width and item.height %}
                     <tr>
@@ -432,6 +438,13 @@
                         <td class="gr-mono">{{ item.resolution_x|floatformat:4 }} × {{ item.resolution_y|floatformat:4 }}</td>
                     </tr>
                 {% endif %}
+                {% for names, grid in grids %}
+                    {# Its files are on several grids: each variable's own. #}
+                    <tr>
+                        <th scope="row"><i class="bi bi-grid-3x3"></i> {% blocktrans %}Grid of {{ names }}{% endblocktrans %}</th>
+                        <td class="gr-mono">{{ grid.width }} × {{ grid.height }} px, {{ grid.resolution.0|floatformat:4 }} × {{ grid.resolution.1|floatformat:4 }}, {{ grid.crs_label }}</td>
+                    </tr>
+                {% endfor %}
                 <tr>
                     <th scope="row"><i class="bi bi-hash"></i> {% trans "Item ID" %}</th>
                     <td class="gr-mono">{{ item.pk }}</td>
@@ -662,7 +675,8 @@
             "edrUrl":               "{{ edr_collection_url }}",
             "basemapStyleUrl":      "{% static 'basemap/georiva-basemap.json' %}",
             {% comment %}
-                The PNG overlay is georeferenced by the item's own bounds — the
+                The PNG overlay is georeferenced by its own raster's bounds
+                (textureBounds), else the item's, which cover all it holds — the
                 collection extent is only a fitBounds fallback (derived items
                 with a null collection extent used to stretch across the world).
                 |safe: to_json emits double quotes, which autoescape would break
@@ -670,6 +684,7 @@
                 nothing user-authored.
             {% endcomment %}
             "itemBounds":           {{ item.bounds|to_json|default:'null'|safe }},
+            "textureBounds":        {{ texture_bounds|to_json|default:'{}'|safe }},
             "textureUrls":          {{ texture_urls|to_json|default:'{}'|safe }},
             {# Shapes the page draws itself, fetched from their display address (ADR 0067). #}
             "shapesUrls":           {{ shapes_urls|to_json|default:'{}'|safe }},

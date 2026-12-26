@@ -28,13 +28,16 @@ python manage.py compute_boundary_stats --collection kenya/chirps/chirps-monthly
 python manage.py compute_boundary_stats --all --sync
 
 A variable whose area map is off is left out, however it was named.
+
+A time range includes both its ends, in UTC, and an end day with no time is the whole of that day.
+With --sync each asset's rows are saved as they are computed, so a run stopped halfway keeps what it did.
 """
 
 import time
-from datetime import datetime
+from datetime import UTC, datetime
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import transaction
+from django.db import IntegrityError
 
 
 class Command(BaseCommand):
@@ -60,7 +63,7 @@ class Command(BaseCommand):
         )
         parser.add_argument(
             "--time-end",
-            help="End of time range (ISO format, e.g. 2024-12-31).",
+            help="End of time range, included (ISO format, e.g. 2024-12-31, which is the whole of that day).",
         )
         parser.add_argument(
             "--sync",
@@ -78,12 +81,13 @@ class Command(BaseCommand):
             compute_asset_stats,
         )
         from georiva.analysis.zonal_stats.tasks import compute_boundary_zonal_stats, loaded_levels
-        from georiva.core.models import Asset
+        from georiva.core.models import Asset, Item
+        from georiva.core.utils import whole_day_end
 
         collections = self._resolve_collections(options)
 
         time_start = self._parse_date(options.get("time_start"))
-        time_end = self._parse_date(options.get("time_end"))
+        time_end = whole_day_end(options.get("time_end")) or self._parse_date(options.get("time_end"))
 
         total_written = 0
 
@@ -124,33 +128,36 @@ class Command(BaseCommand):
             total = assets_qs.count()
             self.stdout.write(f"  {total} COG asset(s) to process")
 
-            with transaction.atomic():
-                for i, asset in enumerate(assets_qs.iterator(chunk_size=100), 1):
-                    if options["sync"]:
-                        t0 = time.perf_counter()
-                        try:
-                            # A savepoint, so one asset's failure leaves the rest of the batch.
-                            with transaction.atomic():
-                                counts = compute_asset_stats(asset, overwrite=options["overwrite"])
-                            written = sum(counts.values()) if counts else 0
-                            total_written += written
-                            elapsed = time.perf_counter() - t0
+            # No transaction around the loop: each asset's rows are saved, and seen by others, as they are computed.
+            for i, asset in enumerate(assets_qs.iterator(chunk_size=100), 1):
+                if options["sync"]:
+                    t0 = time.perf_counter()
+                    try:
+                        counts = compute_asset_stats(asset, overwrite=options["overwrite"])
+                        written = sum(counts.values()) if counts else 0
+                        total_written += written
+                        elapsed = time.perf_counter() - t0
+                        self.stdout.write(
+                            f"  [{i}/{total}] {asset.variable.slug} "
+                            f"@ {asset.item.time.date()} "
+                            f"→ {'up to date' if counts is None else f'{written} row(s)'} ({elapsed:.2f}s)"
+                        )
+                    except Exception as exc:
+                        if isinstance(exc, IntegrityError) and not Item.objects.filter(pk=asset.item_id).exists():
+                            # Retention or a re-ingest removed the Item meanwhile: nothing left to describe.
                             self.stdout.write(
-                                f"  [{i}/{total}] {asset.variable.slug} "
-                                f"@ {asset.item.time.date()} "
-                                f"→ {'up to date' if counts is None else f'{written} row(s)'} ({elapsed:.2f}s)"
+                                f"  [{i}/{total}] skipped {asset.variable.slug} @ {asset.item.time}: "
+                                "its item was deleted"
                             )
-                        except Exception as exc:
-                            self.stdout.write(
-                                self.style.ERROR(
-                                    f"  [{i}/{total}] FAILED {asset.variable.slug} @ {asset.item.time}: {exc}"
-                                )
-                            )
-                    else:
-                        compute_boundary_zonal_stats.delay(asset.pk, overwrite=options["overwrite"], asked=True)
-                        total_written += 1
-                        if i % 50 == 0:
-                            self.stdout.write(f"  Dispatched {i}/{total}…")
+                            continue
+                        self.stdout.write(
+                            self.style.ERROR(f"  [{i}/{total}] FAILED {asset.variable.slug} @ {asset.item.time}: {exc}")
+                        )
+                else:
+                    compute_boundary_zonal_stats.delay(asset.pk, overwrite=options["overwrite"], asked=True)
+                    total_written += 1
+                    if i % 50 == 0:
+                        self.stdout.write(f"  Dispatched {i}/{total}…")
 
         action = "written" if options["sync"] else "dispatched"
         self.stdout.write(self.style.SUCCESS(f"\nDone. {total_written} row(s) {action}."))
@@ -200,9 +207,7 @@ class Command(BaseCommand):
         try:
             dt = datetime.fromisoformat(value)
             if dt.tzinfo is None:
-                import pytz
-
-                dt = pytz.utc.localize(dt)
+                dt = dt.replace(tzinfo=UTC)
             return dt
         except ValueError:
             raise CommandError(f"Invalid date format: {value!r}. Use ISO format, e.g. 2020-01-01") from None

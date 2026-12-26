@@ -92,7 +92,6 @@ def publish_daily(materializer, catalog, slug="daily", *, visibility=None):
             bounds=BOUNDS,
             crs="EPSG:4326",
             timestamp=day,
-            checksum=f"{catalog.organisation.slug}/{slug}/{day:%Y%m%d}",
         )
         items.append(item)
     return collection, variable, items[:3]
@@ -107,6 +106,8 @@ class PublishedDailyTemperature(PublishingTestCase):
             organisation=self.organisation, name="Models", slug="models", file_format="geotiff"
         )
         self.collection, self.variable, self.items = publish_daily(self.materializer, self.catalog)
+        #: The published day outside the range: what no unit reads, for a run recorded by hand to have produced.
+        self.other_item = Item.objects.get(collection=self.collection, time=datetime(2026, 1, 9, tzinfo=UTC))
 
 
 class LiveMeanTemperature(PublishedDailyTemperature):
@@ -254,7 +255,6 @@ def publish_forecast_run(
             bounds=FORECAST_BOUNDS,
             crs="EPSG:4326",
             timestamp=moment,
-            checksum=f"{collection.slug}/{run_time:%Y%m%d%H}/{hours}",
         )
         items.append(item)
     run = RunIngestion.objects.create(collection=collection, reference_time=run_time)
@@ -327,7 +327,6 @@ def publish_monthly(materializer, catalog, slug="rain-monthly"):
             bounds=bounds,
             crs="EPSG:4326",
             timestamp=moment,
-            checksum=f"{slug}/{moment:%Y%m}",
         )
     return collection, variable
 

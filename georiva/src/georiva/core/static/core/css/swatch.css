@@ -25,3 +25,6 @@
 }
 .gr-swatch--none svg { width: 0.6rem; height: 0.6rem; }
 .gr-swatch--none:hover { color: var(--w-color-text-label); border-color: var(--w-color-border-field-hover); }
+/* Only looked at: it leads nowhere, so it does not answer the pointer. */
+.gr-swatch--still { cursor: default; }
+.gr-swatch--still:hover { outline: none; }

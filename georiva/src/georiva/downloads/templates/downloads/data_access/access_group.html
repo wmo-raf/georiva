@@ -2,7 +2,7 @@
 {% load i18n wagtailadmin_tags %}
 {% comment %}
     One access group: its people and the grants it holds. People are put in and
-    taken out from their own page under Data users; here an admin only renames
+    taken out from their own page, which opens for a member too; here an admin only renames
     or deletes the group. A member sees it read-only.
 {% endcomment %}
 
@@ -16,7 +16,7 @@
     </div>
 
     <h3>{% trans "People" %}</h3>
-    <p class="gr-grant__meta">{% trans "Add or take someone out from their page under Data users." %}</p>
+    <p class="gr-grant__meta">{% trans "Add someone from their page under Data users. To take someone out, open their page from here." %}</p>
     <table class="listing">
         <thead>
             <tr>
@@ -32,7 +32,7 @@
                         <a href="{% url 'data_access_user' membership.user.pk %}">{{ membership.user.email|default:membership.user.get_username }}</a>
                     </td>
                     <td>{{ membership.user.get_full_name|default:"—" }}</td>
-                    <td>{{ membership.added_at|date:"SHORT_DATE_FORMAT" }}</td>
+                    <td>{{ membership.added_at|date:"Y-m-d" }}</td>
                 </tr>
             {% empty %}
                 <tr><td colspan="3">{% trans "Nobody is in this group yet." %}</td></tr>

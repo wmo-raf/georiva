@@ -65,9 +65,10 @@ ADR-0031 (fetch runs stop on source failures and retry their own plan).
 There is **one `PeriodicTask` per `DataFeed`**, not per collection
 (`create_or_update_data_feed_periodic_task`, `sources/tasks.py`). It is created
 or updated on every `DataFeed.save()` and on every collection-link save/delete,
-and it fires at the **shortest** effective interval across the feed and all of
-its links, so no collection is starved. The task it fires is the feed species'
-`run_task_name`: `run_data_feed_loader` for a pull feed, `run_harvest` (on
+and deleted with the feed. A finishing run records its stats without `save()`: the
+feed it holds was loaded when it began, and must not set the schedule. The schedule
+fires at the **shortest** effective interval across the feed and all of its links,
+so no collection is starved. The task it fires is the feed species' `run_task_name`: `run_data_feed_loader` for a pull feed, `run_harvest` (on
 `georiva-default`) for a harvest feed.
 
 ```
@@ -119,13 +120,16 @@ Loader.run()
        │    ├─ one PENDING FetchedFile per request  ← the whole plan, before any fetch
        │    ├─ triage each request:
        │    │    ├─ already in this collection's sources path? → FetchedFile.mark_skipped()
-       │    │    ├─ exists under a sibling collection?        → bucket.copy(), no download
+       │    │    │    (unless its ingestion failed for good and it is time to ask for it again)
+       │    │    ├─ a sibling holds it, same content asked?   → bucket.copy(), no download
        │    │    └─ otherwise                                 → queue for fetch
        │    └─ for each queued request:  _fetch_and_store()
        │         ├─ fetch_strategy.fetch(request, temp_path)
        │         ├─ _validate_file()                ← generic: exists, ≥1000 bytes
        │         ├─ data_source.post_process_fetched_file()   ← plugin hook
-       │         └─ bucket.save(storage_path)       ← THE HANDOFF
+       │         ├─ bucket.save(storage_path)       ← THE HANDOFF
+       │         └─ _take_up_again(storage_path)    ← ingested, or failed, before: an unchanged
+       │                                              copy is deleted, any other set to be ingested
        │       (raises RunStopped on a SOURCE failure, or after a run of
        │        consecutive TRANSIENT ones — the circuit breaker)
        └─ settle: mark the run and its unfetched rows, disconnect, remove temp,
@@ -141,7 +145,9 @@ single-file re-fetch, and a run's retry of its own plan, possible later.
 A run that stops is marked failed with the reason, its remaining rows are
 marked not attempted, and it is given a retry time; the retry repeats only the
 failed requests (ADR-0031). A running run beats a heartbeat, and
-`sweep_stale_fetch_runs` interrupts one that has gone quiet. The loop names its
+`sweep_stale_fetch_runs` interrupts one that has gone quiet. An operator's
+cancel is recorded on the run and asked by the loop between files
+(`result.stop_if_cancelled()`): the run ends cancelled, with no retry. The loop names its
 stages (planning, fetching) on `result.progress`, shown on the run's page.
 
 Every fetched file lands in the **SOURCES** bucket, whatever products read its
@@ -187,8 +193,12 @@ process_incoming_file(file_path, origin_bucket)     queue: georiva-ingestion
        ├─ IngestionService.process_file()
        │    extract → clip → write COG
        │    → create STAC Item + Assets
-       └─ mark FileIngestion completed or failed
+       ├─ mark FileIngestion completed or failed     (partly ingested is failed)
+       └─ once completed is committed: archive the source where the catalog asks, then delete it
 ```
+
+The source is settled last on purpose. A worker killed in between leaves a file too many, which the sweep archives and
+deletes, never a row waiting for a file that is gone. A failed file keeps its source.
 
 The job runs synchronously inside the worker that received the task — it is not
 re-enqueued — so the task_ferry state machine and Redis progress work without
@@ -203,7 +213,9 @@ ADR-0024).
 ## Phase 4b — Derivations an arrival triggers
 
 ```
-IngestionService.process_file()
+IngestionService.process_file()          a file ingested: once per collection it wrote
+Harvester                                a harvest: once for the Items it indexed or re-synced
+harvest/materialize.py                   once per harvested asset made local
   └─ on commit: items_published(collection, items)       ingestion/domain_signals.py
        └─ processing.products.on_items_published
             └─ on_published(collection, items)
@@ -224,13 +236,14 @@ rather than Celery retry:
 
 | Task | Queue | Role |
 |---|---|---|
-| `sweep_unprocessed` | `georiva-default` | Reset stale locks, re-scan `incoming`/`sources` for files with no completed ingestion, retry failures |
+| `sweep_unprocessed` | `georiva-default` | Reset stale locks, re-scan `incoming`/`sources` for files with no completed ingestion or written again since it, archive and delete sources a completed ingestion left, retry failures (partly ingested files included) |
 | `sweep_stale_fetch_runs` | `georiva-default` | Interrupt fetch runs whose heartbeat stopped, and dispatch each run whose retry is due |
-| `sweep_derivations` | `georiva-default` | Re-dispatch derivations whose inputs changed or became ready |
+| `sweep_derivations` | `georiva-default` | Queue derivations whose inputs changed or became ready, failed ones due a retry, and units that never ran (a lost arrival) |
 | `close_quiet_run_ingestions` | `georiva-default` | Close a model run nothing has arrived for |
 | `record_overdue_push_feeds`, `reject_abandoned_deliveries` | `georiva-default` | Push-feed housekeeping |
 | `cleanup_archives` | `georiva-default` | Age out archived files |
 | `prune_ingestion_logs` | `georiva-default` | Trim ingestion history |
+| `celery.backend_cleanup` | `georiva-default` | Celery's own: once a day, delete task results older than a day |
 
 This also explains why the loader's time window is derived from **ingested items**
 (`Collection.get_latest_item_date()`) rather than from fetched files: a file that
@@ -267,14 +280,14 @@ What the Loader owns, and a plugin therefore does not:
 - **Storage paths** and the `GR--` reference-time filename prefix.
 - **Where files land** — the `_bucket` property: the sources bucket.
 - **Dedup** — `_already_exists` (same collection) and
-  `_find_existing_catalog_path` (sibling collections, satisfied with a
-  server-side `bucket.copy()`).
+  `_find_existing_catalog_path` (sibling collections that fetched the same
+  content, satisfied with a server-side `bucket.copy()`).
 - **Generic validation** — file exists and is ≥1000 bytes; an `expected_size`
   mismatch only warns. Format-specific validation belongs in
   the plugin's `post_process_fetched_file`.
 - **Persistence** — `FetchRun`, `FetchedFile`, and the feed's run statistics.
 - **Stopping and retrying** — the circuit breaker, the run time limit (reached,
-  the run completes with what it fetched and the next run carries on), and the
+  the run completes with what it fetched and its retry fetches the rest), and the
   retry of a run's own plan.
 - **Pacing** — a source's `request_interval` is waited between fetches, and a
   429 is waited on (its `Retry-After`, capped) and asked again a few times before

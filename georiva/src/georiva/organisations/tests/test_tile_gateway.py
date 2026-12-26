@@ -32,7 +32,7 @@ from django.urls import reverse
 
 from georiva.accounts.models import ApiKey
 from georiva.core.machine_plane import scope_of
-from georiva.core.models import Collection
+from georiva.core.models import Collection, Variable
 from georiva.organisations.models import OrganisationMembership
 from georiva.organisations.provisioning import provision_organisation
 
@@ -51,6 +51,26 @@ ALLOW = 204
 DENY = 403
 
 
+#: Martin's triple, naming the public collection of the paths below.
+MARTIN_QUERY = "org=kenya&catalog=forecast&collection=rainfall&variable=rain"
+
+#: Paths whose segments are not the same once normalised.
+REWRITTEN_PATHS = (
+    "/titiler/kenya/forecast/rainfall/x/../../other/rain/point/37,0",
+    "/titiler/kenya/forecast/rainfall/x/%2e%2e/%2E%2E/other/rain/point/37,0",
+    "/titiler/kenya/forecast/rainfall/x/.%2e/%2e./other/rain/point/37,0",
+    "/titiler/kenya/forecast/rainfall/x%2F..%2f..%2Fother/rain/point/37,0",
+    "/titiler/kenya/forecast/rainfall/x%5C..%5cother/rain/point/37,0",
+    "/titiler/kenya/forecast/rainfall/x\\..\\other/rain/point/37,0",
+    "/titiler/kenya/forecast/rainfall/./rain/point/37,0",
+    "/titiler/kenya/forecast/rainfall/rain/x/..",
+    "/titiler/kenya/forecast/rainfall/rain/x#/y",
+    "/titiler/kenya/forecast/rainfall/x/../../../../uganda/forecast/other/rain/point/37,0",
+    "/martin/boundary_stats/../../titiler/kenya/forecast/other/rain/point/37,0",
+    "/martin/boundary_stats/%2e%2e/catalog",
+)
+
+
 def titiler_uri(collection_slug, org="kenya", catalog="forecast", variable=None):
     """A Titiler tile URL of the shape ``core.machine_plane`` builds."""
     variable = variable or collection_slug
@@ -60,11 +80,11 @@ def titiler_uri(collection_slug, org="kenya", catalog="forecast", variable=None)
     )
 
 
-def vector_uri(collection_slug, org="kenya", catalog="forecast"):
+def vector_uri(collection_slug, org="kenya", catalog="forecast", u=None, v=None):
     """A two-band u/v texture URL: the pair rides in the query, the collection in the path (#593)."""
     return (
         f"/titiler/{org}/{catalog}/{collection_slug}/vector-preview.png"
-        f"?u_variable=u10&v_variable=v10&time=2026-03-01T12:00:00Z&v=abcd1234"
+        f"?u_variable={u or collection_slug}&v_variable={v or collection_slug}&time=2026-03-01T12:00:00Z&v=abcd1234"
     )
 
 
@@ -83,12 +103,12 @@ def wmts_capabilities_uri(org="kenya"):
     return f"/titiler/{org}/wmts?SERVICE=WMTS&VERSION=1.0.0&REQUEST=GetCapabilities"
 
 
-def martin_uri(collection_slug, org="kenya", catalog="forecast"):
-    """A Martin zonal-stats tile URL, triple in the query as ADR 0013 requires."""
+def martin_uri(collection_slug, org="kenya", catalog="forecast", variable=None):
+    """A Martin zonal-stats tile URL, everything it names in the query as ADR 0013 requires."""
     return (
         f"/martin/boundary_stats/6/38/32"
         f"?org={org}&catalog={catalog}&collection={collection_slug}"
-        f"&variable={collection_slug}&time=2026-03-01T12:00:00Z&admin_level=1"
+        f"&variable={variable or collection_slug}&time=2026-03-01T12:00:00Z&admin_level=1"
     )
 
 
@@ -103,12 +123,12 @@ class ScopeOfTests(TestCase):
     def test_a_titiler_tile_scopes_to_its_org_catalog_and_collection(self):
         self.assertEqual(
             tuple(scope_of(titiler_uri("rainfall"))),
-            ("kenya", "forecast", "rainfall"),
+            ("kenya", "forecast", "rainfall", ("rainfall",)),
         )
 
     def test_a_titiler_preview_scopes_the_same_way_as_a_tile(self):
         uri = "/titiler/kenya/forecast/rainfall/rain/preview.webp?time=x"
-        self.assertEqual(tuple(scope_of(uri)), ("kenya", "forecast", "rainfall"))
+        self.assertEqual(tuple(scope_of(uri)), ("kenya", "forecast", "rainfall", ("rain",)))
 
     def test_a_titiler_url_stopping_short_of_a_variable_scopes_to_nothing(self):
         """It addresses no data, so there is nothing to authorise."""
@@ -120,7 +140,7 @@ class ScopeOfTests(TestCase):
     def test_a_martin_tile_scopes_to_the_triple_in_its_query(self):
         self.assertEqual(
             tuple(scope_of(martin_uri("rainfall"))),
-            ("kenya", "forecast", "rainfall"),
+            ("kenya", "forecast", "rainfall", ("rainfall",)),
         )
 
     def test_a_martin_tile_missing_part_of_the_triple_scopes_to_nothing(self):
@@ -140,6 +160,30 @@ class ScopeOfTests(TestCase):
             scope_of("/martin/boundary_stats/6/38/32?org=kenya&org=uganda&catalog=forecast&collection=rainfall")
         )
 
+    def test_a_martin_tile_naming_no_one_variable_scopes_to_nothing(self):
+        base = "/martin/boundary_stats/6/38/32?org=kenya&catalog=forecast&collection=rainfall"
+        for query in ("", "&variable=", "&variable=rain&variable=snow", "&variable=&variable=rain"):
+            with self.subTest(query=query):
+                self.assertIsNone(scope_of(base + query))
+
+    def test_a_vector_texture_scopes_to_both_its_variables(self):
+        self.assertEqual(
+            tuple(scope_of(vector_uri("wind", u="u10", v="v10"))),
+            ("kenya", "forecast", "wind", ("u10", "v10")),
+        )
+
+    def test_a_vector_texture_not_naming_one_pair_scopes_to_nothing(self):
+        base = "/titiler/kenya/forecast/wind/vector-preview.png?time=x"
+        for query in (
+            "",
+            "&u_variable=u10",
+            "&u_variable=u10&v_variable=",
+            "&u_variable=u10&u_variable=off&v_variable=v10",
+            "&u_variable=u10&v_variable=v10&v_variable=",
+        ):
+            with self.subTest(query=query):
+                self.assertIsNone(scope_of(base + query))
+
     def test_martins_other_endpoints_scope_to_nothing(self):
         self.assertIsNone(scope_of("/martin/catalog"))
 
@@ -155,6 +199,24 @@ class ScopeOfTests(TestCase):
         scope = scope_of("/titiler/kenya/forecast/priv%61te/v/preview.webp")
         self.assertEqual(scope.collection, "priv%61te")
 
+    def test_an_address_the_proxy_would_rewrite_scopes_to_nothing(self):
+        """The address judged is the address the tile server is asked for."""
+        for path in REWRITTEN_PATHS:
+            with self.subTest(path=path):
+                self.assertIsNone(scope_of(f"{path}?{MARTIN_QUERY}"))
+
+    def test_encoding_that_moves_no_segment_is_still_an_address(self):
+        root = "/titiler/kenya/forecast/rainfall/rain"
+        for uri in (
+            f"{root}/point/37%2C0?time=2026-03-01T12%3A00%3A00Z",
+            f"{root}/point/37,0?time=2026-03-01T12:00:00%2B00:00",
+            f"{root}/preview.webp?style=a%2Fb&note=/../x",
+            f"{root}/tiles/WebMercatorQuad/6/38/32@2x.png",
+            f"{root}/tiles/WebMercatorQuad/6/38/32/10/20.json",
+        ):
+            with self.subTest(uri=uri):
+                self.assertEqual(tuple(scope_of(uri)), ("kenya", "forecast", "rainfall", ("rain",)))
+
 
 class WmtsScopeOfTests(TestCase):
     """The WMTS arm of the address reader (#355).
@@ -168,13 +230,13 @@ class WmtsScopeOfTests(TestCase):
     def test_a_gettile_scopes_to_the_layers_collection(self):
         self.assertEqual(
             tuple(scope_of(wmts_uri("rainfall"))),
-            ("kenya", "forecast", "rainfall"),
+            ("kenya", "forecast", "rainfall", ("rainfall",)),
         )
 
     def test_a_getfeatureinfo_scopes_the_same_way_as_a_gettile(self):
         self.assertEqual(
             tuple(scope_of(wmts_uri("rainfall", request="GetFeatureInfo"))),
-            ("kenya", "forecast", "rainfall"),
+            ("kenya", "forecast", "rainfall", ("rainfall",)),
         )
 
     def test_the_org_comes_from_the_path_not_the_layer(self):
@@ -185,11 +247,11 @@ class WmtsScopeOfTests(TestCase):
     def test_kvp_parameter_names_are_read_case_insensitively(self):
         """OGC KVP names are case-insensitive, and legacy clients exercise that."""
         uri = "/titiler/kenya/wmts?request=GetTile&layer=forecast:rainfall:rain"
-        self.assertEqual(tuple(scope_of(uri)), ("kenya", "forecast", "rainfall"))
+        self.assertEqual(tuple(scope_of(uri)), ("kenya", "forecast", "rainfall", ("rain",)))
 
     def test_the_request_value_is_read_case_insensitively_too(self):
         uri = "/titiler/kenya/wmts?REQUEST=gettile&LAYER=forecast:rainfall:rain"
-        self.assertEqual(tuple(scope_of(uri)), ("kenya", "forecast", "rainfall"))
+        self.assertEqual(tuple(scope_of(uri)), ("kenya", "forecast", "rainfall", ("rain",)))
 
     def test_a_getcapabilities_scopes_to_the_organisation_alone(self):
         """Discovery names no collection: per-layer filtering is Django's."""
@@ -243,7 +305,7 @@ class WmtsScopeOfTests(TestCase):
         """The endpoint is exactly three segments; a five-segment path whose
         catalog happens to be called ``wmts`` keeps the tile grammar."""
         uri = "/titiler/kenya/wmts/rainfall/rain/preview.webp"
-        self.assertEqual(tuple(scope_of(uri)), ("kenya", "wmts", "rainfall"))
+        self.assertEqual(tuple(scope_of(uri)), ("kenya", "wmts", "rainfall", ("rain",)))
 
 
 @override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
@@ -298,6 +360,82 @@ class VectorTextureTests(TileGatewayTestCase):
         self.assertEqual(self.ask(vector_uri(PRIVATE_SLUG)), DENY)
 
 
+class SwitchedOffVariableTests(TileGatewayTestCase):
+    """A variable switched off is served to nobody, whatever a cache still holds of it (#1080).
+
+    Its neighbours in the collection stay as visible as they were.
+    """
+
+    @classmethod
+    def setUpTestData(cls):
+        super().setUpTestData()
+        shown = Variable.objects.get(collection__catalog__organisation=cls.kenya, slug=PUBLIC_SLUG)
+        cls.off = Variable.objects.create(
+            collection=shown.collection,
+            name="Off",
+            slug="off",
+            source_unit=shown.unit,
+            unit=shown.unit,
+            value_min=0,
+            value_max=50,
+            is_active=False,
+        )
+
+    def addresses(self, slug):
+        """Every way of asking for a picture drawn with ``slug``."""
+        root = f"/titiler/kenya/forecast/{PUBLIC_SLUG}/{slug}"
+        layer = f"forecast:{PUBLIC_SLUG}:{slug}"
+        return {
+            "tile": titiler_uri(PUBLIC_SLUG, variable=slug),
+            "encoded texture": f"{root}/encoded-preview.png?time=x&v=abcd1234",
+            "colorized preview": f"{root}/preview.webp?time=x&v=abcd1234",
+            "point": f"{root}/point/37,0?time=x",
+            "vector, as u": vector_uri(PUBLIC_SLUG, u=slug, v=PUBLIC_SLUG),
+            "vector, as v": vector_uri(PUBLIC_SLUG, u=PUBLIC_SLUG, v=slug),
+            "WMTS": wmts_uri(PUBLIC_SLUG, layer=layer),
+            "WMTS, lower case": f"/titiler/kenya/wmts?request=gettile&layer={layer}",
+            "WMTS identify": wmts_uri(PUBLIC_SLUG, layer=layer, request="GetFeatureInfo"),
+            "area statistics": martin_uri(PUBLIC_SLUG, variable=slug),
+        }
+
+    def test_no_address_of_it_is_served_to_anyone(self):
+        for who in (None, self.member, self.superuser):
+            if who is not None:
+                self.login(who)
+            for name, uri in self.addresses("off").items():
+                with self.subTest(name, who=str(who)):
+                    self.assertEqual(self.ask(uri), DENY)
+
+    def test_an_active_variable_of_the_same_collection_is_served(self):
+        for name, uri in self.addresses(PUBLIC_SLUG).items():
+            with self.subTest(name):
+                self.assertEqual(self.ask(uri), ALLOW)
+
+    def test_switched_back_on_it_is_served_again(self):
+        self.off.is_active = True
+        self.off.save()
+        for name, uri in self.addresses("off").items():
+            with self.subTest(name):
+                self.assertEqual(self.ask(uri), ALLOW)
+
+    def test_spelling_its_name_encoded_does_not_let_it_through(self):
+        """Titiler decodes the path, so only a name that matches a row is served."""
+        self.assertEqual(self.ask(titiler_uri(PUBLIC_SLUG, variable="o%66f")), DENY)
+
+    def test_an_active_variable_of_the_name_elsewhere_does_not_answer_for_it(self):
+        private = Collection.objects.get(catalog__organisation=self.kenya, slug=PRIVATE_SLUG)
+        Variable.objects.create(
+            collection=private,
+            name="Off",
+            slug="off",
+            source_unit=self.off.unit,
+            unit=self.off.unit,
+            value_min=0,
+            value_max=50,
+        )
+        self.assertEqual(self.ask(titiler_uri(PUBLIC_SLUG, variable="off")), DENY)
+
+
 class TitilerTilesTests(TileGatewayTestCase):
     """The raster plane, across the three tiers and the three audiences."""
 
@@ -337,6 +475,10 @@ class TitilerTilesTests(TileGatewayTestCase):
 
     def test_a_uri_the_grammar_does_not_recognise_is_refused(self):
         self.assertEqual(self.ask("/titiler/openapi.json"), DENY)
+
+    def test_an_address_with_dot_segments_is_refused(self):
+        uri = f"/titiler/kenya/forecast/{PUBLIC_SLUG}/x/../../{PRIVATE_SLUG}/{PRIVATE_SLUG}/point/37,0"
+        self.assertEqual(self.ask(uri), DENY)
 
     def test_a_missing_original_uri_is_refused(self):
         self.assertEqual(self.client.get(reverse("tile_auth")).status_code, DENY)

@@ -176,6 +176,40 @@ class PointTimeseriesOverLocalCogsTests(LocalCollectionMixin, TestCase):
         self.assertEqual(self.values(response), [("2026-03-02T00", 23.0)])
         self.assertEqual(self.opened, [inside.href])
 
+    def test_an_end_day_is_the_whole_of_that_day(self):
+        self.add_step(at(1, 23), 10.0)
+        self.add_step(at(2), 20.0)
+        self.add_step(at(2, 23), 30.0)
+        self.add_step(at(3), 40.0)
+        whole_day = [("2026-03-02T00", 23.0), ("2026-03-02T23", 33.0)]
+
+        for ask in (self.point, self.area):
+            with self.subTest(ask.__name__):
+                response = ask(time_start="2026-03-02", time_end="2026-03-02")
+                self.assertEqual([time for time, _ in self.values(response)], [time for time, _ in whole_day])
+        self.assertEqual(self.values(self.point(time_start="2026-03-02", time_end="2026-03-02")), whole_day)
+
+    def test_an_end_with_a_time_is_kept_midnight_too(self):
+        self.add_step(at(2), 20.0)
+        self.add_step(at(2, 1), 30.0)
+
+        for end in ("2026-03-02T00:00:00Z", "2026-03-02T00:00", "2026-03-02T03:00:00+03:00"):
+            with self.subTest(end):
+                self.assertEqual(self.values(self.point(time_end=end)), [("2026-03-02T00", 23.0)])
+
+    def test_one_valid_time_is_asked_for_by_starting_and_ending_with_it(self):
+        self.add_step(at(2), 20.0)
+        self.add_step(at(2, 1), 30.0)
+
+        response = self.point(time_start="2026-03-02T01:00:00Z", time_end="2026-03-02T01:00:00Z")
+
+        self.assertEqual(self.values(response), [("2026-03-02T01", 33.0)])
+
+    def test_a_range_that_ends_before_it_starts_or_at_no_date_is_refused(self):
+        for start, end in (("2026-03-03", "2026-03-02"), ("2026-03-02", "2026-02-30"), ("2026-03-02", "soon")):
+            with self.subTest(end):
+                self.assertEqual(self.point(time_start=start, time_end=end).status_code, 400)
+
     def test_a_point_on_a_nodata_cell_has_no_value_at_that_timestep(self):
         holed = self.add_step(at(1), 10.0)
         self.add_step(at(2), 20.0)
@@ -225,6 +259,35 @@ class AreaTimeseriesOverLocalCogsTests(LocalCollectionMixin, TestCase):
 
     def test_an_empty_window_answers_empty(self):
         self.assertEqual(self.values(self.area(time_start="2027-01-01T00:00:00Z")), [])
+
+    def test_a_geometry_that_is_no_area_is_refused(self):
+        self.add_step(at(1), 10.0)
+        ring = AREA["coordinates"][0]
+        for kind, coordinates in (
+            ("Polygon", [ring[:2]]),
+            ("Polygon", [[1, 2], [3, 4]]),
+            ("Polygon", [1, 2]),
+            ("Polygon", "everywhere"),
+            ("Polygon", {"ring": ring}),
+            ("Polygon", 5),
+            ("Polygon", [[["a", "b"], ["c", "d"], ["e", "f"], ["a", "b"]]]),
+            ("Polygon", [[[None, None]] * 4]),
+            ("Polygon", [[[10**400, 0]] * 4]),
+            ("Polygon", [[[34.0]] * 4]),
+            ("Polygon", None),
+            ("Polygon", []),
+            ("Polygon", [[]]),
+            ("MultiPolygon", []),
+            ("MultiPolygon", [[]]),
+            ("MultiPolygon", [[[]]]),
+            ("MultiPolygon", [ring]),
+            ("MultiPolygon", [[ring], []]),
+        ):
+            with self.subTest(kind=kind, coordinates=coordinates):
+                response = self.area(geometry={"type": kind, "coordinates": coordinates})
+                self.assertEqual(response.status_code, 400, response.content)
+                self.assertIn("geometry", response.json())
+        self.assertEqual(self.opened, [])
 
 
 class RunSelectionTests(LocalCollectionMixin, TestCase):
@@ -320,6 +383,14 @@ class RunSelectionTests(LocalCollectionMixin, TestCase):
         self.assertEqual(response.status_code, 400)
         self.assertIn("ISO 8601", response.json()["reference_time"][0])
 
+    def test_a_reference_time_that_is_no_date_is_refused(self):
+        asked = "2026-02-30T00:00:00Z"
+        for response in (self.point(reference_time=asked), self.area(reference_time=asked)):
+            with self.subTest(response.request["PATH_INFO"]):
+                self.assertEqual(response.status_code, 400)
+                self.assertIn("Unparseable reference_time", response.json()["reference_time"][0])
+        self.assertEqual(self.opened, [])
+
     def test_latest_before_any_run_has_closed_is_refused_with_the_reason(self):
         RunIngestion.objects.filter(pk=self.older_run.pk).update(status=RunIngestion.Status.OPEN)
 
@@ -356,6 +427,8 @@ class OpenApiSchemaTests(TestCase):
 
         point_parameters = {parameter["name"] for parameter in paths["point"]["get"]["parameters"]}
         self.assertIn("reference_time", point_parameters)
+        self.assertIn("around", point_parameters)
+        self.assertIn("narrowed_to", components["PointResponse"]["properties"])
         self.assertIn("reference_time", components["AreaRequest"]["properties"])
         for answer in ("PointResponse", "AreaResponse"):
             with self.subTest(answer):

@@ -69,3 +69,28 @@
 }
 /* A Settings tab drawn by Wagtail's own form keeps its "Collapse all" in the top right corner. */
 .gfeed-page--under-minimap { padding-top: 2.5rem; }
+
+/* The Collections tab: the way to its Settings step, then a card for each collection. */
+.gfeed-collections__manage {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.75rem;
+    margin-bottom: 1rem;
+}
+.gfeed-collections__offered { font-size: 0.875rem; color: var(--w-color-text-meta); }
+.gfeed-collection__data b { font-weight: 600; color: var(--w-color-text-label); }
+.gfeed-collection--dimmed { opacity: 0.6; }
+.gfeed-collection__variables {
+    margin: 0.5rem 0 0;
+    padding: 0;
+    list-style: none;
+}
+.gfeed-collection__variables li {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.2rem 0;
+    font-size: 0.875rem;
+}

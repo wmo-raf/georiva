@@ -1,18 +1,25 @@
 import logging
+from functools import partial
 
 from django.apps import AppConfig
-from django.db.models.signals import post_delete, post_save
+from django.db import transaction
+from django.db.models.signals import post_delete, post_save, pre_delete
 
 logger = logging.getLogger(__name__)
 
 
 def on_variable_save(sender, instance, **kwargs):
-    from georiva.core.machine_plane.palette_cache import warm_variable
-    from georiva.core.machine_plane.remote_assets import publish_variable
+    """Publish what Titiler draws the variable with, once the save commits.
 
-    # The hash first: Titiler reads it on every tile of a variable it can render.
-    publish_variable(instance)
-    warm_variable(instance)
+    One switched off, which is asked of its row, has its render config and its
+    Remote assets dropped instead. Its data versions stay: they draw nothing by
+    themselves, and are right if it is switched back on."""
+    from georiva.core.machine_plane.data_versions import publish_drawn_assets
+    from georiva.core.machine_plane.palette_cache import warm_variable_on_commit
+
+    # The hashes first: Titiler reads them on every tile of a variable it can render.
+    transaction.on_commit(partial(publish_drawn_assets, instance, versions_if_missing=True), robust=True)
+    warm_variable_on_commit(instance.pk)
 
 
 def on_catalog_save(sender, instance, **kwargs):
@@ -23,20 +30,9 @@ def on_catalog_save(sender, instance, **kwargs):
     when nothing relevant changed — a handful of Redis writes — and a catalog
     with no variables yet has nothing to warm.
     """
-    from georiva.core.machine_plane.palette_cache import warm_variable
-    from georiva.core.machine_plane.remote_assets import publish_variable
+    from georiva.core.machine_plane.palette_cache import warm_catalog_on_commit
 
-    from .models import Variable
-
-    variables = (
-        Variable.objects.filter(collection__catalog=instance, is_active=True)
-        .select_related("collection__catalog__organisation", "collection__catalog__boundary")
-        .prefetch_related("styles")
-    )
-    for variable in variables:
-        # A renamed catalog renames both keys; the hash moves with the palette.
-        publish_variable(variable)
-        warm_variable(variable)
+    warm_catalog_on_commit(instance.pk)
 
 
 def on_style_change(sender, instance, **kwargs):
@@ -48,22 +44,13 @@ def on_style_change(sender, instance, **kwargs):
     Wagtail never re-warmed. Warming writes the per-style keys and the
     styleless alias together (ADR 0023), which is also what rewrites the alias
     on a default flip: ``promote_to_default`` saves the promoted row, and this
-    handler re-derives the alias from whoever is default now. On delete the
-    variable may itself be mid-cascade; a vanished variable has nothing to
-    warm.
+    handler re-derives the alias from whoever is default once that commits. On
+    delete the variable may itself be mid-cascade; a vanished variable has
+    nothing to warm.
     """
-    from georiva.core.machine_plane.palette_cache import warm_variable
+    from georiva.core.machine_plane.palette_cache import warm_variable_on_commit
 
-    from .models import Variable
-
-    variable = (
-        Variable.objects.filter(pk=instance.variable_id)
-        .select_related("collection__catalog__organisation")
-        .prefetch_related("styles")
-        .first()
-    )
-    if variable is not None:
-        warm_variable(variable)
+    warm_variable_on_commit(instance.variable_id)
 
 
 def on_style_delete(sender, instance, **kwargs):
@@ -78,38 +65,34 @@ def on_style_delete(sender, instance, **kwargs):
 def on_variable_delete(sender, instance, **kwargs):
     """A deleted variable's render config must not outlive it until the next
     sweep — the old missing-delete-signal gap."""
+    from georiva.core.machine_plane import data_versions
     from georiva.core.machine_plane.palette_cache import prune_variable
     from georiva.core.machine_plane.remote_assets import withdraw_variable
 
     prune_variable(instance)
     withdraw_variable(instance)
+    data_versions.withdraw_variable(instance)
 
 
 def on_asset_save(sender, instance, **kwargs):
-    """Keep Titiler's word on where a Remote asset is current (ADR 0043 §3)."""
+    """Keep Titiler's word current on where a Remote asset is (ADR 0043 §3) and which data an asset holds (#1080)."""
+    from georiva.core.machine_plane.data_versions import publish_asset_on_commit
     from georiva.core.machine_plane.remote_assets import publish_asset
 
     publish_asset(instance)
+    publish_asset_on_commit(instance)
+
+
+def before_asset_delete(sender, instance, **kwargs):
+    from georiva.core.machine_plane.data_versions import withdraw_asset_on_commit
+
+    withdraw_asset_on_commit(instance)
 
 
 def on_asset_delete(sender, instance, **kwargs):
     from georiva.core.machine_plane.remote_assets import withdraw_asset
 
     withdraw_asset(instance)
-
-
-def on_item_delete(sender, instance, **kwargs):
-    """Keep ``Collection.item_count`` honest: ingestion counts items in, so a
-    delete counts them out. By ``collection_id``, never the related object —
-    during a collection cascade the row may already be gone, and an update of a
-    missing row is a no-op. Clamped at zero, so a count that drifted before this
-    receiver existed cannot fail the delete; ``recount_items`` repairs those."""
-    from django.db.models import F
-    from django.db.models.functions import Greatest
-
-    from .models import Collection
-
-    Collection.objects.filter(pk=instance.collection_id).update(item_count=Greatest(F("item_count") - 1, 0))
 
 
 def _put_keep(bucket, path):
@@ -198,7 +181,15 @@ class CoreConfig(AppConfig):
     def ready(self):
         disable_admin_copy()
 
-        from georiva.sources.tasks import update_collection_data_feed_periodic_task, update_link_data_feed_periodic_task
+        from georiva.config.admin_locale import use_admin_defaults
+
+        use_admin_defaults()
+
+        from georiva.sources.tasks import (
+            delete_data_feed_periodic_task,
+            update_collection_data_feed_periodic_task,
+            update_link_data_feed_periodic_task,
+        )
 
         from . import checks  # noqa: F401  (registers the system checks)
         from .models import Asset, Collection, Item, Variable
@@ -213,27 +204,46 @@ class CoreConfig(AppConfig):
         post_delete.connect(reindex_catalog_for_collection, sender=Collection)
 
         # When a collection is linked/unlinked from a DataFeed:
-        # keep the incoming/.keep in sync and recalculate the PeriodicTask interval.
-        from georiva.sources.models import DataFeedCollectionLink
+        # keep the incoming/.keep in sync and recalculate the PeriodicTask interval
+        # (a saved link does the latter itself, in `DataFeedCollectionLink.save`).
+        from georiva.sources.models import DataFeed, DataFeedCollectionLink
 
         post_save.connect(data_feed_collection_link_saved, sender=DataFeedCollectionLink)
         post_delete.connect(data_feed_collection_link_deleted, sender=DataFeedCollectionLink)
-        post_save.connect(update_link_data_feed_periodic_task, sender=DataFeedCollectionLink)
         post_delete.connect(update_link_data_feed_periodic_task, sender=DataFeedCollectionLink)
+        # Sent for the base row whatever the feed's species and however it is deleted.
+        post_delete.connect(delete_data_feed_periodic_task, sender=DataFeed)
 
         from .models import Catalog
 
         post_save.connect(on_catalog_save, sender=Catalog)
+
+        # Whatever deletes a boundary, the catalogs clipped to it remember which it was.
+        from adminboundarymanager.models import AdminBoundary
+
+        from .boundaries import remember_lost_boundary
+
+        pre_delete.connect(remember_lost_boundary, sender=AdminBoundary)
         post_save.connect(on_variable_save, sender=Variable)
         post_delete.connect(on_variable_delete, sender=Variable)
         post_save.connect(on_style_change, sender=VariableStyle)
         post_delete.connect(on_style_delete, sender=VariableStyle)
 
         # A published asset's object follows its row out once the delete
-        # commits (ADR 0032); the collection's item count follows its items.
+        # commits (ADR 0032).
         from .storage.asset_deletion import on_asset_deleted
 
         post_delete.connect(on_asset_deleted, sender=Asset)
         post_save.connect(on_asset_save, sender=Asset)
         post_delete.connect(on_asset_delete, sender=Asset)
-        post_delete.connect(on_item_delete, sender=Item)
+        pre_delete.connect(before_asset_delete, sender=Asset)
+
+        # A collection's extent follows its items, once per transaction and after it (#1074).
+        from .extent_recalculation import request_recalculation
+
+        post_delete.connect(request_recalculation, sender=Item)
+
+        # What an Item says of its Assets follows one that goes and leaves it (#1074).
+        from .grids import asset_deleted
+
+        post_delete.connect(asset_deleted, sender=Asset)

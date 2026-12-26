@@ -1,10 +1,12 @@
 import logging
 from datetime import timedelta
+from functools import partial
 from typing import TYPE_CHECKING
 
 from django.core.exceptions import ValidationError
 from django.core.validators import MinValueValidator
 from django.db import models
+from django.db.models import F, Q
 from django.urls import reverse
 from django.utils import timezone
 from django.utils.functional import cached_property
@@ -19,7 +21,7 @@ from wagtail.admin.panels import FieldPanel
 from georiva.events.models import DomainEvent
 from georiva.events.recording import record
 
-from .fetch.base import FailureScope
+from .fetch.base import FailureScope, FileRequest
 from .health import DataFeedManager
 from .source import BaseDataSource
 
@@ -27,6 +29,11 @@ logger = logging.getLogger(__name__)
 
 if TYPE_CHECKING:
     from georiva.sources.collection_definitions import CollectionDefinition
+
+
+def last_ran_before(began) -> Q:
+    """The feeds or links last stamped before `began`: a stamp left by a newer run stands."""
+    return Q(last_run_at__isnull=True) | Q(last_run_at__lt=began)
 
 
 class DataFeedForm(WagtailAdminModelForm):
@@ -275,36 +282,56 @@ class DataFeed(PolymorphicModel, TimeStampedModel, ClusterableModel):
     def _update_run_stats(self, result, collection, started_at=None):
         """Update feed-level and collection-link scheduling stats after a run.
 
-        The link's `last_run_at` is the run's start, so a slow failing run does
-        not push back its own next scheduled run (#480)."""
+        The link's `last_run_at` is the start of the scheduled run, so a slow failing run
+        does not push back its own next one (#480), nor does a retry: `started_at` is when
+        its lineage began (`FetchRun.lineage_began_at`), and a newer stamp stands (#1076).
+
+        A cancelled run counts, and is not due again at once, but the feed's status stays
+        what its last run came to: a cancel says nothing about the source."""
         from django.utils import timezone
 
         now = timezone.now()
-        self.collection_links.filter(collection=collection).update(last_run_at=started_at or now)
+        began = started_at or now
+        self.collection_links.filter(last_ran_before(began), collection=collection).update(last_run_at=began)
 
-        self.last_run_at = now
-        self.last_run_status = result.status
-        self.last_run_message = "; ".join(result.errors[:3]) if result.errors else ""
-        self.total_runs += 1
+        stats = {"last_run_at": now}
+        if not result.cancelled:
+            stats["last_run_status"] = result.status
+            # What went wrong; else what the run is waiting on upstream (ADR 0070).
+            lines = result.errors or getattr(result, "notes", [])
+            stats["last_run_message"] = "; ".join(lines[:3])
         # A loop that fetches no files (a harvest, ADR 0042) reports neither.
         counters = result.counters()
-        self.total_files_fetched += counters.get("files_fetched", 0)
-        self.total_bytes_transferred += counters.get("bytes_transferred", 0)
+        totals = {
+            "total_runs": F("total_runs") + 1,
+            "total_files_fetched": F("total_files_fetched") + counters.get("files_fetched", 0),
+            "total_bytes_transferred": F("total_bytes_transferred") + counters.get("bytes_transferred", 0),
+        }
 
-        if result.success:
-            self.last_success_at = self.last_run_at
+        if result.success and not result.cancelled:
+            stats["last_success_at"] = now
 
-        self.save(
-            update_fields=[
-                "last_run_at",
-                "last_run_status",
-                "last_run_message",
-                "last_success_at",
-                "total_runs",
-                "total_files_fetched",
-                "total_bytes_transferred",
-            ]
-        )
+        # Not `save()`, which sets the feed's schedule from this instance: it was loaded when the
+        # run began, and the feed may have been changed or deleted since (#1076).
+        row = DataFeed.objects.non_polymorphic().filter(pk=self.pk)
+        row.update(**stats, **totals)
+        for field, value in (stats | (row.values(*totals).first() or {})).items():
+            setattr(self, field, value)
+
+    def filled_collections(self):
+        """The collections it fills: those it is linked to."""
+        from georiva.core.models import Collection
+
+        return Collection.objects.filter(feed_links__data_feed=self)
+
+    def wake_interval_minutes(self) -> int:
+        """How often the feed's schedule wakes it: the shortest of its own interval and
+        its collections' own, so no collection waits longer than its interval
+        (`sources/tasks.py`). A wake-up runs only the collections that are due."""
+        from django.db.models import Min
+
+        shortest_link = self.collection_links.aggregate(m=Min("interval_minutes"))["m"]
+        return min(x for x in (self.interval_minutes, shortest_link) if x is not None)
 
     def is_due(self) -> bool:
         """Check if data feed is due to run."""
@@ -446,7 +473,8 @@ class DataFeedCollectionLink(PolymorphicModel):
 
     Scheduling:
       - interval_minutes: per-collection override; null means use DataFeed.interval_minutes
-      - last_run_at: updated after each successful collection run for is_due() checks
+      - last_run_at: when its last run began, whatever it came to, for is_due() checks;
+        a retry does not move it
     """
 
     ORGANISATION_LOOKUP = "data_feed__catalog__organisation"
@@ -474,21 +502,44 @@ class DataFeedCollectionLink(PolymorphicModel):
         unique_together = ["data_feed", "collection"]
         ordering = ["id"]
 
+    def save(self, *args, **kwargs):
+        super().save(*args, **kwargs)
+
+        # Here and not on `post_save`, which a plugin's own kind of link sends under its own class.
+        from georiva.sources.tasks import update_link_data_feed_periodic_task
+
+        update_link_data_feed_periodic_task(sender=self.__class__, instance=self)
+
     @property
     def effective_interval(self) -> int:
         """Per-collection interval if set, else the feed's global interval."""
         return self.interval_minutes or self.data_feed.interval_minutes
 
     def is_due(self) -> bool:
-        """Return True if this collection is due to run."""
+        """Return True if this collection is due to run: its interval has passed
+        since its last run began, give or take half a wake-up.
+
+        Its last run began a little after the wake-up that started it (later still
+        behind the collections fetched before it in that tick), so a strict check at
+        the wake-up one interval on would find it not quite due, and leave it to the
+        next: a daily collection woken every 6 hours would run every 30. Half a
+        wake-up early picks the wake-up nearest its interval, and never two in a row.
+        """
         if not self.data_feed.is_active:
             return False
         if not self.last_run_at:
             return True
         from django.utils import timezone
 
-        next_run = self.last_run_at + timedelta(minutes=self.effective_interval)
-        return timezone.now() >= next_run
+        return timezone.now() >= self.next_due_at(self.data_feed.wake_interval_minutes())
+
+    def next_due_at(self, wake_interval_minutes):
+        """When this collection is next due, on a feed woken every `wake_interval_minutes`;
+        None if it has never run (it is due at once)."""
+        if not self.last_run_at:
+            return None
+        slack = timedelta(minutes=wake_interval_minutes) / 2
+        return self.last_run_at + timedelta(minutes=self.effective_interval) - slack
 
     @property
     def config(self) -> dict:
@@ -560,6 +611,9 @@ class FetchRun(models.Model):
     #: Leads `error_message` of a run the Loader stopped before the end of its plan.
     STOPPED_PREFIX = "Stopped: "
 
+    #: What is said of a run whose worker went away under it.
+    INTERRUPTED_MESSAGE = "Interrupted — worker stopped mid-run"
+
     data_feed = models.ForeignKey(
         DataFeed,
         on_delete=models.CASCADE,
@@ -571,7 +625,8 @@ class FetchRun(models.Model):
         blank=True,
         on_delete=models.SET_NULL,
         related_name="resumes",
-        help_text="The run this run retries. Chain depth bounds the retry lineage cap.",
+        help_text="The run this run retries. The retries used along the chain are capped; one that follows a run cut "
+        "at its time limit starts the count again.",
     )
     collection = models.ForeignKey(
         "georivacore.Collection",
@@ -580,6 +635,21 @@ class FetchRun(models.Model):
         on_delete=models.SET_NULL,
         related_name="+",
         help_text="The collection this run fetched; a retry is scoped to it. Null on runs that predate the field.",
+    )
+    loader_job = models.ForeignKey(
+        "georivaingestion.LoaderJob",
+        null=True,
+        blank=True,
+        on_delete=models.SET_NULL,
+        related_name="fetch_runs",
+        help_text="The job this run ran in: cancelling either cancels both. Null for a scheduled tick and a "
+        "harvest, which run in no job, and once the job is cleaned up.",
+    )
+    cancel_requested_at = models.DateTimeField(
+        null=True,
+        blank=True,
+        help_text="When an operator asked for this run to be cancelled. Its loop asks between files, or items, and "
+        "ends the run cancelled (ADR 0031 §11).",
     )
     retry_due_at = models.DateTimeField(
         null=True,
@@ -618,6 +688,11 @@ class FetchRun(models.Model):
     files_fetched = models.IntegerField(default=0)
     files_skipped = models.IntegerField(default=0)
     files_failed = models.IntegerField(default=0)
+    files_not_published = models.IntegerField(
+        default=0,
+        db_default=0,
+        help_text="Files the source said are not published yet (ADR 0070): neither fetched nor failed.",
+    )
     bytes_transferred = models.BigIntegerField(default=0)
     error_message = models.TextField(blank=True)
 
@@ -676,7 +751,7 @@ class FetchRun(models.Model):
                     feed_name=data_feed.name,
                     catalog_slug=data_feed.catalog.slug,
                     collection_slug=run.collection.slug if run.collection_id else "",
-                    retry_number=run.resume_generation(),
+                    retry_number=run.retries_used(),
                 )
         return run
 
@@ -688,10 +763,19 @@ class FetchRun(models.Model):
         active = current_context()
         return new_context(
             actor=active.actor if active else "celery",
-            organisation_id=self.data_feed.catalog.organisation_id,
+            organisation_id=self._owner()[0],
             correlation_id=self.correlation_id,
             caused_by=caused_by,
         )
+
+    def _owner(self):
+        """The organisation (its pk) and catalog slug this run's events are recorded under: its
+        feed's catalog's or, once that catalog was deleted, those its start was recorded under."""
+        catalog = self.data_feed.catalog
+        if catalog is not None:
+            return catalog.organisation_id, catalog.slug
+        started = FetchRunStarted.objects.filter(fetch_run=self).values_list("organisation_id", "catalog_slug")
+        return started.first() or (None, "")
 
     def _retried_run_end(self):
         """The event that ended the run this one retries, if it is a retry: its cause."""
@@ -729,8 +813,14 @@ class FetchRun(models.Model):
 
         Only a running run ends. One the sweep has already declared dead, whose
         loop went on and returns now, stays as the sweep left it: its retry is
-        due or under way, and owns what the run comes to (ADR 0031 §9)."""
+        due or under way, and owns what the run comes to (ADR 0031 §9).
+
+        Every end of a run passes here, so the model runs it planned files of are
+        decided from here once it is committed: when its last files failed or were
+        never reached, no arrival asks (ADR 0026)."""
         from django.db import transaction
+
+        from georiva.ingestion.run_closers import close_runs_fetched_by
 
         with transaction.atomic():
             still_running = (
@@ -750,6 +840,7 @@ class FetchRun(models.Model):
                 )
                 return False
             self._end(status, retry_after=retry_after, **update_fields)
+            transaction.on_commit(partial(close_runs_fetched_by, self), robust=True)
         return True
 
     def _end(self, status, *, retry_after=None, **update_fields):
@@ -785,7 +876,7 @@ class FetchRun(models.Model):
                 fetch_run=self,
                 data_feed=self.data_feed,
                 feed_name=self.data_feed.name,
-                catalog_slug=self.data_feed.catalog.slug,
+                catalog_slug=self._owner()[1],
                 outcome=outcome,
                 files_requested=self.files_requested,
                 files_fetched=self.files_fetched,
@@ -808,9 +899,10 @@ class FetchRun(models.Model):
 
         self.retry_due_at = None
         self.parked = False
-        if not self.needs_retry:
+        # Whoever asked for it to stop is not given a retry, though it ended before it heard.
+        if not self.needs_retry or self.cancel_asked():
             return
-        delay = retry_delay(self.resume_generation(), retry_after)
+        delay = retry_delay(self.retries_used(), retry_after)
         if delay is None:
             self.parked = True
         else:
@@ -836,15 +928,15 @@ class FetchRun(models.Model):
         )
 
     def drop_retry(self):
-        """No retry is due any more: a later run has done its work. Not parked —
-        the run left no gap (#683)."""
+        """No retry is due any more: a later run has done its work, or the collection
+        it fetched was removed. Not parked — the run left no gap (#683)."""
         self.retry_due_at = None
         type(self).objects.filter(pk=self.pk).update(retry_due_at=None)
 
     @property
     def retry_number(self):
         """Which retry the next one would be: 1 for a first run's retry."""
-        return self.resume_generation() + 1
+        return self.retries_used() + 1
 
     @property
     def retried_as(self):
@@ -867,8 +959,38 @@ class FetchRun(models.Model):
             return None
         return self.error_message.removeprefix(self.STOPPED_PREFIX) or None
 
-    def mark_cancelled(self):
-        return self._finish(self.Status.CANCELLED)
+    def request_cancel(self) -> bool:
+        """Ask the worker running this run to stop at its next file, or item, and cancel
+        the job it runs in, so that job starts none of its later collections. The run
+        ends `cancelled` once the worker hears it, or once the sweep finds that worker dead
+        (ADR 0031 §11). Returns False, changing nothing, for a run that has ended or was
+        already asked."""
+        from task_ferry.exceptions import JobDoesNotExist, JobNotCancellable
+        from task_ferry.handler import JobHandler
+
+        running = type(self).objects.filter(pk=self.pk, status=self.Status.RUNNING)
+        asked = running.filter(cancel_requested_at=None).update(cancel_requested_at=timezone.now())
+        self.refresh_from_db()
+        if not asked:
+            return False
+        if self.loader_job_id:
+            try:
+                JobHandler.cancel(None, self.loader_job_id)
+            except (JobDoesNotExist, JobNotCancellable):
+                logger.info("FetchRun %s: its job %s had already ended", self.pk, self.loader_job_id)
+        return True
+
+    def cancel_asked(self) -> bool:
+        """Whether this run was asked to stop, itself or through the job it runs in: read
+        from the database, for whoever asks holds a row read long before."""
+        from task_ferry.models import JOB_CANCELLED
+
+        asked = Q(cancel_requested_at__isnull=False) | Q(loader_job__state=JOB_CANCELLED)
+        return type(self).objects.filter(asked, pk=self.pk).exists()
+
+    def mark_cancelled(self, **counters):
+        """Cancel the run; `counters` as for mark_completed, for a run that got part way."""
+        return self._finish(self.Status.CANCELLED, **counters)
 
     def mark_interrupted(self, error="", **fields):
         return self._finish(self.Status.INTERRUPTED, error_message=error, **fields)
@@ -881,51 +1003,106 @@ class FetchRun(models.Model):
         rows = type(self).objects.filter(pk=self.pk, status=self.Status.RUNNING)
         write_now(lambda: rows.update(phases=phases), using=rows.db)
 
-    def resume_generation(self):
-        """How many retries deep this run's lineage is: 0 for an original
-        run, 1 for its retry, and so on. Walked via resumed_from links."""
-        depth = 0
+    def _lineage(self):
+        """This run, the run it retries, and so on back to the first."""
         run = self
-        while run.resumed_from_id is not None:
-            depth += 1
+        while run is not None:
+            yield run
             run = run.resumed_from
-        return depth
+
+    def lineage_began_at(self):
+        """When the run this one retries, or carries on, first began: its own start for a
+        run that retries nothing. What it counts as in its collection's schedule."""
+        *_, first = self._lineage()
+        return first.started_at
+
+    def retries_used(self):
+        """How many of its lineage's retries this run has used. The count starts again at
+        a run cut at its time limit part way through its plan: the next one carries it on,
+        and has not failed at anything (#1076)."""
+        used = 0
+        for run in self._lineage():
+            if run.resumed_from_id is None or run.cut_part_way():
+                break
+            used += 1
+        return used
+
+    def cut_part_way(self) -> bool:
+        """Whether this run ended at its time limit with files unreached, having settled
+        others, and left a plan its retry can fetch. That plan is then shorter than this
+        run's, which is what ends a chain of such runs: one that settled nothing, or whose
+        retry must ask the source again, could be cut the same way for ever."""
+        settled = self.files_fetched + self.files_skipped + self.files_not_published
+        if self.status != self.Status.COMPLETED or not settled:
+            return False
+        # Only the limit leaves a file unreached under a run that completed.
+        unreached = self.fetched_files.filter(
+            status=FetchedFile.Status.FAILED, failure_scope=FailureScope.NOT_ATTEMPTED
+        )
+        return unreached.exists() and self.retry_plan() is not None
+
+    def retry_plan(self) -> list[FileRequest] | None:
+        """The requests this run failed, rebuilt from its stored plan, or None when its retry
+        must ask the source again: its collection was removed, it has no failed rows (plan
+        generation failed, a short-circuited run), or one whose request was never stored (#480).
+
+        Those it never reached come first: behind the ones that failed, a run cut at its
+        time limit could spend every retry on the same files and never try the rest. Those a
+        later run of the collection has fetched since are left out, which may leave none: once
+        ingested they are gone from storage, and would be downloaded again (#1076)."""
+        failed = list(self.fetched_files.filter(status=FetchedFile.Status.FAILED))
+        if self.collection_id is None or not failed or any(not row.request_payload for row in failed):
+            return None
+        fetched = FetchedFile.objects.filter(
+            fetch_run__collection=self.collection_id,
+            file_path__in=[row.file_path for row in failed],
+            status=FetchedFile.Status.STORED,
+        )
+        fetched_at = dict(fetched.values_list("file_path").annotate(models.Max("completed_at")))
+        left = [
+            row for row in failed if row.file_path not in fetched_at or fetched_at[row.file_path] <= row.completed_at
+        ]
+        left.sort(key=lambda row: row.failure_scope != FailureScope.NOT_ATTEMPTED)
+        try:
+            return [FileRequest.from_dict(row.request_payload) for row in left]
+        except Exception:
+            return None
 
     def derive_counters(self):
         """Aggregate fetched/skipped/failed/bytes from this run's FetchedFiles
         without saving — the live truth while a run is still in flight."""
-        from django.db.models import Count, Q, Sum
+        from django.db.models import Count, Sum
 
         agg = self.fetched_files.aggregate(
             fetched=Count("id", filter=Q(status=FetchedFile.Status.STORED)),
             skipped=Count("id", filter=Q(status=FetchedFile.Status.SKIPPED)),
             failed=Count("id", filter=Q(status=FetchedFile.Status.FAILED)),
+            not_published=Count("id", filter=Q(status=FetchedFile.Status.NOT_PUBLISHED)),
             bytes=Sum("bytes_transferred"),
         )
         return {
             "files_fetched": agg["fetched"],
             "files_skipped": agg["skipped"],
             "files_failed": agg["failed"],
+            "files_not_published": agg["not_published"],
             "bytes_transferred": agg["bytes"] or 0,
         }
 
     def recompute_counters(self):
         """Re-derive fetched/skipped/failed/bytes from this run's FetchedFiles —
         called after a per-file retry so the run reflects current truth."""
-        for field, value in self.derive_counters().items():
+        counters = self.derive_counters()
+        for field, value in counters.items():
             setattr(self, field, value)
-        # A parked run whose files were all re-fetched by hand has no gap left.
-        if self.parked and self.files_failed == 0 and self.fetched_files.exists():
+        fields = list(counters)
+        # A run whose files were all re-fetched by hand has no gap left, and nothing to retry.
+        # One still being re-fetched may fail again, so it counts as a gap until it settles.
+        unsettled = [FetchedFile.Status.FAILED, FetchedFile.Status.PENDING, FetchedFile.Status.FETCHING]
+        if self.fetched_files.exists() and not self.fetched_files.filter(status__in=unsettled).exists():
             self.parked = False
-        self.save(
-            update_fields=[
-                "files_fetched",
-                "files_skipped",
-                "files_failed",
-                "bytes_transferred",
-                "parked",
-            ]
-        )
+            self.retry_due_at = None
+            fields += ["parked", "retry_due_at"]
+        self.save(update_fields=fields)
 
 
 class FetchedFile(models.Model):
@@ -939,6 +1116,9 @@ class FetchedFile(models.Model):
         STORED = "stored", "Stored"
         SKIPPED = "skipped", "Skipped"
         FAILED = "failed", "Failed"
+        # The source said the upstream has not put it out yet (ADR 0070): not a
+        # failure, and not retried; the next run plans it again.
+        NOT_PUBLISHED = "not_published", "Not published yet"
 
     ORGANISATION_LOOKUP = "fetch_run__data_feed__catalog__organisation"
 
@@ -995,6 +1175,14 @@ class FetchedFile(models.Model):
         self.status = self.Status.SKIPPED
         self.skip_reason = reason
         self.save(update_fields=["status", "skip_reason"])
+
+    def mark_not_published(self, reason=""):
+        from django.utils import timezone
+
+        self.status = self.Status.NOT_PUBLISHED
+        self.skip_reason = reason[:255]
+        self.completed_at = timezone.now()
+        self.save(update_fields=["status", "skip_reason", "completed_at"])
 
     def mark_failed(self, error="", scope=None):
         """A failure nobody classified is TRANSIENT (#477)."""

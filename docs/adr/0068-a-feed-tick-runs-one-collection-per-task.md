@@ -3,6 +3,12 @@
 > Amends ADR 0025: `georiva-ingestion` admits `continue_data_feed_tick` beside `run_data_feed_loader`. Gives up the
 > feed's cross-collection copy as a guarantee: it now holds only while a sibling's copy is still waiting to be
 > ingested.
+>
+> Amended (#1076): a sibling's file is copied only when it was fetched by a request for the same content, not by its
+> name alone. Collections that select different parts of a file under one name each fetch their own.
+>
+> Amended by ADR 0071 (#1076): the tasks of a tick are acknowledged as they start, and a tick takes its due
+> collections least recently run first.
 
 ## Status
 
@@ -24,8 +30,8 @@ The copy held because extraction could not run during the tick, which is the fau
 
 ## Decision
 
-1. **A tick runs one due collection per task.** `run_data_feed_loader` lists the feed's links and runs the first due
-   one. If any links are left, it enqueues `continue_data_feed_tick(feed, rest, source_down_in)` on `georiva-ingestion`,
+1. **A tick runs one due collection per task.** `run_data_feed_loader` lists the feed's links, least recently run
+   first (ADR 0071), and runs the first due one. If any links are left, it enqueues `continue_data_feed_tick(feed, rest, source_down_in)` on `georiva-ingestion`,
    which does the same with the rest. Each next collection lands at the back of the queue, behind the extractions the
    previous collection's fetch set off.
 
@@ -64,5 +70,5 @@ download is ever noticed.
 - An operator's Run now for all of a feed's collections (`DataFeed.run_now` → `LoaderJobType`) still runs them in one
   `run_async_job` task on `georiva-ingestion`. It is out of this decision's scope: a person asked for it and is
   watching it, and it is not fired every few minutes.
-- Like `run_data_feed_loader`, the continuation does not declare `acks_late`: a redelivered fetch would repeat a long
-  run, and a collection a lost task never reached is due again on the feed's next tick.
+- Like `run_data_feed_loader`, the continuation is acknowledged as it starts (declared so since ADR 0071; until then the
+  settings' `acks_late` applied to both): a redelivered fetch would repeat a long run, and a collection a lost task never reached is due again on the feed's next tick.

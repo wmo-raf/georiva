@@ -1,5 +1,5 @@
 {% extends "wagtailadmin/generic/base.html" %}
-{% load i18n static wagtailadmin_tags events_tags %}
+{% load i18n tz static wagtailadmin_tags events_tags %}
 
 {% block titletag %}{% blocktrans %}Run — {{ run }}{% endblocktrans %}{% endblock %}
 
@@ -57,7 +57,7 @@
         <dt>{% trans "Collection" %}</dt>
         <dd>{{ run.collection.catalog.slug }} / {{ run.collection.slug }}</dd>
         <dt>{% trans "Reference time" %}</dt>
-        <dd>{{ run.reference_time|date:"Y-m-d H:i" }}Z</dd>
+        <dd>{{ run.reference_time|utc|date:"Y-m-d H:i e" }}</dd>
         <dt>{% trans "Status" %}</dt>
         <dd>{{ run.get_status_display }}</dd>
         <dt>{% trans "Revision" %}</dt>
@@ -118,7 +118,7 @@
                     {% endfor %}
                 </tbody>
             </table>
-            {% if shortfall.feed %}
+            {% if shortfall.feed and may_run %}
                 <div class="gr-panel__band gr-panel__head">
                     <p class="gr-run__hint">{% trans "A change to a variable takes effect at the next harvest." %}</p>
                     <div class="gr-panel__actions">
@@ -135,7 +135,11 @@
         </section>
     {% endif %}
 
-    {% if run.is_open %}
+    {% if is_over and not shortfall %}
+        <p class="gr-run__hint">{% trans "This run is incomplete, and nothing more of it is awaited: every step it was to hold is past." %}</p>
+    {% endif %}
+
+    {% if run.is_open and may_run %}
         <form method="post" class="gr-run__actions">
             {% csrf_token %}
             <input type="hidden" name="action" value="close">

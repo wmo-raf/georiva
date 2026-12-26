@@ -17,7 +17,15 @@ from django.utils import timezone as dj_timezone
 
 from georiva.core.models import Catalog, Collection
 from georiva.ingestion.domain_signals import run_ingestion_closed, run_ingestion_reopened
-from georiva.ingestion.models import Delivery, FileIngestion, PushFeed, PushSender, RunIngestion, UploadSession
+from georiva.ingestion.models import (
+    Delivery,
+    FileIngestion,
+    PushFeed,
+    PushSender,
+    RunIngestion,
+    RunIngestionClosed,
+    UploadSession,
+)
 from georiva.organisations.testing import make_organisation
 from georiva.sources.models import DataFeed, FetchedFile, FetchRun
 
@@ -329,6 +337,36 @@ class UploadBatchCloserTests(TestCase):
         run = RunIngestion.objects.get()
         self.assertEqual(run.status, RunIngestion.Status.CLOSED)
         self.assertEqual(run.closed_by, RunIngestion.Closer.UPLOAD_SESSION)
+
+    def test_a_batch_whose_last_file_is_rejected_closes_the_run_its_other_file_fed(self):
+        """No further file arrives to ask again, so the settling session does (#1075)."""
+        self._upload(0)
+        refused = self._upload(6, status=Delivery.Status.RECEIVED)
+        _complete_file(self.collection, 0)
+        self.assertEqual(RunIngestion.objects.get().status, RunIngestion.Status.OPEN)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            refused.mark_rejected("not a file of this feed")
+
+        run = RunIngestion.objects.get()
+        self.assertEqual(run.status, RunIngestion.Status.CLOSED)
+        self.assertEqual(run.closed_by, RunIngestion.Closer.UPLOAD_SESSION)
+        event = RunIngestionClosed.objects.get(run=run)
+        self.assertEqual(event.organisation_id, self.collection.catalog.organisation_id)
+
+    def test_a_batch_that_settles_before_its_files_are_ingested_closes_nothing(self):
+        self._upload(0)
+        self._upload(6)
+        refused = self._upload(12, status=Delivery.Status.RECEIVED)
+        _complete_file(self.collection, 0)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            refused.mark_rejected("not a file of this feed")
+
+        self.assertEqual(RunIngestion.objects.get().status, RunIngestion.Status.OPEN)
+
+        _complete_file(self.collection, 6)
+        self.assertEqual(RunIngestion.objects.get().closed_by, RunIngestion.Closer.UPLOAD_SESSION)
 
     def test_tomorrows_upload_reopens_yesterdays_closed_run(self):
         # The case the reopen exists for: 20 of 68 steps today, 48 tomorrow.

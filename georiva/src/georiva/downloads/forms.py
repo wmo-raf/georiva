@@ -2,11 +2,11 @@
 
 Dates, not times: an admin grants "until 30 June" or "for 2024", and the form
 turns each date into the instant the grant reads. An end date lasts through
-that day in the instance's timezone; a window covers whole UTC days, because
+that day in the admin's own time zone; a window covers whole UTC days, because
 valid times are UTC.
 """
 
-from datetime import UTC, datetime, time, timedelta
+from datetime import UTC, datetime, time
 
 from django import forms
 from django.contrib.auth import get_user_model
@@ -15,7 +15,9 @@ from django.db import transaction
 from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 
-from .models import AccessGroup, DataUserLink
+from georiva.accounts.emails import email_is_taken
+
+from .models import AccessGroup, DataUserLink, end_of
 
 
 class DataUserForm(BaseUserCreationForm):
@@ -39,8 +41,8 @@ class DataUserForm(BaseUserCreationForm):
 
     def clean_email(self):
         email = self.cleaned_data["email"].strip()
-        User = get_user_model()
-        if User.objects.filter(email__iexact=email).exists() or User.objects.filter(username__iexact=email).exists():
+        # Their email becomes their username, so neither may be taken.
+        if email_is_taken(email) or get_user_model().objects.filter(username__iexact=email).exists():
             raise forms.ValidationError(_("That email already has an account. Grant to it instead."))
         return email
 
@@ -112,9 +114,7 @@ class GrantForm(forms.Form):
     def ends_at(self):
         """The first instant the grant no longer holds: midnight after its end date."""
         day = self.cleaned_data.get("ends_on")
-        if day is None:
-            return None
-        return timezone.make_aware(datetime.combine(day + timedelta(days=1), time.min))
+        return None if day is None else end_of(day)
 
     @property
     def window(self) -> dict:

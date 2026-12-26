@@ -49,7 +49,7 @@
             {% icon name="arrow-right" wrapped=1 %}
             {% trans "Next: Collections" %}
         </button>
-        <a href="{% url 'push_feed_collections' feed.pk %}" class="button button-secondary">{% trans "Cancel" %}</a>
+        <a href="{% url 'push_feed_settings_collections' feed.pk %}" class="button button-secondary">{% trans "Cancel" %}</a>
     </div>
 </form>
 {{ prefill|json_script:"add-sample-prefill" }}

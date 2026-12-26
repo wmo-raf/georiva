@@ -3,9 +3,9 @@ import sys
 from pathlib import Path
 
 import dj_database_url
-import environ
 from corsheaders.defaults import default_headers
 
+from georiva.config.env import Env, as_looked_up, warn
 from georiva.version import VERSION
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -14,18 +14,17 @@ BASE_DIR = os.path.dirname(PROJECT_DIR)
 # Quick-start development settings - unsuitable for production
 # See https://docs.djangoproject.com/en/5.0/howto/deployment/checklist/
 
-env = environ.Env(
-    # set casting, default value
-    DEBUG=(bool, False),
-)
+env = Env()
 
 dev_env_path = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(BASE_DIR))), ".env")
 
 if os.path.isfile(dev_env_path):
     # reading .env file
-    environ.Env.read_env(dev_env_path)
+    Env.read_env(dev_env_path)
 
-DEBUG = env("DEBUG", False)
+# dev.py turns it on. Not a setting of .env: in production it would show a stranger the
+# app's settings and source on every error.
+DEBUG = False
 
 INSTALLED_APPS = [
     "wagtail.contrib.forms",
@@ -176,10 +175,14 @@ MIDDLEWARE = [
     "django.contrib.auth.middleware.AuthenticationMiddleware",
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
+    # After authentication: a signed-in user's own choice wins.
+    "georiva.config.admin_locale.AdminLocaleMiddleware",
     # After authentication: the active organisation's role depends on request.user.
     "georiva.organisations.middleware.OrganisationMiddleware",
     # After that: page-tree scoping needs the organisation it resolved.
     "georiva.organisations.pages.OrgPageTreeMiddleware",
+    # Likewise, for the admin routes that name an object by its model.
+    "georiva.organisations.scoping.OrgNamedObjectMiddleware",
     # After both: the event context carries the user and the organisation they resolved.
     "georiva.events.middleware.EventContextMiddleware",
     "wagtail.contrib.redirects.middleware.RedirectMiddleware",
@@ -222,6 +225,7 @@ DB_SSL_REQUIRE = env.bool("DB_SSL_REQUIRE", default=False)
 
 DATABASES = {
     "default": dj_database_url.config(
+        "DATABASE_URL",
         conn_max_age=DB_CONNECTION_MAX_AGE,
         conn_health_checks=DB_CONN_HEALTH_CHECKS,
         disable_server_side_cursors=DB_DISABLE_SERVER_SIDE_CURSORS,
@@ -250,9 +254,15 @@ AUTH_PASSWORD_VALIDATORS = [
 # Internationalization
 # https://docs.djangoproject.com/en/5.2/topics/i18n/
 
+# Not the operator's to change: data times are UTC, and content is in the language the
+# database was made with. TIME_ZONE and LANGUAGE_CODE in .env are what the admin shows
+# (config/admin_locale.py says why).
 LANGUAGE_CODE = "en-us"
 
 TIME_ZONE = "UTC"
+
+GEORIVA_ADMIN_LANGUAGE = env.language("LANGUAGE_CODE", default="en")
+GEORIVA_ADMIN_TIME_ZONE = env.time_zone("TIME_ZONE", default="UTC")
 
 USE_I18N = True
 
@@ -283,9 +293,15 @@ GEORIVA_STORAGE_BACKEND = env("GEORIVA_STORAGE_BACKEND", default="local")
 GEORIVA_STORAGE_ROOT = env("GEORIVA_STORAGE_ROOT", default=os.path.join(BASE_DIR, "georiva_data"))
 
 # S3/MinIO settings
-AWS_ACCESS_KEY_ID = env("AWS_ACCESS_KEY_ID", default=None)
-AWS_SECRET_ACCESS_KEY = env("AWS_SECRET_ACCESS_KEY", default=None)
-AWS_STORAGE_BUCKET_NAME = env("AWS_STORAGE_BUCKET_NAME", default="georiva")
+AWS_ACCESS_KEY_ID = env.verbatim("AWS_ACCESS_KEY_ID", default=None)
+AWS_SECRET_ACCESS_KEY = env.verbatim("AWS_SECRET_ACCESS_KEY", default=None)
+# Compose fills in the bundled storage's login for whichever of the two .env leaves out.
+# Its password goes with its user only, so a key set without a secret is left aside, as it
+# always was. titiler-app/app/config.py does the same.
+if AWS_SECRET_ACCESS_KEY and AWS_SECRET_ACCESS_KEY == env.verbatim("MINIO_ROOT_PASSWORD"):
+    if AWS_ACCESS_KEY_ID != env.verbatim("MINIO_ROOT_USER"):
+        warn("AWS_ACCESS_KEY_ID is set without AWS_SECRET_ACCESS_KEY; using MINIO_ROOT_USER and its password")
+    AWS_ACCESS_KEY_ID = env.verbatim("MINIO_ROOT_USER")
 AWS_S3_REGION_NAME = env("AWS_S3_REGION_NAME", default="us-east-1")
 AWS_S3_ENDPOINT_URL = env("AWS_S3_ENDPOINT_URL", default=None)  # For MinIO
 AWS_S3_CUSTOM_DOMAIN = env("AWS_S3_CUSTOM_DOMAIN", default=None)
@@ -430,7 +446,7 @@ DATA_UPLOAD_MAX_NUMBER_FIELDS = 10_000
 # sits on the apex itself. One login covers the whole instance, so the session and
 # CSRF cookies are scoped to the parent domain — except on a single-label base
 # domain such as "localhost", where browsers reject a dotted cookie domain.
-GEORIVA_BASE_DOMAIN = env.str("GEORIVA_BASE_DOMAIN", default="localhost")
+GEORIVA_BASE_DOMAIN = as_looked_up(env.str("GEORIVA_BASE_DOMAIN", default="localhost"))
 GEORIVA_SITE_PORT = env.int("GEORIVA_SITE_PORT", default=80)
 
 # Where the Wagtail admin is mounted (see config/urls.py). Every URL under it is
@@ -445,7 +461,7 @@ GEORIVA_ADMIN_PATH_PREFIX = "/admin/"
 # renames one plugin's mount — `georiva_forecast_viewer=viewer` serves it at
 # `/app/viewer/` — because the address an organisation gives its users is theirs
 # to pick, not the plugin's.
-GEORIVA_WEB_APP_PATH_PREFIX = env.str("GEORIVA_WEB_APP_PATH_PREFIX", default="app/")
+GEORIVA_WEB_APP_PATH_PREFIX = os.environ.get("GEORIVA_WEB_APP_PATH_PREFIX", "app/")  # not `env`: blank is no prefix
 GEORIVA_WEB_APP_MOUNTS = env.dict("GEORIVA_WEB_APP_MOUNTS", default={})
 
 # First setup binds Wagtail's default Site to an ordinary "central" organisation
@@ -493,7 +509,7 @@ CSRF_FAILURE_VIEW = "georiva.config.views.csrf_failure"
 
 # Wagtail settings
 
-WAGTAIL_SITE_NAME = "GeoRiva"
+WAGTAIL_SITE_NAME = env.verbatim("WAGTAIL_SITE_NAME", default="GeoRiva")
 # Page moderation workflows are not used: pages are published by their editors.
 # Off, Wagtail draws no Workflows menu entries and no moderation panels. The
 # org-scoped moderation panels in organisations/dashboard.py stay, idle, so
@@ -509,8 +525,43 @@ WAGTAILSEARCH_BACKENDS = {
 }
 
 # Base URL to use when referring to full URLs within the Wagtail admin backend -
-# e.g. in notification emails. Don't include '/admin' or a trailing slash
-WAGTAILADMIN_BASE_URL = "http://example.com"
+# e.g. in notification emails. Don't include '/admin' or a trailing slash. By default the
+# base domain, at the port and scheme users reach it on (``GEORIVA_SITE_PORT``).
+_scheme = "https" if GEORIVA_SITE_PORT == 443 else "http"
+_port = "" if GEORIVA_SITE_PORT in (80, 443) else f":{GEORIVA_SITE_PORT}"
+WAGTAILADMIN_BASE_URL = env.verbatim(
+    "WAGTAILADMIN_BASE_URL", default=f"{_scheme}://{GEORIVA_BASE_DOMAIN}{_port}"
+).rstrip("/")
+
+WAGTAILADMIN_USER_PASSWORD_RESET_FORM = "georiva.accounts.forms.PasswordResetForm"
+
+# Email. Without a host, Django's own default: a mail server on localhost:25, which no
+# container has, so nothing is sent.
+EMAIL_HOST = env.verbatim("EMAIL_HOST", default="localhost")
+EMAIL_HOST_USER = env.verbatim("EMAIL_HOST_USER")
+EMAIL_HOST_PASSWORD = env.verbatim("EMAIL_HOST_PASSWORD")
+EMAIL_PORT, EMAIL_USE_TLS = 25, False
+if env.verbatim("EMAIL_HOST"):
+    # 587 is the port mail is handed in on, and starts TLS after connecting.
+    _tls = env.bool("EMAIL_USE_TLS", default=None)
+    EMAIL_PORT = env.int("EMAIL_PORT", default=25 if _tls is False else 587)
+    EMAIL_USE_TLS = EMAIL_PORT == 587 if _tls is None else _tls
+# 465 is TLS from the first byte. Django refuses both at once.
+EMAIL_USE_SSL = EMAIL_PORT == 465
+EMAIL_USE_TLS = EMAIL_USE_TLS and not EMAIL_USE_SSL
+# Some requests send mail while the user waits; the default is to wait for ever.
+EMAIL_TIMEOUT = 20
+
+# Django's defaults end in @localhost, which most mail servers refuse.
+DEFAULT_FROM_EMAIL = env.verbatim(
+    "DEFAULT_FROM_EMAIL",
+    default=EMAIL_HOST_USER if "@" in EMAIL_HOST_USER else f"noreply@{GEORIVA_BASE_DOMAIN}",
+)
+SERVER_EMAIL = DEFAULT_FROM_EMAIL
+
+# Who is mailed when a page fails with an error (Django's ``mail_admins`` log handler).
+ADMINS = env.addresses("DJANGO_ADMINS")
+EMAIL_SUBJECT_PREFIX = f"[{WAGTAIL_SITE_NAME}] "
 
 # Allowed file extensions for documents in the document library.
 # This can be omitted to allow all files, but note that this may present a security risk
@@ -549,14 +600,16 @@ GEORIVA_WMTS_CAPABILITIES_CACHE_SECONDS = env.int("GEORIVA_WMTS_CAPABILITIES_CAC
 # The most Remote assets one timeseries request may read (ADR 0043). Each
 # remote timestep is its own upstream range read, made while the caller waits,
 # so a request over a deep remote archive is asked to narrow its time range
-# rather than left to hold a web worker for the length of the archive.
+# rather than left to hold a web worker for the length of the archive. One that
+# names a time to stay `around` is narrowed for it, here and at the two caps below:
+# the steps nearest that time that fit are read (#1084).
 GEORIVA_TIMESERIES_MAX_REMOTE_ASSETS = env.int("GEORIVA_TIMESERIES_MAX_REMOTE_ASSETS", default=366)
 
 # The most local timesteps one timeseries request may read by Direct read
 # (ADR 0058, #902), counted after the newest run wins. Each is its own COG
-# read, made while the caller waits; a longer range is asked to narrow, or its
-# Collection switched to Full Zarr by an admin. Separate from, and larger than,
-# the Remote bound above: a local read is cheaper than an upstream one.
+# read, made while the caller waits; a longer range is refused or narrowed as
+# above, unless an admin switches its Collection to Full Zarr. Separate from the
+# Remote bound: a local read is cheaper than an upstream one.
 GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS = env.int("GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS", default=200)
 
 # The most steps of an Upstream store one timeseries request may read (#780),
@@ -599,6 +652,10 @@ CELERY_BROKER_URL = REDIS_URL
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"
 
+# Where a task declaring no queue goes, Celery's own daily ``backend_cleanup`` of task results
+# among them. Celery's default queue, ``celery``, is one no worker consumes (#1081).
+CELERY_TASK_DEFAULT_QUEUE = "georiva-default"
+
 CELERY_SINGLETON_BACKEND_CLASS = "georiva.celery_singleton_backend.RedisBackendForSingleton"
 
 CELERY_RESULT_BACKEND = "django-db"
@@ -610,8 +667,22 @@ CELERY_CACHE_BACKEND = "default"
 # If worker crashes mid-task, the message returns to the queue.
 CELERY_TASK_ACKS_LATE = True
 
-# Reject tasks back to queue on worker lost (OOM kill, SIGKILL)
+# Reject tasks back to queue on worker lost (OOM kill, SIGKILL). There is no limit to
+# how often, and they go to the head of the queue: a task that can exhaust the worker's
+# memory, and holds no lock that ends its second run, turns this off (ADR 0071).
 CELERY_TASK_REJECT_ON_WORKER_LOST = True
+
+# "Run now" and a run's retry are fetches too, in a task of django-task-ferry's own.
+# Declared as sources.tasks.RECOVERED_BY_SWEEP declares the scheduled ones.
+CELERY_TASK_ANNOTATIONS = {
+    "task_ferry.tasks.run_async_job": {"acks_late": False, "reject_on_worker_lost": False},
+}
+
+# How long a worker asked to stop lets its running tasks finish, before it stops them and
+# hands their messages back to the queue (config/celery.py, ADR 0071). Shorter than
+# `stop_grace_period` in the compose files, after which Docker kills the worker and a
+# message it held is not delivered again until `visibility_timeout`, below.
+GEORIVA_CELERY_WORKER_STOP_SECONDS = env.int("GEORIVA_CELERY_WORKER_STOP_SECONDS", default=240)
 
 # Prefetch 1 task at a time per worker slot.
 # Prevents one worker from hoarding tasks while others are idle.
@@ -634,7 +705,7 @@ GEORIVA_FETCH_RUN_DEAD_AFTER_SECONDS = env.int("GEORIVA_FETCH_RUN_DEAD_AFTER_SEC
 # fail the same way. Any success or file-scoped failure resets the count (#478).
 GEORIVA_FETCH_CIRCUIT_BREAKER_THRESHOLD = env.int("GEORIVA_FETCH_CIRCUIT_BREAKER_THRESHOLD", 3)
 # Wall-clock budget for one fetch run; checked before each file starts (#479). A run
-# that reaches it completes with what it fetched; the next run carries on.
+# that reaches it completes with what it fetched; its retry carries on.
 GEORIVA_FETCH_RUN_MAX_SECONDS = env.int("GEORIVA_FETCH_RUN_MAX_SECONDS", 7200)
 # A source answering 429 (too many requests) is waited on and asked again for the
 # same file, up to this many times, before the run stops: its Retry-After when it
@@ -716,6 +787,12 @@ LOGGING = {
         "georiva.processing": {
             "handlers": ["console"],
             "level": GEORIVA_PROCESSING_LOG_LEVEL,
+            "propagate": False,
+        },
+        # Scanners send wrong hostnames all day. Logged, and not mailed to DJANGO_ADMINS
+        # as Django's own errors are.
+        "django.security.DisallowedHost": {
+            "handlers": ["console"],
             "propagate": False,
         },
     },

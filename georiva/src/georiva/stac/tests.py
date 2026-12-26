@@ -3,16 +3,24 @@ STAC serving must expose only `public` collections — `internal` derivation
 intermediates are read by the engine but never served.
 """
 
-from datetime import UTC, datetime
+import json
+from base64 import urlsafe_b64encode
+from datetime import UTC, datetime, timedelta
+from urllib.parse import parse_qs, urlsplit
 
 from django.contrib.auth import get_user_model
+from django.db import connection
+from django.db.models import F
 from django.test import Client, TestCase
-from django.urls import reverse
+from django.test.utils import CaptureQueriesContext
+from django.urls import resolve, reverse
 
 from georiva.core.models import Asset, Catalog, Collection, Item, Unit, Variable
 from georiva.core.testing import ANALYST_STOPS, make_style
 from georiva.organisations.testing import dial_org, join_org, make_org_tree, make_organisation
 from georiva.stac.ids import stac_item_path
+from georiva.stac.paging import paginate
+from georiva.stac.views import FEATURE_KEY
 
 
 class STACVisibilityTests(TestCase):
@@ -62,8 +70,8 @@ class STACVisibilityTests(TestCase):
         self.assertEqual(response.status_code, 200)
 
         ids = {c["id"] for c in response.json()["collections"]}
-        self.assertIn("tas/tas", ids)
-        self.assertNotIn("tas-anomaly/tas", ids)
+        self.assertIn("cmip6/tas/tas", ids)
+        self.assertNotIn("cmip6/tas-anomaly/tas", ids)
 
     def test_collection_detail_404_for_internal(self):
         ok = self.client.get(reverse("stac:collection-detail", args=["cmip6", "tas", "tas"]))
@@ -221,8 +229,45 @@ class STACRenderExtensionTests(TestCase):
         self.assertNotIn(self.RENDER_SCHEMA, response["stac_extensions"])
 
 
+class STACForecastHorizonTests(TestCase):
+    """An Item's `forecast:horizon` is its exact lead time, as an ISO 8601 duration (#1079)."""
+
+    RUN = datetime(2026, 3, 1, tzinfo=UTC)
+
+    def setUp(self):
+        dial_org(self.client)
+        tree = make_org_tree(make_organisation())
+        tree["item"].delete()
+        self.collection, self.variable = tree["collection"], tree["variable"]
+        Collection.objects.filter(pk=self.collection.pk).update(visibility=Collection.Visibility.PUBLIC)
+
+    def _properties(self, **times):
+        item = Item.objects.create(collection=self.collection, **times)
+        Asset.objects.create(item=item, variable=self.variable, href=f"{item.pk}.tif", format=Asset.Format.COG)
+        response = self.client.get(stac_item_path(item, self.variable))
+        self.assertEqual(response.status_code, 200)
+        return response.json()["properties"]
+
+    def _horizon(self, lead):
+        return self._properties(time=self.RUN + lead, reference_time=self.RUN).get("forecast:horizon")
+
+    def test_step_zero_has_a_horizon(self):
+        self.assertEqual(self._horizon(timedelta(0)), "PT0H")
+
+    def test_whole_hours_are_said_in_hours(self):
+        self.assertEqual(self._horizon(timedelta(hours=6)), "PT6H")
+        self.assertEqual(self._horizon(timedelta(days=10)), "PT240H")
+
+    def test_the_minutes_are_kept(self):
+        self.assertEqual(self._horizon(timedelta(minutes=30)), "PT30M")
+        self.assertEqual(self._horizon(timedelta(minutes=90)), "PT1H30M")
+
+    def test_an_item_of_no_run_has_none(self):
+        self.assertNotIn("forecast:horizon", self._properties(time=self.RUN))
+
+
 class STACSearchCollectionIdTests(TestCase):
-    """Search accepts the collection id the API itself emits, `{collection}/{variable}`."""
+    """Search accepts the collection id the API itself emits, and those it emitted before (ADR 0072)."""
 
     def setUp(self):
         dial_org(self.client)
@@ -236,10 +281,11 @@ class STACSearchCollectionIdTests(TestCase):
             slug="chirps-monthly",
             visibility=Collection.Visibility.PUBLIC,
         )
-        Variable.objects.create(
+        variable = Variable.objects.create(
             collection=collection, slug="precip", name="precip", source_unit=unit, unit=unit, value_min=0, value_max=500
         )
-        Item.objects.create(collection=collection, time=datetime(2026, 6, 1, tzinfo=UTC))
+        item = Item.objects.create(collection=collection, time=datetime(2026, 6, 1, tzinfo=UTC))
+        Asset.objects.create(item=item, variable=variable, href="precip.tif", format=Asset.Format.COG)
 
     def _matched(self, collection_id):
         response = self.client.post(
@@ -250,20 +296,76 @@ class STACSearchCollectionIdTests(TestCase):
         self.assertEqual(response.status_code, 200)
         return response.json()["numberMatched"]
 
-    def test_the_emitted_two_part_id_matches(self):
+    def test_the_emitted_id_matches(self):
         listed = self.client.get(reverse("stac:collection-list", args=["chirps"])).json()["collections"]
         emitted = listed[0]["id"]
-        self.assertEqual(emitted, "chirps-monthly/precip")
+        self.assertEqual(emitted, "chirps/chirps-monthly/precip")
         self.assertEqual(self._matched(emitted), 1)
 
-    def test_the_three_part_id_still_matches(self):
-        self.assertEqual(self._matched("chirps/chirps-monthly/precip"), 1)
+    def test_the_two_part_id_it_gave_before_still_matches(self):
+        self.assertEqual(self._matched("chirps-monthly/precip"), 1)
 
     def test_the_legacy_catalog_variable_id_still_matches(self):
         self.assertEqual(self._matched("chirps/precip"), 1)
 
     def test_an_unknown_two_part_id_matches_nothing(self):
         self.assertEqual(self._matched("nope/precip"), 0)
+
+
+class STACSwitchedOffVariableTests(TestCase):
+    """A variable switched off is offered nowhere, the files it already has included (#1080)."""
+
+    def setUp(self):
+        dial_org(self.client)
+        tree = make_org_tree(make_organisation())
+        self.collection, self.item, self.off = tree["collection"], tree["item"], tree["variable"]
+        Collection.objects.filter(pk=self.collection.pk).update(visibility=Collection.Visibility.PUBLIC)
+        self.kept = []
+        for slug in ("rain", "wind"):
+            variable = Variable.objects.create(
+                collection=self.collection,
+                name=slug,
+                slug=slug,
+                source_unit=self.off.unit,
+                unit=self.off.unit,
+                value_min=0,
+                value_max=50,
+            )
+            Asset.objects.create(item=self.item, variable=variable, href=f"{slug}.tif", format=Asset.Format.COG)
+            self.kept.append(f"{self.collection.slug}/{slug}")
+        Asset.objects.filter(variable=self.off).update(format=Asset.Format.COG)
+        self.off.is_active, self.off.download_access = False, "restricted"
+        self.off.save()
+
+    def _found(self, **params):
+        response = self.client.post(reverse("stac:search"), params, content_type="application/json")
+        self.assertEqual(response.status_code, 200)
+        return response.json()["features"]
+
+    def _assert_the_kept_alone(self, features):
+        self.assertCountEqual([feature["collection"].split("/")[-1] for feature in features], ["rain", "wind"])
+        for feature in features:
+            self.assertNotIn(f"{self.off.slug}_cog", feature["assets"])
+            # Nor does a document say it holds a restricted file: the only one is left out.
+            self.assertNotIn("auth:schemes", feature["properties"])
+
+    def test_a_search_of_everything_leaves_its_files_out(self):
+        self._assert_the_kept_alone(self._found())
+
+    def test_a_search_of_several_collections_leaves_its_files_out(self):
+        self._assert_the_kept_alone(self._found(collections=self.kept))
+
+    def test_a_search_naming_it_finds_nothing(self):
+        named = {"collections": [f"{self.collection.slug}/{self.off.slug}"]}
+        response = self.client.post(reverse("stac:search"), named, content_type="application/json")
+        self.assertEqual(response.json()["features"], [])
+
+    def test_its_own_items_are_not_found(self):
+        catalog = self.collection.catalog.slug
+        address = f"/api/stac/collections/{catalog}/{self.collection.slug}/{self.off.slug}/items/"
+        self.assertEqual(self.client.get(address).status_code, 404)
+        one = f"{address}{self.item.time:%Y%m%dT%H%M%SZ}/"
+        self.assertEqual(self.client.get(one).status_code, 404)
 
 
 class STACSearchItemIdTests(TestCase):
@@ -277,9 +379,11 @@ class STACSearchItemIdTests(TestCase):
         tree["item"].delete()
         Collection.objects.filter(pk=self.collection.pk).update(visibility=Collection.Visibility.PUBLIC)
         run = datetime(2026, 3, 1, 6, tzinfo=UTC)
-        Item.objects.create(collection=self.collection, time=datetime(2026, 3, 2, 6, tzinfo=UTC))
-        Item.objects.create(collection=self.collection, time=datetime(2026, 3, 2, 6, tzinfo=UTC), reference_time=run)
-        Item.objects.create(collection=self.collection, time=datetime(2026, 3, 3, 6, tzinfo=UTC), reference_time=run)
+        for day, reference_time in ((2, None), (2, run), (3, run)):
+            item = Item.objects.create(
+                collection=self.collection, time=datetime(2026, 3, day, 6, tzinfo=UTC), reference_time=reference_time
+            )
+            Asset.objects.create(item=item, variable=tree["variable"], href=f"{item.pk}.tif", format=Asset.Format.COG)
 
     def _found(self, *ids):
         response = self.client.post(reverse("stac:search"), {"ids": list(ids)}, content_type="application/json")
@@ -612,3 +716,806 @@ class STACSlotItemTests(TestCase):
 
         self.assertEqual(properties["datetime"], "2024-06-11T00:00:00+00:00")
         self.assertEqual(properties["start_datetime"], "2024-06-11T00:00:00+00:00")
+
+
+class STACPagingTests(TestCase):
+    """The `next` links, followed as served until they end, give every Item once (#1082)."""
+
+    RUNS = [datetime(2026, 3, 1, tzinfo=UTC) + timedelta(hours=6 * n) for n in range(4)]
+    STEPS = [timedelta(hours=6 * n) for n in range(4)]
+
+    @classmethod
+    def setUpTestData(cls):
+        catalog = Catalog.objects.create(
+            organisation=make_organisation(), name="Models", slug="models", file_format="grib2"
+        )
+        unit, _ = Unit.objects.get_or_create(name="Metre", defaults={"symbol": "m"})
+        for slug in ("coarse", "fine", "other"):
+            collection = Collection.objects.create(
+                catalog=catalog, name=slug, slug=slug, visibility=Collection.Visibility.PUBLIC
+            )
+            variable = Variable.objects.create(
+                collection=collection, slug="rain", name="rain", source_unit=unit, unit=unit, value_min=0, value_max=9
+            )
+            for run in cls.RUNS:
+                for step in cls.STEPS:
+                    item = Item.objects.create(collection=collection, time=run + step, reference_time=run)
+                    Asset.objects.create(
+                        item=item, variable=variable, href=f"{slug}/{item.pk}.tif", format=Asset.Format.COG
+                    )
+
+    #: What one collection holds: four runs of four steps, up to four of them at one valid time.
+    HELD = 16
+
+    def setUp(self):
+        dial_org(self.client)
+        self.items_url = reverse("stac:items", args=["models", "fine", "rain"])
+        self.search_url = reverse("stac:search")
+
+    def _ask(self, link):
+        if link.get("method", "GET") == "POST":
+            return self.client.post(link["href"], link["body"], content_type="application/json")
+        return self.client.get(link["href"])
+
+    def _walk(self, link):
+        """The pages from this one on, following each `next` link as served."""
+        pages = []
+        while link:
+            self.assertLess(len(pages), 60, "the next links do not end")
+            response = self._ask(link)
+            self.assertEqual(response.status_code, 200)
+            pages.append(response.json())
+            link = self._next(pages[-1])
+        return pages
+
+    def _next(self, page):
+        return next((link for link in page["links"] if link["rel"] == "next"), None)
+
+    def _assert_every_item_once(self, pages, *slugs):
+        features = [feature for page in pages for feature in page["features"]]
+        served = [(feature["collection"].split("/")[1], feature["id"]) for feature in features]
+        held = [
+            (slug, f"{run:%Y%m%dT%H%M%SZ}_{run + step:%Y%m%dT%H%M%SZ}")
+            for slug in slugs
+            for run in self.RUNS
+            for step in self.STEPS
+        ]
+        self.assertCountEqual(served, held)
+
+    def test_a_variables_items(self):
+        for limit in (1, 3, 5, self.HELD):
+            with self.subTest(limit=limit):
+                self._assert_every_item_once(self._walk({"href": f"{self.items_url}?limit={limit}"}), "fine")
+
+    def test_a_search_by_get(self):
+        address = f"{self.search_url}?collections=models/fine/rain&collections=models/coarse/rain&limit=5"
+        self._assert_every_item_once(self._walk({"href": address}), "fine", "coarse")
+
+    def test_a_search_by_post_keeps_its_filters(self):
+        body = {"collections": ["models/fine/rain", "models/coarse/rain"], "limit": 5}
+        pages = self._walk({"method": "POST", "href": self.search_url, "body": body})
+        self._assert_every_item_once(pages, "fine", "coarse")
+
+    def test_the_next_link_of_a_post_repeats_the_search(self):
+        body = {"collections": ["models/fine/rain"], "datetime": "2026-03-01T06:00:00Z/..", "limit": 2}
+        first = self.client.post(self.search_url, body, content_type="application/json").json()
+        second = self._ask(self._next(first)).json()
+        for page in (first, second):
+            link = self._next(page)
+            self.assertEqual(link["method"], "POST")
+            self.assertEqual(urlsplit(link["href"]).path, self.search_url)
+            self.assertEqual(urlsplit(link["href"]).query, "")
+            self.assertEqual({name: value for name, value in link["body"].items() if name != "token"}, body)
+
+    def test_the_next_link_of_a_get_carries_one_token(self):
+        for page in self._walk({"href": f"{self.items_url}?limit=5&datetime=2026-03-01T00:00:00Z/.."})[:-1]:
+            query = parse_qs(urlsplit(self._next(page)["href"]).query)
+            self.assertEqual(len(query.pop("token")), 1)
+            self.assertEqual(query, {"limit": ["5"], "datetime": ["2026-03-01T00:00:00Z/.."]})
+
+    def test_every_page_says_how_many_match(self):
+        body = {"collections": ["models/fine/rain"], "limit": 5}
+        walks = (
+            {"href": f"{self.items_url}?limit=5"},
+            {"href": f"{self.search_url}?collections=models/fine/rain&limit=5"},
+            {"method": "POST", "href": self.search_url, "body": body},
+        )
+        for link in walks:
+            with self.subTest(link):
+                pages = self._walk(link)
+                self.assertEqual([page["numberMatched"] for page in pages], [self.HELD] * 4)
+                self.assertEqual([page["context"]["matched"] for page in pages], [self.HELD] * 4)
+
+    def test_only_the_first_page_counts(self):
+        for link in ({"href": f"{self.items_url}?limit=5"}, {"href": f"{self.search_url}?limit=5"}):
+            with self.subTest(link):
+                counts = []
+                while link:
+                    with CaptureQueriesContext(connection) as queries:
+                        page = self._ask(link).json()
+                    counts.append(sum("COUNT(" in query["sql"] for query in queries))
+                    link = self._next(page)
+                self.assertGreater(len(counts), 2)
+                self.assertEqual(counts, [1] + [0] * (len(counts) - 1))
+
+    def test_a_blank_token_is_the_first_page(self):
+        for url in (self.items_url, self.search_url):
+            with self.subTest(url):
+                self.assertEqual(
+                    self.client.get(url, {"limit": 5, "token": ""}).json()["features"],
+                    self.client.get(url, {"limit": 5}).json()["features"],
+                )
+
+    def test_a_token_that_cannot_be_read_is_refused(self):
+        def token(value):
+            return urlsafe_b64encode(value.encode()).decode()
+
+        unreadable = (
+            "garbage",
+            "é",
+            "2026-03-01T06:00:00+00:00",
+            token("text"),
+            token("2026-03-01T06:00:00+00:00"),
+            token("2026-03-01T06:00:00+00:00,1"),
+            token("2026-13-01T06:00:00+00:00,1,16"),
+            token("2026-03-01T06:00:00,1,16"),
+            token("0001-01-01T00:00:00+23:00,1,16"),
+            token("2026-03-01T06:00:00+00:00,one,16"),
+            token("2026-03-01T06:00:00+00:00,1,many"),
+            token("2026-03-01T06:00:00+00:00,1,1,1,16"),
+        )
+        # A search's names a variable too, and neither is read as the other's.
+        self.assertEqual(
+            self.client.get(self.items_url, {"token": token("2026-03-01T06:00:00+00:00,1,1,16")}).status_code, 400
+        )
+        self.assertEqual(
+            self.client.get(self.search_url, {"token": token("2026-03-01T06:00:00+00:00,1,16")}).status_code, 400
+        )
+        for value in unreadable:
+            with self.subTest(value):
+                self.assertEqual(self.client.get(self.items_url, {"token": value}).status_code, 400)
+                self.assertEqual(self.client.get(self.search_url, {"token": value}).status_code, 400)
+        for value in (*unreadable, "\ud800", 5, 0, ["a"]):
+            with self.subTest(body=value):
+                response = self.client.post(self.search_url, {"token": value}, content_type="application/json")
+                self.assertEqual(response.status_code, 400)
+
+
+class STACFilterTests(TestCase):
+    """A filter narrows the answer or is refused by name; none is dropped, answering with everything (#1082).
+
+    Three Items a month apart, each in a collection of its own: Kenya's, and one on either side of 180 degrees.
+    """
+
+    BOUNDS = {"kenya": [33, -5, 42, 5], "fiji": [175, -20, 179, -10], "samoa": [-175, -15, -171, -10]}
+    IDS = {"kenya": "20260401T000000Z", "fiji": "20260501T000000Z", "samoa": "20260601T000000Z"}
+    ALL = ["fiji", "kenya", "samoa"]
+    KENYA_RING = [[34, -1], [40, -1], [40, 1], [34, 1], [34, -1]]
+    PACIFIC_RING = [[-150, -1], [-140, -1], [-140, 1], [-150, 1], [-150, -1]]
+
+    @classmethod
+    def setUpTestData(cls):
+        catalog = Catalog.objects.create(
+            organisation=make_organisation(), name="Rain", slug="rain", file_format="geotiff"
+        )
+        unit, _ = Unit.objects.get_or_create(name="Metre", defaults={"symbol": "m"})
+        for month, (slug, bounds) in enumerate(cls.BOUNDS.items(), start=4):
+            collection = Collection.objects.create(
+                catalog=catalog, name=slug, slug=slug, visibility=Collection.Visibility.PUBLIC
+            )
+            variable = Variable.objects.create(
+                collection=collection, slug="total", name="total", source_unit=unit, unit=unit, value_min=0, value_max=9
+            )
+            item = Item.objects.create(collection=collection, time=datetime(2026, month, 1, tzinfo=UTC), bounds=bounds)
+            Asset.objects.create(item=item, variable=variable, href=f"{slug}.tif", format=Asset.Format.COG)
+
+    def setUp(self):
+        dial_org(self.client)
+        self.search_url = reverse("stac:search")
+        self.items_url = reverse("stac:items", args=["rain", "kenya", "total"])
+
+    def _get(self, **params):
+        return self.client.get(self.search_url, params)
+
+    def _items(self, **params):
+        """The items of Kenya's variable."""
+        return self.client.get(self.items_url, params)
+
+    def _post(self, body):
+        return self.client.post(self.search_url, json.dumps(body), content_type="application/json")
+
+    def _found(self, response):
+        self.assertEqual(response.status_code, 200, response.content)
+        page = response.json()
+        self.assertEqual(page["numberMatched"], len(page["features"]))
+        return sorted(feature["collection"].split("/")[1] for feature in page["features"])
+
+    def _assert_refused(self, response, name):
+        self.assertEqual(response.status_code, 400, response.content)
+        self.assertIn(f"`{name}`", response.json()["detail"])
+
+    # -- ids and collections ---------------------------------------------------------------------------------------
+
+    def test_ids_by_get_are_separated_by_commas_or_repeated(self):
+        two = [self.IDS["kenya"], self.IDS["fiji"]]
+        self.assertEqual(self._found(self._get(ids=",".join(two))), ["fiji", "kenya"])
+        self.assertEqual(self._found(self._get(ids=two)), ["fiji", "kenya"])
+
+    def test_ids_naming_no_item_find_nothing(self):
+        for value in ("garbage", "20260402T000000Z", "20261301T000000Z", "garbage,rubbish", ","):
+            with self.subTest(value):
+                self.assertEqual(self._found(self._get(ids=value)), [])
+                self.assertEqual(self._found(self._items(ids=value)), [])
+                self.assertEqual(self._found(self._post({"ids": value.split(",")})), [])
+
+    def test_a_blank_list_of_ids_in_an_address_is_not_asked(self):
+        for name in ("ids", "collections"):
+            with self.subTest(name):
+                self.assertEqual(self._found(self._get(**{name: ""})), self.ALL)
+                self.assertEqual(self._found(self._items(**{name: ""})), ["kenya"])
+
+    def test_a_variables_items_are_narrowed_by_ids(self):
+        self.assertEqual(self._found(self._items(ids=f"{self.IDS['kenya']},garbage")), ["kenya"])
+        self.assertEqual(self._found(self._items(ids=self.IDS["fiji"])), [])
+
+    def test_collections_by_get_are_separated_by_commas_or_repeated(self):
+        two = ["rain/kenya/total", "rain/fiji/total"]
+        self.assertEqual(self._found(self._get(collections=",".join(two))), ["fiji", "kenya"])
+        self.assertEqual(self._found(self._get(collections=two)), ["fiji", "kenya"])
+        self.assertEqual(self._found(self._get(collections="rain/kenya/total,rain/nope/total")), ["kenya"])
+
+    # -- datetime --------------------------------------------------------------------------------------------------
+
+    def test_a_datetime_is_an_instant_or_a_range(self):
+        for value, expected in (
+            ("2026-05-01T00:00:00Z", ["fiji"]),
+            ("2026-05-01T00:00:00.000Z", ["fiji"]),
+            ("2026-05-01t00:00:00z", ["fiji"]),
+            ("2026-05-01T03:00:00+03:00", ["fiji"]),
+            ("2026-05-01", ["fiji"]),
+            ("2026-04-15T00:00:00Z/2026-05-15T00:00:00Z", ["fiji"]),
+            ("2026-04-15T00:00:00Z/..", ["fiji", "samoa"]),
+            ("/2026-05-01T00:00:00Z", ["fiji", "kenya"]),
+        ):
+            with self.subTest(value):
+                self.assertEqual(self._found(self._get(datetime=value)), expected)
+                self.assertEqual(self._found(self._post({"datetime": value})), expected)
+
+    def test_a_day_with_no_time_is_the_whole_of_that_day(self):
+        kenya = Item.objects.get(collection__slug="kenya")
+        Item.objects.filter(pk=kenya.pk).update(time=datetime(2026, 4, 1, 23, 59, 59, tzinfo=UTC))
+        for value, expected in (
+            ("2026-04-01", ["kenya"]),
+            ("2026-04-01/2026-04-01", ["kenya"]),
+            ("../2026-04-01", ["kenya"]),
+            ("2026-04-01/..", self.ALL),
+            ("2026-03-31", []),
+            ("2026-04-02", []),
+            ("../2026-03-31", []),
+            ("2026-04-02/..", ["fiji", "samoa"]),
+            ("2026-04-01T00:00:00Z", []),
+            ("../2026-04-01T00:00:00Z", []),
+            ("../2026-04-01T23:59:59Z", ["kenya"]),
+        ):
+            with self.subTest(value):
+                self.assertEqual(self._found(self._get(datetime=value)), expected)
+                self.assertEqual(self._found(self._post({"datetime": value})), expected)
+                self.assertEqual(self._found(self._items(datetime=value)), [c for c in expected if c == "kenya"])
+
+    def test_a_datetime_that_cannot_be_read_is_refused(self):
+        unreadable = (
+            "2026",
+            "2026-05",
+            "2026-13",
+            "2026-02-30T00:00:00Z",
+            "2026-05-01T00:00:00 00:00",
+            "0001-01-01T00:00:00+23:00",
+            "yesterday",
+            "2026-05/2026-06",
+            "2026-05-01T00:00:00Z/soon",
+            "2026-05-01/2026-06-01/2026-07-01",
+        )
+        for value in unreadable:
+            with self.subTest(value):
+                self._assert_refused(self._get(datetime=value), "datetime")
+                self._assert_refused(self.client.get(self.items_url, {"datetime": value}), "datetime")
+                self._assert_refused(self._post({"datetime": value}), "datetime")
+        for value in (5, 0, False, ["2026-05-01T00:00:00Z"], {"a": 1}, "\ud800"):
+            with self.subTest(body=value):
+                self._assert_refused(self._post({"datetime": value}), "datetime")
+
+    # -- bbox ------------------------------------------------------------------------------------------------------
+
+    def test_a_bbox_of_six_numbers_is_read_without_its_heights(self):
+        for box, expected in (([30, -10, 0, 45, 10, 100], ["kenya"]), ([-150, -10, 0, -140, 10, 100], [])):
+            with self.subTest(box):
+                self.assertEqual(self._found(self._get(bbox=",".join(map(str, box)))), expected)
+                self.assertEqual(self._found(self._post({"bbox": box})), expected)
+
+    def test_a_bbox_whose_west_is_past_its_east_crosses_180(self):
+        for box, expected in (
+            ([170, -20, -170, 0], ["fiji", "samoa"]),
+            ([170, -20, 0, -170, 0, 100], ["fiji", "samoa"]),
+            ([178, -20, -178, 0], ["fiji"]),
+            ([170, 0, -170, 20], []),
+            ([170, -20, 180, 0], ["fiji"]),
+        ):
+            with self.subTest(box):
+                self.assertEqual(self._found(self._get(bbox=",".join(map(str, box)))), expected)
+                self.assertEqual(self._found(self._post({"bbox": box})), expected)
+        items = {"bbox": "170,-20,-170,0"}
+        for slug, matched in (("fiji", 1), ("samoa", 1), ("kenya", 0)):
+            with self.subTest(slug):
+                page = self.client.get(reverse("stac:items", args=["rain", slug, "total"]), items).json()
+                self.assertEqual(page["numberMatched"], matched)
+
+    def test_a_bbox_that_cannot_be_read_is_refused(self):
+        for value in ("1,2,3", "1,2,3,4,5", "a,b,c,d", "1,2,,4", "nan,0,1,1", "0,0,inf,1", "0,10,10,0", "[0,0,1,1]"):
+            with self.subTest(value):
+                self._assert_refused(self._get(bbox=value), "bbox")
+                self._assert_refused(self.client.get(self.items_url, {"bbox": value}), "bbox")
+                self._assert_refused(self._post({"bbox": value}), "bbox")
+        for value in (5, 0, [1, 2, 3], [[0, 0], [1, 1]], [0, 0, None, 1], [0, 0, 10**400, 1], {"west": 0}):
+            with self.subTest(body=value):
+                self._assert_refused(self._post({"bbox": value}), "bbox")
+
+    # -- intersects ------------------------------------------------------------------------------------------------
+
+    def test_intersects_is_read_by_get_and_by_post(self):
+        for geometry, expected in (
+            ({"type": "Point", "coordinates": [37, 1]}, ["kenya"]),
+            ({"type": "Point", "coordinates": [37, 1, 1600]}, ["kenya"]),
+            ({"type": "Point", "coordinates": [-145, 0]}, []),
+            ({"type": "Polygon", "coordinates": [self.KENYA_RING]}, ["kenya"]),
+            ({"type": "Polygon", "coordinates": [self.PACIFIC_RING]}, []),
+        ):
+            with self.subTest(geometry):
+                self.assertEqual(self._found(self._get(intersects=json.dumps(geometry))), expected)
+                self.assertEqual(self._found(self._post({"intersects": geometry})), expected)
+                self.assertEqual(self._found(self._items(intersects=json.dumps(geometry))), expected)
+
+    def test_an_intersects_that_cannot_be_read_or_is_not_supported_is_refused(self):
+        for geometry in (
+            {"type": "MultiPolygon", "coordinates": [[self.PACIFIC_RING]]},
+            {"type": "LineString", "coordinates": self.KENYA_RING},
+            {"type": "Feature", "geometry": {"type": "Point", "coordinates": [37, 1]}},
+            {"type": ["Point"], "coordinates": [37, 1]},
+            {"type": "Polygon"},
+            {"type": "Polygon", "coordinates": []},
+            {"type": "Polygon", "coordinates": [[]]},
+            {"type": "Polygon", "coordinates": [[37, 1], [38, 2]]},
+            {"type": "Polygon", "coordinates": 5},
+            {"type": "Point", "coordinates": []},
+            {"type": "Point", "coordinates": [37]},
+            {"type": "Point", "coordinates": ["a", "b"]},
+            {"type": "Point", "coordinates": None},
+            {},
+            [],
+            5,
+        ):
+            with self.subTest(geometry):
+                self._assert_refused(self._get(intersects=json.dumps(geometry)), "intersects")
+                self._assert_refused(self._post({"intersects": geometry}), "intersects")
+                self._assert_refused(self._items(intersects=json.dumps(geometry)), "intersects")
+        self._assert_refused(self._get(intersects="POINT(37 1)"), "intersects")
+        endless = '{"intersects": {"type": "Point", "coordinates": [1e999, 0]}}'
+        self._assert_refused(self.client.post(self.search_url, endless, content_type="application/json"), "intersects")
+
+    # -- the body --------------------------------------------------------------------------------------------------
+
+    def test_a_body_that_is_no_object_is_refused(self):
+        for body in ([], [{"limit": 1}], "text", 5, None):
+            with self.subTest(body):
+                self.assertEqual(self._post(body).status_code, 400)
+
+    def test_ids_and_collections_that_are_not_lists_of_text_are_refused(self):
+        for name in ("ids", "collections"):
+            for value in ([1], [None], [["a"]], "a", 5, 0, {"a": 1}, ["\ud800"], ["\x00"]):
+                with self.subTest(name, value=value):
+                    self._assert_refused(self._post({name: value}), name)
+            self._assert_refused(self._get(**{name: "\x00"}), name)
+
+    def test_a_limit_that_is_no_number_is_refused(self):
+        for value in ("many", "1.5"):
+            with self.subTest(value):
+                self._assert_refused(self._get(limit=value), "limit")
+                self._assert_refused(self.client.get(self.items_url, {"limit": value}), "limit")
+        for body in ('{"limit": 1e999}', '{"limit": "many"}', '{"limit": [1]}'):
+            with self.subTest(body):
+                response = self.client.post(self.search_url, body, content_type="application/json")
+                self._assert_refused(response, "limit")
+
+    # -- what is not supported -------------------------------------------------------------------------------------
+
+    def test_a_filter_is_refused(self):
+        self._assert_refused(self._get(**{"filter": "id = 'nope'", "filter-lang": "cql2-text"}), "filter")
+        self._assert_refused(self.client.get(self.items_url, {"filter": "id = 'nope'"}), "filter")
+        expression = {"op": "=", "args": [{"property": "id"}, "nope"]}
+        self._assert_refused(self._post({"filter": expression, "filter-lang": "cql2-json"}), "filter")
+
+    def test_a_query_is_refused(self):
+        self._assert_refused(self._get(query='{"id": {"eq": "nope"}}'), "query")
+        self._assert_refused(self._items(query='{"id": {"eq": "nope"}}'), "query")
+        self._assert_refused(self._post({"query": {"id": {"eq": "nope"}}}), "query")
+
+    def test_no_document_claims_the_filter_extension(self):
+        for name in ("stac:conformance", "stac:landing"):
+            with self.subTest(name):
+                classes = self.client.get(reverse(name)).json()["conformsTo"]
+                self.assertIn("https://api.stacspec.org/v1.0.0/item-search", classes)
+                self.assertEqual([uri for uri in classes if "filter" in uri], [])
+
+    def test_what_clients_send_unasked_is_not_refused(self):
+        """Parameters left empty, and those of extensions that would not narrow the answer, change nothing."""
+        for params in (
+            {"datetime": "", "bbox": "", "intersects": "", "limit": "", "token": "", "filter": "", "query": ""},
+            {"filter-lang": "cql2-text", "sortby": "-properties.datetime", "fields": "id", "limit": "100"},
+            {"limit": "5000"},
+        ):
+            with self.subTest(params):
+                self.assertEqual(self._found(self._get(**params)), self.ALL)
+                self.assertEqual(self._found(self.client.get(self.items_url, params)), ["kenya"])
+        names = ("collections", "ids", "bbox", "datetime", "intersects", "limit", "token", "filter", "query")
+        for body in (
+            {},
+            dict.fromkeys(names),
+            dict.fromkeys(names, ""),
+            {"collections": [], "ids": [], "bbox": [], "filter": {}},
+            {"filter-lang": "cql2-json", "sortby": [{"field": "id", "direction": "asc"}], "fields": {}, "query": {}},
+        ):
+            with self.subTest(body):
+                self.assertEqual(self._found(self._post(body)), self.ALL)
+        self.assertEqual(self._found(self.client.post(self.search_url, content_type="application/json")), self.ALL)
+
+
+class STACLinksTests(TestCase):
+    """An id or a link served leads to what it names (#1082).
+
+    Two catalogs, each with a forecast of rain and wind: rain has no step 0, as a run's total has none.
+    """
+
+    RUN = datetime(2026, 3, 1, tzinfo=UTC)
+    STEP_0, STEP_6 = STEPS = ("20260301T000000Z_20260301T000000Z", "20260301T000000Z_20260301T060000Z")
+    #: Every Feature a search of everything finds.
+    ALL = [
+        ("gfs/forecast/rain", STEP_6),
+        ("gfs/forecast/wind", STEP_0),
+        ("gfs/forecast/wind", STEP_6),
+        ("icon/forecast/rain", STEP_6),
+        ("icon/forecast/wind", STEP_0),
+        ("icon/forecast/wind", STEP_6),
+    ]
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.organisation = make_organisation()
+        cls.unit, _ = Unit.objects.get_or_create(name="Metre", defaults={"symbol": "m"})
+        for slug in ("gfs", "icon"):
+            cls._make_forecast(slug)
+
+    @classmethod
+    def _make_forecast(cls, slug, organisation=None, **collection):
+        catalog = Catalog.objects.create(
+            organisation=organisation or cls.organisation, name=slug, slug=slug, file_format="grib2"
+        )
+        collection = Collection.objects.create(
+            catalog=catalog,
+            name="Forecast",
+            slug="forecast",
+            **{"visibility": Collection.Visibility.PUBLIC, "is_forecast": True, **collection},
+        )
+        variables = [cls._make_variable(collection, name) for name in ("rain", "wind")]
+        for hours in (0, 6):
+            item = Item.objects.create(
+                collection=collection, time=cls.RUN + timedelta(hours=hours), reference_time=cls.RUN
+            )
+            for variable in variables if hours else variables[1:]:
+                cls._hold(item, variable)
+        collection.recalculate_extent()
+        return collection
+
+    @classmethod
+    def _make_variable(cls, collection, slug, **fields):
+        return Variable.objects.create(
+            collection=collection,
+            slug=slug,
+            name=slug,
+            source_unit=cls.unit,
+            unit=cls.unit,
+            value_min=0,
+            value_max=9,
+            **fields,
+        )
+
+    @staticmethod
+    def _hold(item, variable, asset_format=Asset.Format.COG):
+        return Asset.objects.create(
+            item=item, variable=variable, href=f"{variable.pk}/{item.pk}.{asset_format}", format=asset_format
+        )
+
+    def setUp(self):
+        dial_org(self.client)
+
+    def _search(self, *collections, **params):
+        response = self.client.get(reverse("stac:search"), {"collections": collections, **params})
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json()
+
+    def _found(self, *collections, **params):
+        page = self._search(*collections, **params)
+        self.assertEqual(page["numberMatched"], len(page["features"]))
+        self.assertEqual(page["context"]["matched"], len(page["features"]))
+        return sorted((feature["collection"], feature["id"]) for feature in page["features"])
+
+    # -- a search's Features (bug 18) ------------------------------------------------------------------------------
+
+    def test_a_search_gives_a_feature_for_each_variable_an_item_holds(self):
+        self.assertEqual(self._found(), self.ALL)
+        self.assertEqual(self._found("gfs/forecast/rain", "icon/forecast/wind"), [self.ALL[0], *self.ALL[-2:]])
+
+    def test_each_feature_carries_its_own_variables_assets_only(self):
+        for feature in self._search()["features"]:
+            variable = feature["collection"].split("/")[-1]
+            with self.subTest(feature["collection"]):
+                self.assertEqual(set(feature["assets"]), {f"{variable}_cog", "thumbnail", f"{variable}_visual"})
+                self.assertTrue(feature["properties"]["title"].startswith(f"{variable} (Ref "))
+
+    def test_a_variable_an_item_holds_in_two_formats_is_one_feature(self):
+        item = Item.objects.get(collection__catalog__slug="gfs", time=self.RUN)
+        self._hold(item, Variable.objects.get(collection=item.collection, slug="wind"), Asset.Format.GEOTIFF)
+
+        self.assertEqual(self._found(), self.ALL)
+
+    def test_a_searchs_pages_give_every_feature_once(self):
+        for limit in range(1, len(self.ALL) + 1):
+            with self.subTest(limit=limit):
+                features, url = [], f"{reverse('stac:search')}?limit={limit}"
+                while url:
+                    self.assertLess(len(features), len(self.ALL))
+                    page = self.client.get(url).json()
+                    self.assertEqual(page["numberMatched"], len(self.ALL))
+                    features += [(feature["collection"], feature["id"]) for feature in page["features"]]
+                    url = next((link["href"] for link in page["links"] if link["rel"] == "next"), None)
+                self.assertEqual(sorted(features), self.ALL)
+
+    def test_items_that_lose_their_rows_while_a_page_is_read_do_not_end_the_walk(self):
+        # The two newest Items have no row, as if their assets went after the page's Items were chosen.
+        collection = Collection.objects.get(catalog__slug="gfs")
+        for days in (1, 2):
+            Item.objects.create(collection=collection, time=self.RUN + timedelta(days=days), reference_time=self.RUN)
+        # One row to each other Item, so that these leave the page short.
+        rows = Item.objects.filter(assets__variable__slug="wind").annotate(variable_pk=F("assets__variable"))
+        self.assertEqual(rows.count(), 4)
+
+        found, token = [], None
+        while True:
+            page = paginate(rows, limit=1, token=token, key=FEATURE_KEY, items=Item.objects.all())
+            found += [(row.pk, row.variable_pk) for row in page.rows]
+            token = page.next_token
+            if token is None:
+                break
+
+        self.assertCountEqual(found, rows.values_list("pk", "variable_pk"))
+
+    def test_more_features_and_variables_make_no_more_queries(self):
+        def queries(url):
+            with CaptureQueriesContext(connection) as captured:
+                self.assertEqual(self.client.get(url).status_code, 200)
+            return len(captured)
+
+        collection = Collection.objects.get(catalog__slug="gfs")
+        # A vector's files are restricted when those of its u or v are, which its siblings say.
+        vector = self._make_variable(
+            collection,
+            "gust",
+            transform_type="vector_magnitude",
+            sources=[("u_component", {"source_name": "u"}), ("v_component", {"source_name": "v"})],
+        )
+        item = Item.objects.create(collection=collection, time=self.RUN + timedelta(days=1), reference_time=self.RUN)
+        self._hold(item, vector)
+        urls = [reverse("stac:search"), reverse("stac:items", args=["gfs", "forecast", "gust"]) + "?include_past=true"]
+        before = [queries(url) for url in urls]
+        for n in range(5):
+            item = Item.objects.create(
+                collection=collection, time=self.RUN + timedelta(days=2 + n), reference_time=self.RUN
+            )
+            self._hold(item, vector)
+            self._hold(item, self._make_variable(collection, f"more-{n}"))
+
+        self.assertEqual([queries(url) for url in urls], before)
+
+    # -- ids (bugs 19 and 24) --------------------------------------------------------------------------------------
+
+    def test_a_collection_is_named_by_its_catalog_too(self):
+        for catalog in ("gfs", "icon"):
+            listed = self.client.get(reverse("stac:collection-list", args=[catalog])).json()["collections"]
+            detail = self.client.get(reverse("stac:collection-detail", args=[catalog, "forecast", "rain"])).json()
+            items = self.client.get(reverse("stac:items", args=[catalog, "forecast", "rain"]), {"include_past": "true"})
+            with self.subTest(catalog):
+                self.assertEqual({one["id"] for one in listed}, {f"{catalog}/forecast/{v}" for v in ("rain", "wind")})
+                self.assertEqual(detail["id"], f"{catalog}/forecast/rain")
+                self.assertEqual({one["collection"] for one in items.json()["features"]}, {detail["id"]})
+
+    def test_the_queryables_name_a_catalogs_collections_by_their_ids(self):
+        body = self.client.get(reverse("stac:catalog-queryables", args=["gfs"])).json()
+        self.assertCountEqual(body["properties"]["collection"]["enum"], ["gfs/forecast/rain", "gfs/forecast/wind"])
+
+    def test_every_id_listed_can_be_searched(self):
+        found = {
+            collection["id"]: self._found(collection["id"])
+            for url in (
+                reverse("stac:catalog-list"),
+                *(reverse("stac:collection-list", args=[catalog]) for catalog in ("gfs", "icon")),
+            )
+            for collection in self.client.get(url).json()["collections"]
+        }
+        self.assertEqual(
+            found,
+            {
+                **{catalog: [one for one in self.ALL if one[0].startswith(catalog)] for catalog in ("gfs", "icon")},
+                **{
+                    f"{catalog}/forecast/{variable}": [
+                        one for one in self.ALL if one[0] == f"{catalog}/forecast/{variable}"
+                    ]
+                    for catalog in ("gfs", "icon")
+                    for variable in ("rain", "wind")
+                },
+            },
+        )
+
+    def test_the_older_ids_are_still_read(self):
+        self.assertEqual(self._found("forecast/rain"), [one for one in self.ALL if one[0].endswith("rain")])
+        self.assertEqual(self._found("gfs/rain"), self.ALL[:1])
+        self.assertEqual(self._found("rain"), [one for one in self.ALL if one[0].endswith("rain")])
+
+    def test_an_id_that_names_a_catalog_and_a_variable_is_the_catalogs(self):
+        collection = Collection.objects.get(catalog__slug="icon")
+        named = self._make_variable(collection, "gfs")
+        self._hold(Item.objects.filter(collection=collection).first(), named)
+
+        self.assertEqual(self._found("gfs"), self.ALL[:3])
+        # The catalog is still listed when it has nothing to show, so its id is not read as the variable's.
+        Collection.objects.filter(catalog__slug="gfs").update(visibility=Collection.Visibility.PRIVATE)
+        self.assertEqual(self._found("gfs"), [])
+
+    def test_no_id_reaches_what_the_caller_may_not_see(self):
+        self._make_forecast("ecmwf", visibility=Collection.Visibility.PRIVATE)
+        self._make_forecast("raw", visibility=Collection.Visibility.INTERNAL)
+        self._make_forecast("uganda", organisation=make_organisation("uganda"))
+        for name in ("ecmwf", "raw", "uganda"):
+            for collection_id in (name, f"{name}/rain", f"{name}/forecast/rain"):
+                with self.subTest(collection_id):
+                    self.assertEqual(self._found(collection_id), [])
+        for collection_id in ("rain", "forecast/rain"):
+            with self.subTest(collection_id):
+                self.assertEqual(self._found(collection_id), [one for one in self.ALL if one[0].endswith("rain")])
+        self.assertEqual(self._found(), self.ALL)
+
+    def test_a_members_search_by_catalog_finds_its_private_items(self):
+        self._make_forecast("ecmwf", visibility=Collection.Visibility.PRIVATE)
+        user = get_user_model().objects.create_user("wanjiru", password="pw")
+        join_org(user, self.organisation.slug)
+        self.client.force_login(user)
+
+        self.assertEqual(len(self._found("ecmwf")), 3)
+
+    # -- items a variable is in (bug 20) ---------------------------------------------------------------------------
+
+    def test_a_variables_items_are_those_that_hold_it(self):
+        for variable, steps in (("rain", self.STEPS[1:]), ("wind", self.STEPS)):
+            url = reverse("stac:items", args=["gfs", "forecast", variable])
+            page = self.client.get(url, {"include_past": "true"}).json()
+            with self.subTest(variable):
+                self.assertEqual(sorted(feature["id"] for feature in page["features"]), list(steps))
+                self.assertEqual(page["numberMatched"], len(steps))
+                self.assertEqual(page["context"]["matched"], len(steps))
+
+    def test_a_collections_interval_is_that_of_the_items_that_hold_it(self):
+        first, last = "2026-03-01T00:00:00+00:00", "2026-03-01T06:00:00+00:00"
+        never = self._make_variable(Collection.objects.get(catalog__slug="gfs"), "never")
+        listed = self.client.get(reverse("stac:collection-list", args=["gfs"])).json()["collections"]
+        intervals = {one["id"].split("/")[-1]: one["extent"]["temporal"]["interval"] for one in listed}
+        self.assertEqual(intervals, {"rain": [[last, last]], "wind": [[first, last]], never.slug: [[None, None]]})
+        detail = self.client.get(reverse("stac:collection-detail", args=["gfs", "forecast", "rain"])).json()
+        self.assertEqual(detail["extent"]["temporal"]["interval"], [[last, last]])
+
+    # -- past items (bug 22) ---------------------------------------------------------------------------------------
+
+    def test_a_past_item_is_served_by_its_id_while_it_exists_and_stays_out_of_the_list(self):
+        Collection.objects.update(retain_past_forecasts=False)
+        items = reverse("stac:items", args=["gfs", "forecast", "wind"])
+
+        self.assertEqual(self.client.get(items).json()["features"], [])
+        for feature in self.client.get(items, {"include_past": "true"}).json()["features"]:
+            address = next(link["href"] for link in feature["links"] if link["rel"] == "self")
+            response = self.client.get(address)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response.json(), feature)
+        Item.objects.all().delete()
+        self.assertEqual(self.client.get(f"{items}{self.STEPS[0]}/").status_code, 404)
+
+    # -- links -----------------------------------------------------------------------------------------------------
+
+    def test_the_landing_page_links_the_api_description(self):
+        links = self.client.get(reverse("stac:landing")).json()["links"]
+        link = next(link for link in links if link["rel"] == "service-desc")
+        response = self.client.get(link["href"])
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Content-Type"], link["type"])
+        self.assertEqual(response.json()["openapi"], "3.0.3")
+        for path in response.json()["paths"]:
+            with self.subTest(path):
+                resolve("/api/stac" + path.replace("{", "").replace("}", ""))
+
+    def test_the_api_description_is_json_to_whoever_asks(self):
+        browser = "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8"
+        described = "application/vnd.oai.openapi+json;version=3.0"
+        for accept in (described, "application/vnd.oai.openapi+json", "application/json", browser, "*/*"):
+            with self.subTest(accept):
+                response = self.client.get(reverse("stac:openapi"), headers={"accept": accept})
+                self.assertEqual(response.status_code, 200)
+                self.assertEqual(response["Content-Type"], described)
+                self.assertEqual(json.loads(response.content)["openapi"], "3.0.3")
+
+    def test_an_edr_collection_links_the_stac_collection_of_each_active_variable(self):
+        self._make_variable(Collection.objects.get(catalog__slug="gfs"), "off", is_active=False)
+        links = self.client.get(reverse("edr:collection-detail", args=["gfs.forecast"])).json()["links"]
+
+        self.assertNotIn("canonical", [link["rel"] for link in links])
+        related = [link["href"] for link in links if link["rel"] == "related" and "/api/stac/" in link["href"]]
+        self.assertCountEqual(
+            [self.client.get(href).json()["id"] for href in related], ["gfs/forecast/rain", "gfs/forecast/wind"]
+        )
+
+    def test_no_link_is_a_404(self):
+        """Every link to this API, asked for in the type it states and followed for as long as they lead on."""
+        Collection.objects.filter(catalog__slug="gfs").update(retain_past_forecasts=False)
+        self._make_forecast("ecmwf", visibility=Collection.Visibility.PRIVATE)
+        self._make_variable(Collection.objects.get(catalog__slug="gfs"), "off", is_active=False)
+        waiting = [
+            {"href": reverse("stac:landing")},
+            {"href": reverse("edr:landing")},
+            {"href": f"{reverse('stac:search')}?limit=1"},
+            {"href": f"{reverse('stac:items', args=['gfs', 'forecast', 'wind'])}?include_past=true&limit=1"},
+            {"href": reverse("stac:search"), "method": "POST", "body": {"limit": 1}},
+        ]
+        followed, visited = set(), set()
+        while waiting:
+            link = waiting.pop()
+            method, href, body = link.get("method", "GET"), link["href"], link.get("body", {})
+            path = urlsplit(href).path
+            accept = {"headers": {"accept": link["type"]}} if "type" in link else {}
+            key = (method, href, link.get("type"), json.dumps(body, sort_keys=True))
+            if key in followed or not path.startswith("/api/"):
+                continue
+            followed.add(key)
+            with self.subTest(method, href=href, rel=link.get("rel")):
+                response = (
+                    self.client.post(href, body, content_type="application/json", **accept)
+                    if method == "POST"
+                    else self.client.get(href, **accept)
+                )
+                self.assertEqual(response.status_code, 200)
+            if response.status_code != 200:
+                continue
+            visited.add(resolve(path).view_name)
+            waiting += self._links_in(response.json())
+        self.assertLessEqual(
+            {
+                *(f"stac:{name}" for name in ("landing", "conformance", "openapi", "search", "catalog-list")),
+                *(f"stac:{name}" for name in ("catalog-detail", "collection-detail", "items", "item-detail")),
+                *(f"edr:{name}" for name in ("landing", "conformance", "collection-list", "collection-detail")),
+                "run-list",
+            },
+            visited,
+        )
+
+    def _links_in(self, document):
+        """The links of a document and of every one it holds: a list's collections, a page's features."""
+        if isinstance(document, list):
+            return [link for one in document for link in self._links_in(one)]
+        if not isinstance(document, dict):
+            return []
+        links = document.get("links")
+        links = links if isinstance(links, list) else []
+        return [*links, *(link for name, one in document.items() if name != "links" for link in self._links_in(one))]

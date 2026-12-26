@@ -40,6 +40,15 @@ and its tighter ``limit``. A run holding none of it is listed with an empty list
 dropped; completeness stays the run's, never the variable's. A slug that is not an
 active variable of the collection is a 400, so a typo never reads as "no data yet".
 
+**A variable's data versions.** With ``variable``, each run also has ``data_versions``:
+for each of its ``valid_times``, in the same place, which data that step holds (#1080).
+A client that writes its own texture addresses puts it in ``v=`` after the variable's
+render token, ``{render token}-{data version}``, and joins u's and v's with a dot for the
+vector texture. The tile server lets caches keep a texture only under such a ``v``
+(ADR 0021); one with the render token alone draws the same picture, kept nowhere. Data
+that is corrected gets another version, so the response is ``no-store``: kept, it would
+name the one before.
+
 **Visibility is the collection's.** The collection is resolved through
 ``Collection.objects.visible_to`` under the active organisation, so a collection the
 caller may not see is a 404, never an empty list.
@@ -47,13 +56,15 @@ caller may not see is a 404, never an empty list.
 
 from datetime import datetime
 
-from django.utils.dateparse import parse_datetime
+from drf_spectacular.utils import OpenApiParameter, extend_schema
+from rest_framework import serializers
 from rest_framework.renderers import JSONRenderer
 from rest_framework.request import Request
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
 from georiva.core.models import Collection, Item, Variable
+from georiva.core.utils import parse_time
 from georiva.ingestion.models import RunIngestion
 from georiva.organisations.access import get_org_object_or_404
 
@@ -89,7 +100,48 @@ def _wants_valid_times(request: Request) -> bool:
     return (request.query_params.get("valid_times") or "").strip().lower() in TRUE_VALUES
 
 
-def serialize_run(run: RunIngestion, valid_times: dict[datetime, list[str]] | None = None) -> dict:
+class RunSerializer(serializers.Serializer):
+    """One run, for the OpenAPI description; :func:`serialize_run` writes it."""
+
+    reference_time = serializers.DateTimeField()
+    complete = serializers.BooleanField(help_text="The run is closed. A late file makes it false again.")
+    status = serializers.ChoiceField(choices=RunIngestion.Status.choices)
+    revision = serializers.IntegerField()
+    version = serializers.IntegerField()
+    closed_by = serializers.ChoiceField(choices=RunIngestion.Closer.choices, allow_null=True)
+    closed_at = serializers.DateTimeField(allow_null=True)
+    file_count = serializers.IntegerField()
+    expected_file_count = serializers.IntegerField(allow_null=True)
+    last_file_at = serializers.DateTimeField(allow_null=True)
+    valid_times = serializers.ListField(
+        child=serializers.DateTimeField(),
+        required=False,
+        help_text="Oldest first. Only with `valid_times` or `variable`.",
+    )
+    data_versions = serializers.ListField(
+        child=serializers.CharField(),
+        required=False,
+        help_text=(
+            "Only with `variable`: which data each of `valid_times` holds, in the same order. A texture address "
+            "carries it as `v={render token}-{data version}`, which lets caches keep the texture. "
+            "It changes when the data is corrected."
+        ),
+    )
+
+
+class RunListSerializer(serializers.Serializer):
+    catalog = serializers.CharField()
+    collection = serializers.CharField()
+    latest_complete = RunSerializer(allow_null=True)
+    runs = RunSerializer(many=True)
+
+
+def serialize_run(
+    run: RunIngestion,
+    valid_times: dict[datetime, list[str]] | None = None,
+    drawn_steps: dict[datetime, dict[str, str]] | None = None,
+) -> dict:
+    """``drawn_steps`` is one variable's steps, each with its data version, in place of the run's ``valid_times``."""
     data = {
         "reference_time": run.reference_time.isoformat(),
         "complete": run.is_complete,
@@ -104,6 +156,10 @@ def serialize_run(run: RunIngestion, valid_times: dict[datetime, list[str]] | No
     }
     if valid_times is not None:
         data["valid_times"] = valid_times.get(run.reference_time, [])
+    if drawn_steps is not None:
+        steps = drawn_steps.get(run.reference_time, {})
+        data["valid_times"] = list(steps)
+        data["data_versions"] = list(steps.values())
     return data
 
 
@@ -112,6 +168,23 @@ class RunListView(APIView):
 
     renderer_classes = [JSONRenderer]
 
+    @extend_schema(
+        parameters=[
+            OpenApiParameter("limit", int, description="Runs listed: 20, at most 200, or 20 with valid times."),
+            OpenApiParameter("closed_by", str, description="Narrow `latest_complete` to runs closed on this evidence."),
+            OpenApiParameter("reference_time", str, description="List this run only. ISO 8601."),
+            OpenApiParameter("valid_times", bool, description="Add each run's `valid_times`."),
+            OpenApiParameter(
+                "variable",
+                str,
+                description=(
+                    "A variable's slug: narrow each run's `valid_times` to the steps a map of it can show, "
+                    "and add each step's data version as `data_versions`."
+                ),
+            ),
+        ],
+        responses={200: RunListSerializer},
+    )
     def get(self, request: Request, catalog_slug: str, collection_slug: str) -> Response:
         collection = get_org_object_or_404(
             request,
@@ -137,7 +210,7 @@ class RunListView(APIView):
 
         wanted_reference_time = request.query_params.get("reference_time")
         if wanted_reference_time:
-            parsed = parse_datetime(wanted_reference_time)
+            parsed = parse_time(wanted_reference_time)
             if parsed is None:
                 return Response(
                     {"detail": f"Unparseable reference_time: {wanted_reference_time}. Expected ISO 8601."},
@@ -157,18 +230,25 @@ class RunListView(APIView):
 
         listed = list(runs.order_by("-reference_time")[: _limit(request)])
 
-        valid_times = None
+        valid_times = drawn_steps = None
         if _wants_valid_times(request):
             references = [run.reference_time for run in listed]
             if latest and latest.reference_time not in references:
                 references.append(latest.reference_time)
-            valid_times = Item.objects.valid_times_by_run(collection, references, variable=variable)
+            if variable is None:
+                valid_times = Item.objects.valid_times_by_run(collection, references)
+            else:
+                drawn_steps = Item.objects.drawn_steps_by_run(variable, references)
 
-        return Response(
+        response = Response(
             {
                 "catalog": catalog_slug,
                 "collection": collection_slug,
-                "latest_complete": serialize_run(latest, valid_times) if latest else None,
-                "runs": [serialize_run(run, valid_times) for run in listed],
+                "latest_complete": serialize_run(latest, valid_times, drawn_steps) if latest else None,
+                "runs": [serialize_run(run, valid_times, drawn_steps) for run in listed],
             }
         )
+        # Kept by a cache, it would name the data version from before a correction (#1080), and offer
+        # one caller's private runs to another: the URL carries no audience (ADR 0029).
+        response["Cache-Control"] = "no-store"
+        return response

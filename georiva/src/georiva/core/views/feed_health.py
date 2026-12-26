@@ -20,6 +20,7 @@ from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 from wagtail.admin.ui.components import Component
 
+from georiva.core import feed_permissions
 from georiva.events.failures import failures_url
 from georiva.events.registry import type_key
 from georiva.ingestion.models import Delivery, FileIngestion, FileIngestionFinished
@@ -269,5 +270,6 @@ class FeedHealthPanel(Component):
         context = super().get_context_data(parent_context)
         context["health"] = feed_health(parent_context["request"])
         context["listing_url"] = reverse("feed_list")
+        context["may_add"] = feed_permissions.may_add_any(parent_context["request"].user)
         context["failures_url"] = failures_url()
         return context

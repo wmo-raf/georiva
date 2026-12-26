@@ -345,3 +345,44 @@ class ASaveNobodyAskedNeverStartsDeletingTests(TestCase):
         self.feed.save()
 
         self.assertEqual(self.flags(), (True, False))
+
+
+class ADerivedProductsOutputIsNotTheFeedsTests(TestCase):
+    """A product's output goes in the catalog of its first input (ADR 0066 §14), which may be a push
+    feed's. Whether it is a forecast is the product's run mode's to say, not the feed's."""
+
+    def output(self, *, feed_is_forecast, **fields):
+        catalog = Catalog.objects.create(
+            organisation=make_organisation(), name="Models", slug="models", file_format="grib2"
+        )
+        self.feed = PushFeed.objects.create(
+            catalog=catalog, name="Models", valid_time_format="YYYYMMDD", is_forecast=feed_is_forecast
+        )
+        return Collection.objects.create(
+            catalog=catalog, name="Output", slug="output", derived_by="product:1", **fields
+        )
+
+    def flags(self, collection):
+        collection.refresh_from_db()
+        return collection.is_forecast, collection.retain_past_forecasts
+
+    def test_a_climatology_in_a_forecast_feeds_catalog_stays_no_forecast(self):
+        output = self.output(feed_is_forecast=True)
+        self.feed.save()
+        self.assertEqual(self.flags(output), (False, False))
+
+    def test_a_forecast_product_in_another_feeds_catalog_stays_a_forecast(self):
+        output = self.output(feed_is_forecast=False, is_forecast=True)
+        self.feed.save()
+        self.assertEqual(self.flags(output), (True, False))
+
+    def test_the_feeds_answer_on_its_past_forecasts_is_not_the_outputs(self):
+        output = self.output(feed_is_forecast=True, is_forecast=True, retain_past_forecasts=True)
+        self.feed.mark_collections(retain_past_forecasts=False)
+        self.assertEqual(self.flags(output), (True, True))
+
+    def test_a_new_collection_does_not_take_its_retention_from_an_output(self):
+        from georiva.ingestion.add_from_sample import _new_collection_fields
+
+        self.output(feed_is_forecast=True)  # Keeps no past forecasts, as every output starts.
+        self.assertTrue(_new_collection_fields(self.feed)["retain_past_forecasts"])

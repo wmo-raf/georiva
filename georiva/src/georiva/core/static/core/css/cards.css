@@ -230,6 +230,13 @@
     background: color-mix(in srgb, var(--w-color-warning-100) 16%, transparent);
     font-family: inherit;
 }
+/* What a healthy feed waits on upstream (ADR 0070): nothing is wrong, so no
+   warning tint; grey, as its marks on the strip. */
+.gr-cards-card__reason--waiting {
+    background: color-mix(in srgb, var(--w-color-surface-button-inactive) 35%, transparent);
+    color: var(--w-color-text-meta);
+    font-family: inherit;
+}
 
 /* Narrow screens keep the name, status and actions, as the tree drops its data line. */
 @media (max-width: 50em) {

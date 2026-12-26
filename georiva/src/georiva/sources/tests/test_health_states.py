@@ -334,3 +334,73 @@ class WhatTheFeedBringsInTests(TestCase):
 
         RunIngestion.objects.create(collection=self.collection, reference_time=_ago(hours=6), shortfall={"x": {}})
         self.assertIs(self.health(), Health.OK)
+
+
+class CadenceTests(TestCase):
+    """A feed is judged by how often its collections run, not by how often its
+    schedule wakes it: a wake-up with nothing due runs nothing."""
+
+    def _feed(self, *intervals, **kwargs):
+        from georiva.core.models import Collection
+        from georiva.sources.models import DataFeedCollectionLink
+
+        feed = _make_feed(interval_minutes=360, last_run_status="success", **kwargs)
+        for n, interval in enumerate(intervals):
+            collection = Collection.objects.create(catalog=feed.catalog, name=f"C{n}", slug=f"c{n}")
+            DataFeedCollectionLink.objects.create(data_feed=feed, collection=collection, interval_minutes=interval)
+        return DataFeed.objects.with_health().with_cadence().get(pk=feed.pk)
+
+    def test_the_cadence_is_the_shortest_collection_interval(self):
+        self.assertEqual(self._feed(1440, 7200, last_run_at=_ago(hours=1)).cadence_minutes, 1440)
+
+    def test_a_collection_with_no_interval_of_its_own_runs_at_the_feeds(self):
+        self.assertEqual(self._feed(1440, None, last_run_at=_ago(hours=1)).cadence_minutes, 360)
+
+    def test_a_feed_without_collections_runs_at_its_own_interval(self):
+        self.assertEqual(self._feed(last_run_at=_ago(hours=1)).cadence_minutes, 360)
+
+    def test_a_daily_feed_on_a_6_hour_wake_up_is_not_overdue_within_its_day(self):
+        feed = self._feed(1440, 1440, last_run_at=_ago(hours=20))
+
+        self.assertEqual(feed.health_rank, Health.OK.rank)
+
+    def test_a_daily_feed_is_overdue_past_twice_its_day(self):
+        feed = self._feed(1440, last_run_at=_ago(hours=49))
+
+        self.assertEqual(feed.health_rank, Health.STALE.rank)
+
+
+class CollectionDueTests(TestCase):
+    """A collection is due half a wake-up early: its last run began a little after
+    the wake-up that started it, and the wake-up one interval on must still run it."""
+
+    def _link(self, interval, last_run_ago):
+        from georiva.core.models import Collection
+        from georiva.sources.models import DataFeedCollectionLink
+
+        feed = _make_feed(interval_minutes=360, is_active=True)
+        collection = Collection.objects.create(catalog=feed.catalog, name="C", slug="c")
+        return DataFeedCollectionLink.objects.create(
+            data_feed=feed, collection=collection, interval_minutes=interval, last_run_at=_ago(**last_run_ago)
+        )
+
+    def test_a_daily_collection_is_due_at_the_wake_up_a_day_after_it_began(self):
+        # Began a few minutes after its wake-up; the next day's wake-up is a few minutes short of 24 h.
+        self.assertTrue(self._link(1440, {"hours": 23, "minutes": 55}).is_due())
+
+    def test_a_daily_collection_is_not_due_at_the_wake_up_before(self):
+        self.assertFalse(self._link(1440, {"hours": 18}).is_due())
+
+    def test_a_collection_on_the_feeds_interval_is_due_at_each_wake_up(self):
+        self.assertTrue(self._link(None, {"hours": 5, "minutes": 59, "seconds": 59}).is_due())
+
+    def test_a_collection_on_the_feeds_interval_is_not_due_between_wake_ups(self):
+        self.assertFalse(self._link(None, {"hours": 2}).is_due())
+
+    def test_a_collection_that_never_ran_is_due(self):
+        from georiva.core.models import Collection
+        from georiva.sources.models import DataFeedCollectionLink
+
+        feed = _make_feed(interval_minutes=360, is_active=True)
+        collection = Collection.objects.create(catalog=feed.catalog, name="C", slug="c")
+        self.assertTrue(DataFeedCollectionLink.objects.create(data_feed=feed, collection=collection).is_due())

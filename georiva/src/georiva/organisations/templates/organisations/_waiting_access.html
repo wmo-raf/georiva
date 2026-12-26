@@ -1,0 +1,24 @@
+{% load i18n %}
+{% comment %}
+    What a member holds as a data user, which applies again once their membership ends (ADR 0057 §4).
+    `person_url` is their page on this organisation's Download access page; leave it out on another host.
+{% endcomment %}
+{% if waiting %}
+    <p>{% trans "What they were given here as a data user will apply again:" %}</p>
+    {% if waiting.grants %}
+        <ul>
+            {% for shown in waiting.grants %}
+                <li>{{ shown.node.name }} ({{ shown.kind_label }}){% if shown.grant.group %}, {% blocktrans with group=shown.grant.group.name %}through {{ group }}{% endblocktrans %}{% endif %}</li>
+            {% endfor %}
+        </ul>
+    {% endif %}
+    {% if waiting.groups %}
+        <p>{% trans "In access groups:" %} {% for group in waiting.groups %}{{ group.name }}{% if not forloop.last %}, {% endif %}{% endfor %}</p>
+    {% endif %}
+    {% if person_url %}
+        <p>
+            {% trans "If they should not keep it, take it away first on" %}
+            <a href="{{ person_url }}">{% trans "their Download access page" %}</a>.
+        </p>
+    {% endif %}
+{% endif %}

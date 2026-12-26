@@ -61,6 +61,14 @@ def record_published(product, unit, item, assets):
     return record(ProductOutputPublished, output_summary=summary, **_snapshot(product, unit, item))
 
 
+def withdraw(product, unit, item) -> None:
+    """Delete ``item``, an output of ``product``, and record that it was withdrawn. Its files follow on commit."""
+    from georiva.core.models import Item
+
+    record_retracted(product, unit, item)
+    Item.objects.filter(pk=item.pk).delete_locked()
+
+
 def record_retracted(product, unit, item):
     """Recorded with the summary the Item was last published with: what was withdrawn."""
     from georiva.events.recording import record

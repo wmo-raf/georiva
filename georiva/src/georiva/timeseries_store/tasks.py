@@ -27,7 +27,7 @@ from django.utils import timezone
 from django_celery_beat.models import IntervalSchedule
 
 from georiva.config.celery import app
-from georiva.core.build_discipline import build_attempt, dispatch_build, stand_down, sweep_builds
+from georiva.core.build_discipline import BuildSuperseded, build_attempt, dispatch_build, stand_down, sweep_builds
 from georiva.core.build_discipline.tasks import ChainedBuildTask
 from georiva.events.tasks import ReadSideTask, SweepTask
 from georiva.utils.periodic import PeriodicSpec, register_periodic_tasks
@@ -48,8 +48,8 @@ logger = logging.getLogger(__name__)
     build_log_model="georivatimeseriesstore.TimeseriesStoreBuildLog",
 )
 def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
-    """Drop left-out Variables, backfill kept ones, then write the oldest closed run the
-    store does not hold at its revision, in one commit, and queue the next if any is left.
+    """Drop left-out Variables, backfill kept ones, then write one closed run the store
+    does not hold at its revision (``writer.next_run``), in one commit, and queue the next if any is left.
 
     One run per task: a backfill (a route switched to Full Zarr) is a chain of
     tasks, so it makes its progress run by run, shares the bookkeeping queue
@@ -60,24 +60,54 @@ def update_timeseries_store(self, store_id: int, claim: str = "") -> None:
     store = TimeseriesStore.objects.select_related("collection__catalog__organisation").filter(pk=store_id).first()
     if store is None or stand_down(store, claim):
         return
-    store.refresh_build_lock(f"{TimeseriesStore.STARTED_CLAIM_PREFIX}{self.request.id or 'unknown'}")
+    started = f"{TimeseriesStore.STARTED_CLAIM_PREFIX}{self.request.id or 'unknown'}"
+    store.refresh_build_lock(started)
     try:
         with build_attempt(TimeseriesStoreBuildLog, store) as facts:
             writer.bring_up_to_date(store, facts, at_most=1)
+    except BuildSuperseded as lost:
+        logger.warning("Timeseries store %s: this update stopped: %s", store.repo_path, lost)
+        return
     except Exception as exc:
         logger.exception("Timeseries store %s: update failed", store.repo_path)
         store.mark_failed(str(exc))
         return
+    finally:
+        delete_leavings(store)
+    if not TimeseriesStore.objects.filter(pk=store.pk).exists():
+        return  # deleted while this build wrote it
     store.refresh_from_db()
-    if store.status != TimeseriesStore.Status.BUILDING:
-        return  # BuildBlocked or BuildNoData settled it
-    store.mark_ready(size_bytes=writer.repo_size(store))
+    if not store.holds_claim(started):
+        return  # BuildBlocked or BuildNoData settled it, or a replacement holds it
+    if not store.mark_ready():
+        return
     if writer.needs_update(store):
         # The next run (or period) of a backfill, or a run that closed, a period
         # that ended or a Variable kept or left out while this build ran (its
         # dispatch found the record claimed).
         store.mark_stale()
         dispatch_update(store, claimed_by="next-run")
+    # Last, the lock let go of: nothing beats it while a large store is listed.
+    _measure(store)
+
+
+def _measure(store) -> None:
+    """Record the bytes the store's repository takes now, whatever state it is in."""
+    from . import writer
+
+    TimeseriesStore.objects.filter(pk=store.pk).update(size_bytes=writer.repo_size(store))
+
+
+def delete_leavings(store) -> None:
+    """Queue the delete of the repository again when ``store`` was deleted while this build wrote it.
+
+    The delete queued with the record's may have run before the build stopped
+    writing. Asked once it has stopped: a store deleted later queues its own (#1081)."""
+    try:
+        if not TimeseriesStore.objects.filter(pk=store.pk).exists():
+            delete_timeseries_store_repository.delay(store.repo_path)
+    except Exception:
+        logger.exception("Timeseries store %s: could not queue the delete of what a build left", store.repo_path)
 
 
 def dispatch_update(store, claimed_by: str = "dispatch") -> bool:
@@ -113,9 +143,11 @@ def collect_timeseries_store_garbage() -> None:
 
     Cleanup, so on ``georiva-default`` (ADR 0025). Icechunk asks that this never
     run beside a commit, so a store whose build holds a live claim is skipped;
-    the next run reaches it.
+    the next run reaches it. The build attempts past their retention go too (ADR 0055).
     """
     from . import writer
+
+    TimeseriesStoreBuildLog.prune_expired()
 
     older_than = timezone.now() - timedelta(days=settings.GEORIVA_TIMESERIES_STORE_SNAPSHOT_RETENTION_DAYS)
     stores = TimeseriesStore.objects.exclude(committed_snapshot_id="").select_related("collection")
@@ -127,7 +159,7 @@ def collect_timeseries_store_garbage() -> None:
         except Exception:
             logger.exception("Timeseries store %s: could not collect old snapshots", store.repo_path)
             continue
-        TimeseriesStore.objects.filter(pk=store.pk).update(size_bytes=writer.repo_size(store))
+        _measure(store)
 
 
 @app.task(
@@ -141,8 +173,9 @@ def collect_timeseries_store_garbage() -> None:
 )
 def delete_timeseries_store_repository(self, repo_path: str) -> int:
     """Delete the repository of a Timeseries store whose record was deleted with
-    its Collection; how many objects. A repository a record names again — a
-    Collection made afresh at the same address — is kept: it is that store's now."""
+    its Collection; how many objects. A repository a record names is kept: it is
+    that store's. (Each record's is its own, but for those made before #1081,
+    when a Collection made afresh at the same address had the same one.)"""
     if TimeseriesStore.objects.filter(repo_path=repo_path).exists():
         return 0
     try:

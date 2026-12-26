@@ -1,0 +1,15 @@
+{% extends "wagtailadmin/generic/confirm_delete.html" %}
+{% load i18n static %}
+{% comment %}
+    Wagtail's own delete page, naming the derived products the deletion takes something from.
+{% endcomment %}
+
+{% block extra_css %}
+    {{ block.super }}
+    <link rel="stylesheet" href="{% static 'core/css/losing_products.css' %}">
+{% endblock %}
+
+{% block confirmation_message %}
+    {{ block.super }}
+    {% include "core/losing_products/_losing_products.html" %}
+{% endblock %}

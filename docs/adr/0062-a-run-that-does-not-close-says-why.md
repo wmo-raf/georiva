@@ -54,6 +54,10 @@ The first rule tried, "holds every step the store expects and is still short", w
 step once *any* Variable holds it, so a run whose one array trails the rest read as Stuck and closed by itself at the
 next harvest.
 
+Since #817 a run whose every step is past, in a collection that does not keep past forecasts, has no Shortfall: nothing
+it lacks can still come (ADR 0044 §7). A run closed by hand keeps its Shortfall, brought up to date by each harvest: it
+is not Stuck, being closed, but whoever would delete an older run for it reads there that it is not whole (ADR 0026).
+
 ### 3. A harvest keeps what the store declares
 
 `VariableMapping.store_declared` holds what the store last declared of the mapped array's Time statistic: the

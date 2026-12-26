@@ -58,7 +58,8 @@ cp plugins.toml.sample plugins.toml   # then list your plugins (git + tag, or ur
 
 The one-shot `georiva-plugins` service installs the plugins and their dependencies, pinned to the versions core
 ships, then exits; the other services wait for it. Re-running is instant while `plugins.toml` and the release are
-unchanged; editing the manifest or upgrading reinstalls.
+unchanged; editing the manifest or upgrading reinstalls. On an upgrade `deploy.sh` installs them before it restarts
+anything, so a plugin that cannot be installed leaves the server running as it was.
 
 ### Updating a plugin
 
@@ -115,6 +116,12 @@ name = "GeoRiva CDS Plugin"
 git  = "https://github.com/wmo-raf/georiva-source-cds.git"
 tag  = "1.2.0"
 
+# From a Git repository on another host: the tag, or a branch of that name
+[[plugins]]
+name = "My Plugin"
+git  = "https://gitlab.example/org/my-plugin.git"
+tag  = "1.0.0"
+
 # From any Git repository (latest default branch)
 [[plugins]]
 name = "My Plugin"
@@ -132,6 +139,8 @@ name    = "Old Plugin"
 git     = "https://github.com/org/old-plugin.git"
 enabled = false
 ```
+
+A `tag` the repository does not have fails the build. On GitHub it must be a tag, not a branch.
 
 Each entry is a `[[plugins]]` table, plural and doubled. A misspelt `[[plugin]]` or a single `[plugins]` does not
 fail the build: it prints a `WARNING` naming what it found and builds an image with no plugins.

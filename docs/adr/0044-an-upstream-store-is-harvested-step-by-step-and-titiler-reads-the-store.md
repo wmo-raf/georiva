@@ -37,6 +37,14 @@ Amended when the open was warmed in advance (wmo-raf/georiva#684): each tile ser
 published Store assets as it starts, in the background, so the cost recorded under Consequences falls on the worker
 rather than a user's first map. Nothing is reversed.
 
+Amended when static catalogs were found to be read in part (wmo-raf/georiva#1077). An address is taken for a catalog of
+plain files when it has no `/collections` (404 or 410, or the 403 S3 answers for a missing file to a reader who may not list the bucket)
+and its root is not an API's; any other failure stays a failure, and so does a 403 where the root cannot be read.
+A collection in one is still named by its folder. Those whose folders share a name are named by their folder's path
+from the catalog's root (`gfs/v1`, `gefs/v1`), then by their file's, whatever order they are linked in. A feed set up
+under an id that is now shared follows the collection whose store is its own, and from then on holds it by the longer
+id; where none has its store, the harvest stops and removes nothing. Nothing is reversed.
+
 Amended by [ADR-0052](0052-stac-says-what-exists-a-store-says-how-it-is-laid-out.md): §5's shape is now read from
 the store's own metadata, with the collection's published chunking as a fallback, so §12's opening of the store moves
 ahead of the shape. Series-shaped stores stay refused.
@@ -130,6 +138,10 @@ the store, and Titiler draws maps by reading the store itself.**
    published at the run's expected steps, and a Variable whose time statistic is not `instant` has no lead-0 step.
    The AIFS store holds its running totals at lead 0, as a field of zeros, which the inference above read as a step.
 
+   *Amended (#1077):* the lead times are the array's own. A group of a store may have a step coordinate of its own, so
+   each mapped array is expected at the steps of the one it is measured on, and a run's expected steps — the count its
+   page shows — are all of its mapped arrays' taken together, an array it holds nothing of yet included.
+
    **A Fixed field is expected at its first Held step only** (wmo-raf/georiva#782). A time-invariant field —
    orography, a land–sea mask — sits on the run's whole step axis like every other array, but the store writes its
    first step alone. Counted from its first Held step on, it is expected at all of them, and the run never closes.
@@ -169,7 +181,30 @@ the store, and Titiler draws maps by reading the store itself.**
    this as a fact in its verdict and review and does not offer it as a choice: a store with runs that is not
    flagged as a forecast would roll on run time while everything else read it as observations. Its
    `forecast_horizon_hours` is filled from the furthest lead time its runs are expected at, the first time a
-   harvest lists one, and never overwritten after that, whether a harvest or a person set it (#851).
+   harvest lists one, and never overwritten after that, whether a harvest or a person set it (#851). It is in whole
+   hours, a part of one counted as one, so that no step is past it (#1079).
+
+   *Amended (#817):* the window is the outer limit, and the collection's forecast settings may keep less (ADR 0042
+   §14). What that means for a run:
+
+   - **A step dropped for its age is not missing.** With *Keep past forecasts* off, a run is judged on its steps still
+     to come: it neither reopens nor has a Shortfall for a past one, is not asked about again for it, and one first
+     indexed when some of its steps are past can be complete. A step to come that is missing still holds it open. A
+     hole upstream so stops counting once its time has passed. A Variable the store holds none of is short whatever
+     the time. A run whose every step is past is not asked about again, but by a re-check, and keeps its closed
+     record until it leaves the window. One that never was complete is not closed for having nothing left to miss: its
+     record goes with its last row, so it is neither the latest complete run nor stuck.
+   - **Such a run may keep rows** the harvest may not remove: another feed's, uploaded, or copied. Its record then
+     stays open, for it is not complete, with no Shortfall, for nothing it lacks can still come: so it is not Stuck. The
+     dataset page says "incomplete", not "in progress", and the run's page that nothing more is awaited
+     (`drops.over_runs`: every feed of the collection must say so). Quiet or an upload does not close it. It closes when
+     those rows do hold it whole, or by hand. Once *Keep past forecasts* is on again and the store still holds the run,
+     it is asked about and judged as any other, and may be Stuck.
+   - **A run dropped for a newer one loses its record with its rows**, as one that aged out does. The newer one must be
+     complete at the end of that harvest, and held whole by it: one closed by hand short of a step replaces nothing. If it opens
+     again it drops nothing, and what it replaced is not indexed again; a run still here is kept, and goes on being mirrored.
+   - **A per-run product keeps its outputs.** It takes what its forecast's harvest dropped for aged out, not for lost.
+   - A Fixed field (§6) is held at a run's first step alone, so with *Keep past forecasts* off it goes once that is past.
 
 8. **Only plain fields on a latitude/longitude grid can be mapped.** An array is offered when its dimensions are
    exactly run, step, latitude and longitude — or time, latitude and longitude. Arrays with levels, ensemble members
@@ -210,6 +245,22 @@ the store, and Titiler draws maps by reading the store itself.**
    locations — the way it publishes a Remote asset's href. Values and units are whatever the store's own decode
    chain produces; nothing is de-accumulated or converted on the way.
 
+   *Amended by wmo-raf/georiva#1077:* **the decode chain includes what an array's CF attributes say.** xarray and
+   most virtual NetCDF stores keep a field packed: whole numbers, with `scale_factor`, `add_offset` and `_FillValue`
+   or `missing_value` among the array's attributes, which no codec applies. Read as stored, such a field is wrong by
+   its scale and its gaps are numbers. So every reader — the sample read of §12, core's value reader and Titiler —
+   turns the cells holding either missing value into gaps, then scales and offsets the rest, as xarray does. A vector
+   is computed from its parts' real values. An array that does not give its packing in numbers is not read.
+   The latitudes and longitudes a map is placed by, and an extra axis's values, are unpacked in the same way.
+
+   *Also amended by #1077:* **a map kept on longitudes 0..360 is read from 180 west.** Every place is asked for in
+   -180..180, so on such a grid everything west of Greenwich was off its edge. Core's value reader and Titiler put its
+   columns in the order ingestion puts a file's (`formats.grid.recentred`), a Remote COG's as a store's: a repeated 360
+   column is dropped, and the 180 column becomes the -180 one. A regional grid across the 180 line splits in two that
+   way, so the survey refuses it in words, as it does a store whose latitudes and longitudes are not evenly spaced. One
+   harvested before is read as it is stored: its feed goes on, and a re-check records no refusal for that alone.
+   A raster that says no projection is taken to be in latitudes and longitudes by both.
+
 10. **Titiler follows the store's branch and refreshes on a miss.** It keeps the store open. When a requested step is
     empty in the snapshot it holds, it reopens the branch once and looks again; if the step is still empty the tile
     is an error. A blank tile is never served for a step that has a row. Rows, not the store, decide what is offered.
@@ -236,7 +287,8 @@ the store, and Titiler draws maps by reading the store itself.**
 
     **The store's reader follows redirects, so we ask first.** Icechunk's HTTP reader follows a redirect to any
     host, and nothing turns that off. So a file of a web place is asked for (one byte) by our own reader, which
-    connects only at an address it judged and follows no redirect: by the sample read, the file each chosen field
+    connects only at an address it judged (IPv4 first, the next only when one cannot be connected to, as for a COG's
+    file) and follows no redirect: by the sample read, the file each chosen field
     is read from; and by every harvest, one file of each pinned web place, found among the newest step of each run
     in the window — settled runs too, which a harvest does not list again but the tile server still reads. A web
     place no run in the window reads from has nothing to serve, and is not asked about. The file is found by a

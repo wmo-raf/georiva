@@ -28,7 +28,7 @@ any ORM delete:
 Each origin also already notices that its rows are missing:
 
 - **Plugin-fetched files** stay in the `sources` bucket. `FileIngestion.lost_its_data`
-  is true once no live item names the file, and the Sweep ingests it again.
+  is true once none of the data it wrote is left (amended below), and the Sweep ingests it again.
 - **Pushed or uploaded files** move from `incoming` to `archive` after ingestion,
   so nothing is in place to ingest again. Uploading the file again resets its
   `FileIngestion` (`upload_views`, `consumer`) and ingests it.
@@ -55,7 +55,7 @@ now partly empty. And a *derived* item deleted directly only sets
 
 3. **The whole item, always.** A delete removes every Variable's assets on
    the item. A variable filter on the page does not narrow it. `lost_its_data` only
-   fires when *no* item from a source file remains, so a partial item would never
+   fires when *nothing* a source file wrote remains, so a partial item would never
    come back. When a filter is active, the confirmation page says so.
 
 4. **Permission:** Wagtail's `delete` permission on `Item`, scoped to the
@@ -131,6 +131,23 @@ now partly empty. And a *derived* item deleted directly only sets
 - The Asset snippet's own delete still removes one Variable's asset from an item
   and does none of this. Closing it is left for later.
 - Tiles already cached by the proxy outlive the deleted data, as described in ADR 0032's known gaps.
+
+## Amendment: one item may come from several files (#1074)
+
+`Item.source_file` names the last file that wrote the item. A source that sends one file per variable fills an item
+from several, so the name is no answer to "is this file's data gone?": files sharing an item each looked lost while
+another's name stood on it, and were ingested again without end. Two changes:
+
+- `lost_its_data` looks for the assets of the Variables the file wrote, in its run, each at the times the file wrote it
+  at (`WrittenVariable`: a row per file and Variable, its valid times in an array). So another file's data at the times
+  in between does not hide the loss. A completed file that wrote nothing (a running total's step 0) has lost nothing. So a file whose own
+  assets were deleted is found even when its item lives on.
+- The delete marks every completed file that filled a deleted item (`FileIngestion.that_filled`), not only the one it
+  names (§8).
+
+A file ingested before its times were recorded is judged by less: the items in its collections, in its run and between
+its first and last valid time. Another file's data in between can still hide its loss, and an item deleted in between
+marks it too, which costs one ingestion. Ingesting it again records its times.
 
 ## Alternatives considered
 

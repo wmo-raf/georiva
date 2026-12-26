@@ -30,6 +30,10 @@ The package:
                    no credential and there is nobody to ask
 ``palette_cache``  the one machine-plane address that is not a URL: the Redis
                    keys Titiler reads while colouring tiles
+``remote_assets``  where Titiler finds an asset that is not in our storage
+``data_versions``  which data each timestep holds, so that Titiler reads a
+                   rewritten COG again and calls a picture ``immutable`` only
+                   under the address that names its data (#1080)
 
 The grammar deliberately mirrors ``core.storage``'s key grammar, so a tile URL
 and the COG behind it differ only by prefix.
@@ -52,6 +56,8 @@ from .addresses import (  # noqa: F401
     render_config_token,
     scope_of,
     style_version_token,
+    texture_bounds,
+    texture_version_token,
     titiler_encoded_preview_url,
     titiler_preview_url,
     titiler_variable_root,

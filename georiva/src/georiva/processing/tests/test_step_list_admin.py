@@ -222,6 +222,33 @@ class SettingsStepsTests(AdminTestCase):
             products.publish(self.made)
         self.assertIn("gives areas", str(refused.exception))
 
+    def test_how_areas_are_outlined_is_asked_with_when_to_use_each(self):
+        add = reverse("products_steps_add", args=[self.made.pk])
+        self.client.post(add, {"key": "contour_areas", "lane": "", "at": "3"})
+        soup = self.soup(self.url)
+        options = soup.select('#step-contour_areas select[name="contour_areas__outline"] option')
+        self.assertEqual([o["value"] for o in options], ["smooth", "cells"])
+        self.assertIn("alert classes", self.text(soup, "#step-contour_areas .gr-product-step__fields"))
+        self.client.post(self.url, {"steps_form": "1", "contour_areas__outline": "cells"})
+        self.made.refresh_from_db()
+        self.assertEqual(workflow.nodes(self.made.graph)["contour_areas"]["arguments"]["outline"], "cells")
+        # Smooth again, said in the step this time: a value once written may be changed back.
+        self.client.post(self.url, {"steps_form": "1", "contour_areas__outline": "smooth"})
+        self.made.refresh_from_db()
+        self.assertEqual(workflow.nodes(self.made.graph)["contour_areas"]["arguments"]["outline"], "smooth")
+
+    def test_saving_a_steps_defaults_untouched_writes_nothing_into_it(self):
+        """A value a step never had, kept at its process's default, is not a change: the product is not rebuilt."""
+        add = reverse("products_steps_add", args=[self.made.pk])
+        self.client.post(add, {"key": "contour_areas", "lane": "", "at": "3"})
+        self.client.post(self.url, {"steps_form": "1", "contour_areas__levels": "30"})
+        self.made.refresh_from_db()
+        before = self.made.digest()
+        self.client.post(self.url, {"steps_form": "1", "contour_areas__outline": "smooth"})
+        self.made.refresh_from_db()
+        self.assertNotIn("outline", workflow.nodes(self.made.graph)["contour_areas"]["arguments"])
+        self.assertEqual(self.made.digest(), before)
+
     def test_a_palette_entry_that_does_not_fit_says_why(self):
         soup = self.soup(reverse("products_steps_add", args=[self.made.pk]), lane="", at="3")
         unfit = soup.select_one(".gr-product-palette__entry--unfit .gr-product-palette__why")

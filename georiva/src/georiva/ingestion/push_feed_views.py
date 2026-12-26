@@ -13,6 +13,8 @@ from django.urls import reverse
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 
+from georiva.core import feed_permissions
+from georiva.core.unit_utils import same_unit
 from georiva.ingestion.derived_variables import (
     degree_unit,
     derived_slug,
@@ -22,7 +24,6 @@ from georiva.ingestion.derived_variables import (
     validate_derived,
 )
 from georiva.ingestion.models import PushFeed
-from georiva.ingestion.unit_range import same_unit
 from georiva.organisations.access import get_org_object_or_404
 
 logger = logging.getLogger(__name__)
@@ -32,6 +33,7 @@ def push_feed_delete(request, pk):
     from georiva.ingestion.push_feed_tabs import get_feed, tab_context
 
     feed = get_feed(request, pk)
+    feed_permissions.require(feed_permissions.may_delete(request.user, feed))
 
     if request.method == "POST":
         name = feed.name
@@ -93,6 +95,14 @@ class PushFeedFileFormatForm(forms.ModelForm):
     class Meta:
         model = PushFeed
         fields = ["valid_time_format"]
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        field = self.fields["valid_time_format"]
+        offered = PushFeed.ValidTimeFormat.offered_for(self.instance.catalog.file_format)
+        # A blank first when what is stored is not offered, so a choice is made, never fallen into.
+        blank = [] if self.instance.valid_time_format in dict(offered) else [("", "---------")]
+        field.choices = blank + offered
 
 
 def _component_units(feed):
@@ -169,9 +179,9 @@ def _add_variables(feed, posted):
 
     Only a row that adds a variable is read. A row naming a variable that exists
     is ignored: its name, unit, water flag and range are its settings' (ADR 0059)."""
-    from georiva.core.models import Collection, Variable
+    from georiva.core.models import Variable
 
-    collections = {str(c.pk): c for c in Collection.objects.filter(catalog=feed.catalog)}
+    collections = {str(c.pk): c for c in feed.filled_collections()}
     errors, creations = [], []
     new_slugs = set()
     component_units = _component_units(feed)
@@ -254,6 +264,7 @@ def push_feed_edit(request, pk):
 
     feed = get_feed(request, pk)
     form = PushFeedEditForm(request.POST or None, instance=feed)
+    editable = feed_permissions.editable_or_read_only(request, feed, form)
     if request.method == "POST" and form.is_valid():
         form.save()
         messages.success(request, _("Push feed '%s' updated.") % feed.name)
@@ -261,7 +272,7 @@ def push_feed_edit(request, pk):
     return render(
         request,
         "georivaingestion/push_feed_edit.html",
-        {**settings_context(request, feed, FEED), "form": form},
+        {**settings_context(request, feed, FEED), "form": form, "editable": editable},
     )
 
 
@@ -273,6 +284,7 @@ def push_feed_file_format(request, pk):
 
     feed = get_feed(request, pk)
     form = PushFeedFileFormatForm(request.POST or None, instance=feed)
+    editable = feed_permissions.editable_or_read_only(request, feed, form)
     if request.method == "POST" and form.is_valid():
         form.save()
         messages.success(request, _("File format of '%s' updated.") % feed.name)
@@ -280,7 +292,7 @@ def push_feed_file_format(request, pk):
     return render(
         request,
         "georivaingestion/push_feed_file_format.html",
-        {**settings_context(request, feed, FILE_FORMAT), "form": form},
+        {**settings_context(request, feed, FILE_FORMAT), "form": form, "editable": editable},
     )
 
 
@@ -290,7 +302,8 @@ def push_feed_add_derived(request, pk):
     from georiva.ingestion.push_feed_tabs import get_feed
 
     feed = get_feed(request, pk)
-    back = reverse("push_feed_collections", args=[feed.pk])
+    feed_permissions.require(feed_permissions.may_change(request.user, feed))
+    back = reverse("push_feed_settings_collections", args=[feed.pk])
     if request.method != "POST":
         return redirect(back)
     try:
@@ -302,12 +315,12 @@ def push_feed_add_derived(request, pk):
         return redirect(back)
     problems = _add_variables(feed, posted)
     if problems:
-        from georiva.ingestion.push_feed_tabs import push_feed_collections
+        from georiva.ingestion.push_feed_tabs import push_feed_settings_collections
 
         for problem in problems:
             messages.error(request, problem)
         # Shown again, with why: nothing was added.
-        return push_feed_collections(request, feed.pk)
+        return push_feed_settings_collections(request, feed.pk)
     messages.success(request, _("Variables added to '%s'.") % feed.name)
     return redirect(back)
 
@@ -424,6 +437,7 @@ def delivery_retry(request, pk, delivery_pk):
         pk=delivery_pk,
         push_feed_id=pk,
     )
+    feed_permissions.require(feed_permissions.may_change(request.user, delivery.push_feed))
     # Back to the chip and page the Retry was pressed on; only a query string, never another address.
     next_query = request.POST.get("next", "")
     query = QueryDict(next_query[1:]).urlencode() if next_query.startswith("?") else ""

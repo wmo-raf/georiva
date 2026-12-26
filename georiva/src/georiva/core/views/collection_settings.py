@@ -1,8 +1,9 @@
 """A Collection's Settings tabs (ADR 0059), reached from the Collection page's "Settings" button.
 
-The fields the pipeline depends on — slug, catalog, CRS, bounds, time
-resolution, the forecast flag — are on no tab: they are shown on the Collection
-page and cannot be changed.
+The fields the pipeline depends on — slug, catalog, CRS, bounds, the forecast
+flag — are on no tab: they are shown on the Collection page and cannot be
+changed. Nor can a time resolution once it is set; a blank one is set, once, on
+the Timeseries tab (#1081).
 """
 
 from django import forms
@@ -13,6 +14,7 @@ from django.utils import timezone
 from django.utils.translation import gettext_lazy as _
 from wagtail.admin import messages
 
+from georiva.core import retention
 from georiva.core.models import Collection, Variable
 from georiva.core.models.collection import ADM_LEVEL_CHOICES
 from georiva.organisations.access import get_org_object_or_404
@@ -43,7 +45,8 @@ class PublishingTab(SettingsTab):
     labels = {"is_active": _("Active"), "visibility": _("Visibility")}
     help_texts = {
         "is_active": _(
-            "An inactive collection is served to nobody, whatever its visibility. "
+            "An inactive collection is served to nobody, whatever its visibility, and its files cannot be downloaded, "
+            "not even from a link already given out. "
             "Its data is kept and its feed keeps filling it."
         ),
         # Each choice is explained beside the field, in the tab's template.
@@ -69,8 +72,35 @@ class ForecastRetentionTab(SettingsTab):
         "retain_past_forecasts": _(
             "Ticked, items stay once their valid time has passed. Unticked, a cleanup removes them."
         ),
-        "retain_latest_run_only": _("Ticked, only the items of the most recent run are meant to be held."),
+        "retain_latest_run_only": _(
+            "Ticked, older runs are deleted once a newer one is complete, whether or not past forecasts are kept. "
+            "While a run is still arriving, the one before it stays."
+        ),
     }
+
+    #: What is said instead of a collection its harvest carries them out on (ADR 0042 §14).
+    harvested_intro = _(
+        "How far ahead this forecast reaches, and how much of its history is held. This collection is harvested: "
+        "its feed carries these settings out at its next run, and they never keep more than the feed’s own time "
+        "window does. Files copied to our storage stay."
+    )
+    harvested_help_texts = {
+        "retain_past_forecasts": _(
+            "Ticked, items stay once their valid time has passed, while the feed’s window holds them. Unticked, the "
+            "feed removes them at its next run. Ticked again, those still in the window come back at the run after."
+        ),
+        "retain_latest_run_only": _(
+            "Ticked, the feed removes older runs once a newer one is complete, whether or not past forecasts are "
+            "kept. While a run is still arriving, the one before it stays. Unticked again, the runs still in the "
+            "window come back at the feed’s next run."
+        ),
+    }
+
+    def __init__(self, area, obj):
+        super().__init__(area, obj)
+        if retention.is_harvested(obj):
+            self.intro = self.harvested_intro
+            self.help_texts = {**self.help_texts, **self.harvested_help_texts}
 
     @classmethod
     def applies_to(cls, collection):
@@ -181,12 +211,17 @@ class TimeseriesTab(SettingsTab):
     template_name = "core/settings/collection_timeseries.html"
     widgets = {"timeseries_route": forms.RadioSelect}
     labels = {
+        "time_resolution": _("Time resolution"),
         "timeseries_route": _("Timeseries route"),
         "timeseries_tile_height": _("Tile height"),
         "timeseries_tile_width": _("Tile width"),
         "timeseries_chunk_period": _("Period"),
     }
     help_texts = {
+        "time_resolution": _(
+            "How far apart this collection's data is in time. A timeseries store of a collection without forecast "
+            "runs needs it. It cannot be changed once it is set."
+        ),
         # Each route is explained beside the field, in the tab's template.
         "timeseries_route": "",
         "timeseries_tile_height": _(
@@ -200,13 +235,32 @@ class TimeseriesTab(SettingsTab):
         ),
     }
 
+    def __init__(self, area, obj):
+        super().__init__(area, obj)
+        if not obj.time_resolution:
+            # Asked for only while there is none: what is stored already follows the one set (ADR 0059 §4).
+            self.fields = ("time_resolution", *self.fields)
+
+    def save(self, request, form):
+        with transaction.atomic():
+            if "time_resolution" in self.fields:
+                locked = Collection.objects.select_for_update().filter(pk=self.object.pk)
+                set_meanwhile = locked.values_list("time_resolution", flat=True).first()
+                if set_meanwhile:
+                    form.instance.time_resolution = set_meanwhile
+            return super().save(request, form)
+
     def get_context(self, request, form):
         # The chunk overrides are shown without being asked for when one is in force, was just
         # posted, or was refused: each of which the manager must see.
+        from georiva.timeseries_store.writer import blocked_reason
+
         return {
             "advanced_open": any(
                 form[name].value() not in (None, "") or form[name].errors for name in CHUNK_OVERRIDE_FIELDS
-            )
+            ),
+            # Said before Full Zarr is chosen, not only once its store is blocked (ADR 0058).
+            "store_blocked_because": blocked_reason(form.instance),
         }
 
     def after_save(self, request, collection, form):
