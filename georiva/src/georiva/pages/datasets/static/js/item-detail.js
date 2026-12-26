@@ -622,6 +622,13 @@ class ItemDetailMap {
                 url.searchParams.set('variable', slug);
                 history.replaceState(null, '', url.toString());
 
+                // Previous and Next open their item at the variable now on the map.
+                document.querySelectorAll('.gr-item-nav a').forEach(link => {
+                    const to = new URL(link.href);
+                    to.searchParams.set('variable', slug);
+                    link.href = to.toString();
+                });
+
                 this._syncBoundaryControls();
                 // Shapes have no value at a point: no chart, and no popup offering one.
                 if (this._shapesUrl()) this._closeTsPanel();
