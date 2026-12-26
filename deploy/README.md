@@ -35,7 +35,7 @@ in `.env` and `docker-compose.override.yml`.
 
 | Version       | Images                                    | Use                     |
 |---------------|-------------------------------------------|-------------------------|
-| `v0.5.0`      | the release tag, exactly as in git        | production              |
+| `v0.7.0`      | the release tag, exactly as in git        | production              |
 | `main`        | the tip of `main`, moves with every merge | a staging server        |
 | `sha-abc1234` | one commit of `main`                      | pinning a staging build |
 
@@ -55,7 +55,7 @@ no `latest`: a server always names the version it runs.
 git clone --filter=blob:none --no-checkout https://github.com/wmo-raf/georiva.git
 cd georiva
 git sparse-checkout set --no-cone '/deploy/' '/.env.sample'
-git checkout v0.5.0
+git checkout v0.7.0
 cp .env.sample deploy/.env
 ```
 
@@ -94,7 +94,7 @@ sudo chown 1000:1000 docker/db_data
 **Start it:**
 
 ```bash
-./deploy.sh v0.5.0
+./deploy.sh v0.7.0
 docker compose logs -f georiva        # migrations run as it starts; wait for gunicorn
 docker compose exec georiva python manage.py createsuperuser
 ```
@@ -112,7 +112,7 @@ needs in `deploy/plugins.toml`; they are installed once, into a volume every ser
 
 ```bash
 cp plugins.toml.sample plugins.toml    # then add your plugins (git + tag, or url)
-./deploy.sh v0.5.0                     # installs them as part of the upgrade
+./deploy.sh v0.7.0                     # installs them as part of the upgrade
 ```
 
 The one-shot `georiva-plugins` service does the installing (ADR 0035). It needs internet access at install time.
@@ -138,7 +138,7 @@ up the database, because [migrations do not roll back](#rollback):
 ```bash
 cd georiva/deploy
 docker compose exec -T georiva-db sh -c 'pg_dump -U "$POSTGRES_USER" -Fc "$POSTGRES_DB"' > georiva-$(date +%F).dump
-./deploy.sh v0.6.0
+./deploy.sh v0.7.0
 ```
 
 `deploy.sh`:

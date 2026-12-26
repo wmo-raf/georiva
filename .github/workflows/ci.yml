@@ -353,6 +353,20 @@ jobs:
       - name: Run install_plugin.sh against a local git repository
         run: .github/scripts/test-install-plugin.sh
 
+  release-version:
+    name: Release tag matches version.py
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+
+    # The check is a step, not a condition on the job: publish needs this job,
+    # and a skipped job would skip publish on main too.
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check the tag against version.py
+        if: github.ref_type == 'tag'
+        run: .github/scripts/check-release-version.sh "$GITHUB_REF_NAME"
+
   publish:
     name: Publish ${{ matrix.image.name }}
     runs-on: ubuntu-latest
@@ -360,7 +374,7 @@ jobs:
 
     # Only a push to main or a release tag, and only once every check is green:
     # an image that failed its tests is never published. PRs never reach this.
-    needs: [django, titiler, stac-browser-tests, admin-js-tests, lint, compose-drift, deploy-test]
+    needs: [django, titiler, stac-browser-tests, admin-js-tests, lint, compose-drift, deploy-test, release-version]
     if: github.event_name == 'push'
 
     # The one job that may write packages. GITHUB_TOKEN is minted per job and
