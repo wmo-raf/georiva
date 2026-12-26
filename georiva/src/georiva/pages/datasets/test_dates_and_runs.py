@@ -70,3 +70,51 @@ class CarriedDateTests(ForecastRunsFixture):
 
     def test_no_date_carries_none(self):
         self.assertEqual(self._carried(variable="t2m"), [])
+
+
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
+class RunForDateTests(ForecastRunsFixture):
+    """With a date and no run chosen, a forecast page opens a run that holds the date."""
+
+    #: The first step of R1, before R2 and R3 start.
+    ONLY_R1 = "2026-03-01T00:00"
+
+    def test_the_run_opened_holds_the_date(self):
+        response = self._get(variable="t2m", date=self.ONLY_R1)
+
+        self.assertEqual([item.pk for item in response.context["items"]], [self.items[self.R1][0]])
+        self.assertEqual(response.context["run"].reference_time, self.R1)
+
+    def test_the_latest_run_is_kept_when_it_holds_the_date(self):
+        self.assertEqual(self._get(variable="t2m", date="2026-03-02").context["run"].reference_time, self.R2)
+
+    def test_the_run_must_hold_the_variable_at_the_date(self):
+        Asset.objects.filter(item=self.items[self.R2][2], variable__slug="t2m").delete()
+
+        self.assertEqual(self._listed(variable="t2m", date="2026-03-02"), [self.items[self.R1][2]])
+
+    def test_a_date_no_run_holds_lists_nothing_of_the_latest_run(self):
+        response = self._get(variable="t2m", date="2026-03-05")
+
+        self.assertEqual(list(response.context["items"]), [])
+        self.assertEqual(response.context["run"].reference_time, self.R2)
+
+    def test_a_run_the_visitor_chose_is_kept(self):
+        response = self._get(variable="t2m", date=self.ONLY_R1, run=self.R2.isoformat())
+
+        self.assertEqual(response.context["run"].reference_time, self.R2)
+
+    def test_the_run_opened_for_a_date_is_not_called_the_latest_nor_pinned(self):
+        """The select submits no run for it, so the next variable opens its own."""
+        run = self._get(variable="t2m", date=self.ONLY_R1).context["run"]
+
+        self.assertFalse(run.selected.is_default)
+        self.assertEqual(run.selected.value, "")
+        latest = next(choice for choice in run.choices if choice.is_default)
+        self.assertEqual((latest.reference_time, latest.value, latest.selected), (self.R2, "", False))
+
+    def test_in_place_of_a_run_that_is_gone_the_page_says_it_shows_one_holding_the_date(self):
+        response = self._get(variable="t2m", date=self.ONLY_R1, run="2026-02-01T00:00:00+00:00")
+
+        self.assertEqual(response.context["run"].reference_time, self.R1)
+        self.assertContains(response, "That run is no longer available, showing one that holds the date.")

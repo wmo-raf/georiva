@@ -6,7 +6,8 @@ for, the page opens the latest complete run, the same one ``/api/runs/`` calls
 ``latest_complete``. That is a closed ``RunIngestion``. When nothing has closed
 yet, it is the newest run that has items. A Variable named in the address picks
 the newest run that holds it, so a Variable produced only by some runs still
-opens on data.
+opens on data. A date filter does the same: the page opens the newest run that
+holds the Variable at that date, when the default does not (#1084).
 
 The default is asked for by an empty ``run``, not by its reference time. The
 run select's default option submits nothing, so changing the Variable re-opens
@@ -38,10 +39,13 @@ class RunChoice:
     selected: bool
     #: Open, and nothing more of it is awaited: every step it was to hold is past.
     incomplete: bool = False
+    #: Opened in the default's place, because it holds the date filtered by. Nobody chose it, so it is submitted
+    #: as the default is: another Variable opens its own run.
+    for_date: bool = False
 
     @property
     def value(self) -> str:
-        return "" if self.is_default else self.reference_time.isoformat()
+        return "" if self.is_default or self.for_date else self.reference_time.isoformat()
 
 
 @dataclass(frozen=True)
@@ -62,11 +66,12 @@ class ListedRun:
         return next((choice for choice in self.choices if choice.selected), None)
 
 
-def listed_run(collection, asked: str, variable_slug: str = "") -> ListedRun:
+def listed_run(collection, asked: str, variable_slug: str = "", dated=None) -> ListedRun:
     """The run to list for ``asked`` (the ``run`` parameter) on a forecast collection.
 
     ``variable_slug`` is the Variable named in the address, already checked to
-    belong to the collection, or empty when none was named.
+    belong to the collection, or empty when none was named. ``dated`` is the
+    collection's Items at the date filtered by, or None without one.
     """
     from georiva.harvest.drops import over_runs
     from georiva.ingestion.models import RunIngestion
@@ -74,7 +79,11 @@ def listed_run(collection, asked: str, variable_slug: str = "") -> ListedRun:
     runs = Item.objects.filter(collection=collection, reference_time__isnull=False)
     default = _default_run(collection, runs, variable_slug)
 
-    chosen, unavailable = default, False
+    opened = default
+    if default is not None and dated is not None:
+        opened = _run_for_date(collection, dated, default, variable_slug)
+
+    chosen, unavailable = opened, False
     if asked:
         wanted = parse_run(asked)
         if wanted is not None and runs.filter(reference_time=wanted).exists():
@@ -84,6 +93,7 @@ def listed_run(collection, asked: str, variable_slug: str = "") -> ListedRun:
 
     if default is None:
         return ListedRun(reference_time=None)
+    opened_for_date = chosen != default and (unavailable or not asked)
 
     offered = list(runs.values_list("reference_time", flat=True).distinct().order_by("-reference_time")[:RUN_CHOICES])
     for kept in (default, chosen):
@@ -104,6 +114,7 @@ def listed_run(collection, asked: str, variable_slug: str = "") -> ListedRun:
             in_progress=run in arriving and run not in over,
             incomplete=run in over,
             selected=run == chosen,
+            for_date=opened_for_date and run == chosen,
         )
         for run in offered
     ]
@@ -112,20 +123,34 @@ def listed_run(collection, asked: str, variable_slug: str = "") -> ListedRun:
 
 def _default_run(collection, runs, variable_slug):
     if variable_slug:
-        holding = runs.filter(
-            Exists(
-                Asset.objects.filter(
-                    showable_q(),
-                    item=OuterRef("pk"),
-                    variable__slug=variable_slug,
-                    variable__is_active=True,
-                )
-            )
-        )
-        found = _newest(collection, holding)
+        found = _newest(collection, _holding(runs, variable_slug))
         if found is not None:
             return found
     return _newest(collection, runs)
+
+
+def _run_for_date(collection, dated, default, variable_slug):
+    """``default`` if it holds the date, else the newest run that does, else ``default`` all the same."""
+    holding = dated.filter(reference_time__isnull=False)
+    if variable_slug:
+        holding = _holding(holding, variable_slug)
+    if holding.filter(reference_time=default).exists():
+        return default
+    return _newest(collection, holding) or default
+
+
+def _holding(items, variable_slug):
+    """``items`` with something the page can show for the Variable."""
+    return items.filter(
+        Exists(
+            Asset.objects.filter(
+                showable_q(),
+                item=OuterRef("pk"),
+                variable__slug=variable_slug,
+                variable__is_active=True,
+            )
+        )
+    )
 
 
 def latest_run(collection) -> datetime | None:

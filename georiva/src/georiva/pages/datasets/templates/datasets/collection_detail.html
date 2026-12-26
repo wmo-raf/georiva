@@ -342,7 +342,7 @@
                                 </li>
                                 {% if run.unavailable %}
                                     <li class="gr-items-filter-note" role="status">
-                                        {% trans "That run is no longer available, showing the latest." %}
+                                        {% if run.selected.for_date %}{% trans "That run is no longer available, showing one that holds the date." %}{% else %}{% trans "That run is no longer available, showing the latest." %}{% endif %}
                                     </li>
                                 {% endif %}
                             {% endif %}

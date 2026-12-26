@@ -288,15 +288,18 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
 
         # --- Run ---
         # A forecast page lists one run: the one asked for, else the latest
-        # complete one (pages/datasets/runs.py). Other collections filter by a
-        # run only when one is asked for.
+        # complete one, or one holding the date filtered by (pages/datasets/runs.py).
+        # Other collections filter by a run only when one is asked for.
         # The run an App link is opened at (#958): only one the visitor chose,
         # and that is listed. The default run is the app's own default, and a
         # link copied from it should not stay on a run since superseded.
         run = None
         chosen_run = None
+        base_items_qs = Item.objects.filter(collection=collection)
+        if date_str:
+            base_items_qs = self._apply_date_filter(base_items_qs, date_str)
         if collection.is_forecast:
-            run = listed_run(collection, run_str, named_var_slug)
+            run = listed_run(collection, run_str, named_var_slug, dated=base_items_qs if date_str else None)
             run_time = run.reference_time
             chosen_run = run_time if run_str and not run.unavailable else None
         else:
@@ -307,9 +310,6 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         # Titiler draws, or Shapes (ADR 0067) — in the current filtered item set.
         # Used to disable variables with no data and to fall back the active
         # variable if it has no coverage.
-        base_items_qs = Item.objects.filter(collection=collection)
-        if date_str:
-            base_items_qs = self._apply_date_filter(base_items_qs, date_str)
         if run_time:
             base_items_qs = base_items_qs.filter(reference_time=run_time)
 
