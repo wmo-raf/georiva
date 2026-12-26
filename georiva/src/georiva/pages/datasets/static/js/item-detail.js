@@ -168,7 +168,16 @@ class ItemDetailMap {
         return bbox?.length === 4 ? bbox : null;
     }
 
-    _zoomTo([west, south, east, north]) {
+    /**
+     * `bounds` cut at the poles. A global grid's cell edges reach half a cell past
+     * them, and one recorded so stops the map: it refuses a latitude beyond 90 (#1084).
+     */
+    _withinPoles([west, south, east, north]) {
+        return [west, Math.max(south, -90), east, Math.min(north, 90)];
+    }
+
+    _zoomTo(bounds) {
+        const [west, south, east, north] = this._withinPoles(bounds);
         this.map.fitBounds([[west, south], [east, north]], {padding: 60, duration: 500});
     }
 
@@ -295,10 +304,10 @@ class ItemDetailMap {
     // the whole world, stretching the overlay across the map).
     _rasterBounds() {
         const texture = this.config.textureBounds?.[this.currentVarSlug];
-        if (texture?.length === 4) return texture;
+        if (texture?.length === 4) return this._withinPoles(texture);
         const item = this.config.itemBounds;
-        if (item?.length === 4) return item;
-        return this.edrData?.extent?.spatial?.bbox?.[0] || [-180, -90, 180, 90];
+        if (item?.length === 4) return this._withinPoles(item);
+        return this._withinPoles(this.edrData?.extent?.spatial?.bbox?.[0] || [-180, -90, 180, 90]);
     }
 
     _showNoVisual(visible) {
@@ -430,6 +439,7 @@ class ItemDetailMap {
 
         this._removeBoundaryLayer();
         this._showNoVisual(false);
+        this.areaLayer.setOpacity(parseInt(document.getElementById('grOpacitySlider').value, 10) / 100);
         this.areaLayer.draw(areaMap, GeoRivaAreaMap.tileUrl(this.config.martinBoundaryStatsUrl, {
             variable: this.currentVarSlug,
             time: this.config.itemTime,
@@ -627,6 +637,7 @@ class ItemDetailMap {
         slider.addEventListener('input', () => {
             document.getElementById('grOpacityVal').textContent = `${slider.value}%`;
             if (this.shapes) GeoRivaShapes.setOpacity(this.map, parseInt(slider.value, 10) / 100);
+            this.areaLayer.setOpacity(parseInt(slider.value, 10) / 100);
             // Only drawn again, not loaded again: the slider is in the legend, which
             // goes while there is no raster. One still loading reads the slider itself.
             if (!this.currentRasterLayer) return;
