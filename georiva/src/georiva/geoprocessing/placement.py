@@ -125,6 +125,16 @@ def _within(bounds) -> tuple[float, float, float, float]:
     return max(west, -180.0), max(south, -90.0), min(east, 180.0), min(north, 90.0)
 
 
+def within_poles(extent: Sequence[float]) -> list[float]:
+    """An extent somebody else states, in longitude and latitude, cut at the poles and nowhere else: a global grid
+    described by its cell edges reaches half a cell past them, where no map can be placed. Its longitudes stay as
+    stated, for a raster drawn over them lies there. Raises ``ValueError`` when its latitudes are none."""
+    west, south, east, north = extent
+    if max(abs(south), abs(north)) > 90 + _OUTER_HALF_CELL:
+        raise ValueError(f"The extent {tuple(extent)} is in no longitudes and latitudes")
+    return [west, max(south, -90.0), east, min(north, 90.0)]
+
+
 def box_in(bbox: Sequence[float], crs) -> tuple[float, float, float, float]:
     """A box in longitude and latitude, as the box around it in ``crs``."""
     if is_wgs84(crs):
