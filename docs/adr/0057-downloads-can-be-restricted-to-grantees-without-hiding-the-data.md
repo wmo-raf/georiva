@@ -82,7 +82,7 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
 
    _A data user who becomes a member keeps their grants and groups, which apply again if the membership ends. Their page
    still opens from a group or a grant, though the Data users tab no longer lists them, so an admin can see these and
-   take them away. A member is not added to a group ([#1083](https://github.com/wmo-raf/georiva/issues/1083))._
+   take them away. The page that ends a membership lists what will apply again. A member is not added to a group ([#1083](https://github.com/wmo-raf/georiva/issues/1083))._
 
 5. **The gate is a redirect, not a stream.** A restricted asset's `href`, and every download button for it,
    point at a GeoRiva download URL. That is a DRF view, so it accepts a session or an API key. It decides

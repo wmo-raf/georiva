@@ -11,9 +11,12 @@ from unittest.mock import MagicMock, patch
 
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
+from django.db import connection
 from django.test import TestCase, override_settings
+from django.test.utils import CaptureQueriesContext
 
 from georiva.core.models import Catalog, Collection, DownloadAccess, Unit, Variable
+from georiva.downloads.bucket_policy import restricted_prefixes
 from georiva.organisations.provisioning import provision_organisation
 
 OPEN = DownloadAccess.OPEN
@@ -186,6 +189,41 @@ class AChangeOfDownloadAccessRewritesThePolicyTests(BucketPolicyTestCase):
             self.denied(policy),
             {"kenya/forecast/temp/t2m/", "kenya/forecast/temp/wind-speed/", "uganda/forecast/rain/"},
         )
+
+    def test_a_vector_made_restricted_beside_its_parts_is_denied(self):
+        # Measured before it is saved, so before it has a pk.
+        build_variable(self.temp, "u", sources=[("primary", {"source_name": "u"})])
+        with self.captureOnCommitCallbacks(execute=True):
+            build_variable(
+                self.temp,
+                "speed",
+                access=RESTRICTED,
+                transform_type=Variable.TransformType.VECTOR_MAGNITUDE,
+                sources=[("u_component", {"source_name": "u"}), ("v_component", {"source_name": "v"})],
+            )
+
+        self.assertIn("kenya/forecast/temp/speed/", restricted_prefixes())
+
+    def test_more_vectors_take_no_more_queries(self):
+        def vector(collection, slug):
+            build_variable(
+                collection,
+                slug,
+                transform_type=Variable.TransformType.VECTOR_MAGNITUDE,
+                sources=[("u_component", {"source_name": "u"}), ("v_component", {"source_name": "v"})],
+            )
+
+        vector(self.temp, "speed")
+        with CaptureQueriesContext(connection) as few:
+            restricted_prefixes()
+        for n in range(4):
+            vector(self.temp, f"speed-{n}")
+            vector(build_collection(self.catalog, f"wind-{n}"), "speed")
+
+        with CaptureQueriesContext(connection) as many:
+            restricted_prefixes()
+
+        self.assertEqual(len(many), len(few))
 
     def test_reverting_to_open_removes_the_prefix(self):
         self.change(self.rain, RESTRICTED)
@@ -391,6 +429,7 @@ class APolicyOverTheCeilingIsRefusedTests(AChangeOfDownloadAccessRewritesThePoli
     test_restricting_a_catalog_denies_every_collection_inheriting_from_it = None
     test_an_open_variable_in_a_restricted_collection_stays_under_the_collections_deny = None
     test_reverting_to_open_removes_the_prefix = None
+    test_a_vector_made_restricted_beside_its_parts_is_denied = None
     test_restricting_a_vectors_part_denies_the_vector_too = None
     test_reverting_to_inherit_removes_the_prefix = None
     test_another_organisations_prefixes_are_unaffected = None

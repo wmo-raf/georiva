@@ -13,6 +13,8 @@ created it, lands on that account.
 
 from __future__ import annotations
 
+from dataclasses import dataclass
+
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
 from django.db import models, transaction
@@ -44,11 +46,37 @@ def people(organisation):
 def data_users(organisation):
     """The people ``organisation`` looks after without their belonging to it.
 
-    :func:`people` less its own members (they need no grant). Someone who belongs
-    to *another* organisation and holds this one's grant is listed: here they are
-    a data user.
+    :func:`people` less its own members and the instance admins (they need no
+    grant). Someone who belongs to *another* organisation and holds this one's
+    grant is listed: here they are a data user.
     """
-    return people(organisation).exclude(organisation_memberships__organisation=organisation)
+    return people(organisation).exclude(organisation_memberships__organisation=organisation).exclude(is_superuser=True)
+
+
+@dataclass(frozen=True)
+class Waiting:
+    """What a member holds here as a data user, which applies again once their membership ends."""
+
+    #: Their live grants, their Access groups' included, as listings show them.
+    grants: tuple = ()
+    #: Their Access groups, with a grant or without: whatever one is granted later is theirs too.
+    groups: tuple = ()
+
+    def __bool__(self):
+        return bool(self.grants or self.groups)
+
+
+def waiting_behind_membership(organisation, user) -> Waiting:
+    """What ending ``user``'s membership of ``organisation`` gives back to them; nothing for an instance admin,
+    who downloads everything either way."""
+    from .datasets import shown
+
+    if user.is_superuser:
+        return Waiting()
+    return Waiting(
+        grants=tuple(shown(DownloadGrant.objects.filter(organisation=organisation).granted_to(user).live().distinct())),
+        groups=tuple(AccessGroup.objects.filter(organisation=organisation, memberships__user=user).order_by("name")),
+    )
 
 
 def _belongs_anywhere(user) -> bool:

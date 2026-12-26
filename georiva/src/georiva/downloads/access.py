@@ -214,7 +214,8 @@ def _named_parts(variable, siblings, mapping) -> list[Variable]:
     if mapping is None:
         mapping = {}
         # The first made, when two read the same band, whatever order the siblings come in.
-        for sibling in sorted(siblings, key=lambda s: s.pk):
+        # One being created, which the bucket policy measures before it is saved, has no pk and comes last.
+        for sibling in sorted(siblings, key=lambda s: (s.pk is None, s.pk)):
             if sibling.vector_components is None:
                 primary = sibling._named_sources().get("primary")
                 if primary:

@@ -194,6 +194,8 @@ def organisation_member_remove(request, pk):
     require_org_admin(request)
     membership = get_org_object_or_404(request, OrganisationMembership.objects.select_related("user"), pk=pk)
 
+    from georiva.downloads.granting import waiting_behind_membership
+
     if request.method == "POST":
         username = str(membership.user)
         membership.delete()
@@ -215,6 +217,8 @@ def organisation_member_remove(request, pk):
             "header_icon": "user",
             "organisation": organisation,
             "membership": membership,
+            "waiting": waiting_behind_membership(organisation, membership.user),
+            "person_url": reverse("data_access_user", args=[membership.user_id]),
             "cancel_url": reverse("organisation_members"),
         },
     )

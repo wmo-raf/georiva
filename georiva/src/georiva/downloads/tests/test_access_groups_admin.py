@@ -6,7 +6,10 @@ group works is proven the way that matters: its members download through the
 gate, or are refused.
 """
 
+from datetime import timedelta
+
 from django.urls import reverse
+from django.utils import timezone
 
 from georiva.downloads.models import AccessGroup, DownloadGrant
 from georiva.organisations.tests.factories import PASSWORD, add_member, make_user
@@ -194,6 +197,53 @@ class ADataUserWhoBecameAMemberTests(AccessGroupsTestCase):
 
         self.assertNotContains(response, "This organisation has no access groups yet.")
         self.assertContains(response, "In none of this organisation's access groups.", html=True)
+
+    def removal(self):
+        """The page an org admin confirms the removal on."""
+        return self.client.get(reverse("organisation_member_remove", args=[self.membership.pk]))
+
+    def test_removing_them_says_what_applies_again(self):
+        grant_to_group(self.researchers, self.licensed)
+        DownloadGrant.objects.create(user=self.partner, variable=self.rainfall)
+
+        response = self.removal()
+
+        self.assertContains(response, "apply again")
+        through = f"<li>{self.licensed.name} (collection), through {self.researchers.name}</li>"
+        self.assertContains(response, through, html=True)
+        self.assertContains(response, f"<li>{self.rainfall.name} (variable)</li>", html=True)
+        self.assertContains(response, self.page)
+
+    def test_a_group_with_no_grant_is_named_when_they_are_removed(self):
+        # What it is granted later would be theirs.
+        self.assertContains(self.removal(), f"In access groups: {self.researchers.name}")
+
+    def test_removing_someone_with_nothing_waiting_says_nothing_of_it(self):
+        self.researchers.memberships.all().delete()
+        DownloadGrant.objects.create(
+            user=self.partner, collection=self.licensed, ends_at=timezone.now() - timedelta(days=1)
+        )
+
+        self.assertNotContains(self.removal(), "apply again")
+
+    def test_the_instance_admins_delete_page_says_it_too(self):
+        DownloadGrant.objects.create(user=self.partner, collection=self.licensed)
+        self.login(make_user("root", superuser=True))
+
+        response = self.client.get(reverse("organisation_membership:delete", args=[self.membership.pk]))
+
+        self.assertContains(response, "apply again")
+        self.assertContains(response, f"{self.licensed.name} (collection)")
+
+    def test_the_instance_admin_is_not_listed_as_a_data_user(self):
+        root = make_user("root", superuser=True)
+        root.email = "root@georiva.example"
+        root.save()
+        DownloadGrant.objects.create(user=root, collection=self.licensed)
+
+        response = self.client.get(reverse("data_access_users"))
+
+        self.assertNotContains(response, reverse("data_access_user", args=[root.pk]))
 
     def test_the_instance_admin_is_not_put_in_a_group_either(self):
         # They download everything too, though they hold no membership.

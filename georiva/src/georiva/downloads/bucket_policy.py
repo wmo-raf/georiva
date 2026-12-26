@@ -105,7 +105,7 @@ def restricted_prefixes(pending=None, *, organisation=None) -> list[str]:
     it is written. The tree is loaded once and wired up in memory, so a pending
     node is the one every prefix and every inheritance is read from.
     """
-    from .access import collection_is_denied, is_gated, vector_parts
+    from .access import collection_is_denied, is_gated, vector_parts_among
 
     catalogs = {
         c.pk: c
@@ -153,15 +153,14 @@ def restricted_prefixes(pending=None, *, organisation=None) -> list[str]:
         elif collection_is_denied(collection):
             prefixes.add(collection_prefix(collection))
 
-    for variable in variables.values():
-        collection = collections.get(variable.collection_id)
-        if collection is None or collection_is_denied(collection):
+    held = [variable for variable in variables.values() if variable.collection_id in collections]
+    for variable in held:
+        variable.collection = collections[variable.collection_id]
+    parts = vector_parts_among(held)
+    for variable in held:
+        if collection_is_denied(variable.collection):
             continue
-        variable.collection = collection
-        parts = [variables.get(part.pk, part) for part in vector_parts(variable)]
-        for part in parts:
-            part.collection = collections.get(part.collection_id, collection)
-        if is_gated(variable, parts):
+        if is_gated(variable, parts.get(variable.pk, [])):
             prefixes.add(variable_prefix(variable))
 
     return sorted(prefixes)
