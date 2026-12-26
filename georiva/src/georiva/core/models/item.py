@@ -168,9 +168,25 @@ class ItemManager(models.Manager.from_queryset(ItemQuerySet)):
         repeat times and jump between forecasts. A feed with no reference times
         is one long run in time order.
         """
+        return self._neighbour(self.drawable_for(variable), item, direction)
+
+    def neighbour_shown(self, item, direction):
+        """The item before or after ``item`` on its public page, or None: by the
+        rule of :meth:`neighbour_for_variable`, among the collection's items with
+        an asset of any active variable to show, as that page switches variable in
+        place.
+        """
+        from georiva.core.storage.asset_location import showable_q
+
+        shown = Asset.objects.filter(showable_q(), item=models.OuterRef("pk"), variable__is_active=True)
+        candidates = self.filter(models.Exists(shown), collection_id=item.collection_id)
+        return self._neighbour(candidates, item, direction)
+
+    @staticmethod
+    def _neighbour(candidates, item, direction):
+        """The one of ``candidates`` before or after ``item`` in its run."""
         if direction not in ("prev", "next"):
             raise ValueError(f"direction must be 'prev' or 'next', not {direction!r}")
-        candidates = self.drawable_for(variable)
         if item.reference_time is not None:
             candidates = candidates.filter(reference_time=item.reference_time)
         else:

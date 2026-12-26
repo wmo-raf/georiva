@@ -3,7 +3,7 @@
  *
  * What the page knows is on its elements: the map's own `data-` attributes, and each card's.
  */
-(function async() {
+(function () {
     'use strict';
 
     const basemaps = {
@@ -34,22 +34,18 @@
     // Counts the layers asked for: one that arrives after another was asked for is not drawn.
     let layerRequest = 0;
 
-    let defaultBounds = null;
+    document.addEventListener('DOMContentLoaded', openPreview);
 
-
-    document.addEventListener('DOMContentLoaded', initializeMap);
-
-    async function initializeMap() {
+    async function openPreview() {
         const {basemapStyle, bounds} = document.getElementById('map').dataset;
         const [west, south, east, north] = JSON.parse(bounds || 'null') || [-180, -90, 180, 90];
-        defaultBounds = [[west, south], [east, north]];
 
         const style = await GeoRivaBasemap.load(basemapStyle, {basemap: currentBasemap});
 
         map = new maplibregl.Map({
             container: 'map',
             style,
-            bounds: defaultBounds,
+            bounds: [[west, south], [east, north]],
             fitBoundsOptions: {padding: 40},
             attributionControl: true,
         });
@@ -125,15 +121,6 @@
             showCompass: false
         });
         map.addControl(navControl, 'top-right');
-    }
-
-    function fitToBounds() {
-        if (currentAsset) {
-            const b = parseBounds(currentAsset.dataset.assetBounds);
-            map.fitBounds([[b[0], b[1]], [b[2], b[3]]], {padding: 40});
-        } else {
-            map.fitBounds(defaultBounds, {padding: 40});
-        }
     }
 
     function setupBasemapSelector() {
@@ -362,11 +349,6 @@
     // -----------------------------
     function parseBounds(boundsStr) {
         return (boundsStr || '').split(',').map(Number);
-    }
-
-    function safeParseFloat(v) {
-        const n = parseFloat(v);
-        return Number.isFinite(n) ? n : NaN;
     }
 
     /**
