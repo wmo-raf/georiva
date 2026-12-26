@@ -1,6 +1,6 @@
 """The item preview page draws what Titiler can draw."""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
@@ -33,10 +33,28 @@ class ItemPreviewTests(TestCase):
         self.assertContains(response, 'data-visualizable="true"')
         self.assertContains(response, "encoded-preview.png")
 
+    def test_the_header_says_the_exact_lead_time(self):
+        run = datetime(2026, 11, 16, tzinfo=UTC)
+        for lead, said in ((0, "+0h"), (30, "+30min"), (90, "+1h30min"), (360, "+6h")):
+            with self.subTest(said):
+                item = Item.objects.create(
+                    collection=self.tree["collection"], time=run + timedelta(minutes=lead), reference_time=run
+                )
+                response = self.client.get(reverse("item_preview", args=[item.pk]))
+                self.assertContains(response, f"Forecast {said}")
+
     def test_a_zarr_kept_here_is_not_drawn(self):
         # A Zarr that is no Upstream store has no tile route to ask.
         response = self._preview("kenya/gfs/t2m/2026/11/16/t2m.zarr", Asset.Format.ZARR)
         self.assertContains(response, 'data-visualizable="false"')
+
+    def test_a_switched_off_variable_is_not_drawn(self):
+        # The tile server draws nothing for it (#1080).
+        self.tree["variable"].is_active = False
+        self.tree["variable"].save()
+        response = self._preview("kenya/gfs/t2m/2026/11/16/t2m_120000.tif", Asset.Format.COG)
+        self.assertContains(response, 'data-visualizable="false"')
+        self.assertNotContains(response, "encoded-preview.png?")
 
     def test_an_assets_statistics_are_shown_in_the_served_unit_it_names(self):
         """Statistics are stored in the source unit and shown served (ADR 0046 §15):
@@ -110,7 +128,7 @@ class ItemPreviewTests(TestCase):
 
         self.assertEqual(response.context["map_bounds"], [-180.0, -90.0, 179.875, 90.0])
         self.assertContains(response, 'data-asset-bounds="-180.0,-90.0,179.875,90.0"')
-        self.assertContains(response, "[-180.0, -90.0],")
+        self.assertContains(response, 'data-bounds="[-180.0, -90.0, 179.875, 90.0]"')
         self.assertNotContains(response, "90.125")
 
 

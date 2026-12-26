@@ -7,7 +7,8 @@
 
 > **Also amended**, in sections of their own below: by [ADR 0030](0030-domain-events-beside-run-rows.md) (domain
 > events), by the public runs route (issue #592, headed "ADR 0036" below), on when the upload closer is asked (#1075),
-> on what a pull feed's declared set holds (#1074) and on partly ingested files (#1074).
+> on what a pull feed's declared set holds (#1074), on partly ingested files (#1074), and on *Keep the latest run
+> only*, which waits for a complete run (#1079). A variable's steps in the runs route carry data versions (#1080).
 > [ADR 0044](0044-an-upstream-store-is-harvested-step-by-step-and-titiler-reads-the-store.md) §6
 > adds a closer: a store harvest closes a run once every mapped Variable holds every step.
 
@@ -308,3 +309,80 @@ changed, and otherwise deleted. For the run:
 - **A changed file is pending again before the fetch counts it as stored.** The Loader compares it, rather than leaving
   that to the Bucket notification: otherwise the end of the fetch would find every file completed, close the run on its
   old content, and each notification would reopen it. A republished run closes once, when its last changed file is in.
+
+## Amendment — *Keep the latest run only* waits for a complete run (issue #1079)
+
+The Context names `retain_latest_run_only` as a consumer paying for the missing run boundary. It went on paying: it held
+the run of the newest Item, so the first step of a new run deleted the whole previous one, and the collection served a
+step or two until the new run arrived, or for good if it did not. Retention (`core/retention.py`) now reads this record:
+
+- **The latest run is the newest closed one** that still holds an Item retention does not delete for its age. Runs older
+  than it are deleted, complete or not, so one that arrives late goes at the next prune. Newer ones are arriving and
+  are kept. While no run is closed, none is deleted. `closed_by` is not asked: a run closed on quiet counts, as it
+  does for `latest_complete`.
+- **A closed run lacking a declared file is not complete here.** A pull feed's run closes when its fetch ends, without
+  the files that failed or are not published yet, so that nobody waits for them. One file of 41 would then replace the
+  whole run before it. So a closed run does not count while a file its fetches declared never reached the bucket: a
+  declared path no fetch has stored, or skipped as already there; nor while such a file, first stored after the run
+  closed, has not been ingested and the run closed again with it. It is kept, and so is the newest complete run before
+  it; older ones go. A path stored once that fails when fetched again is not lacking. A run no fetch declared (uploads,
+  pushes, drops) is complete once closed. When runs close, `latest_complete` and every other reader are as they were
+  (`run_closers.runs_closed_without_declared_files`).
+- **A feed whose plan always holds a file that never comes has no complete run**, so this setting drops none of its
+  older runs. They go only as their steps pass, where past forecasts are not kept; where they are, every run stays until
+  the plan is put right.
+- **A reopened run is incomplete**, so it deletes nothing until it closes again. What was deleted while it was closed
+  stays *retired*: its closings say it was complete once, and the Sweep does not bring the older run back to be deleted
+  again. A run that lacked a declared file at each closing never retired one.
+- **A forecast a per-run product makes** has no `RunIngestion` rows (#1078), so its product's units say which run is
+  the latest: the newest run held whose units have all ended, each with its output (`forecast_runs.whole_runs`). The
+  first outputs of a new run delete nothing.
+  - A unit that failed, or was never queued, lacks its output, and the run before stays until it is made. One that
+    keeps failing keeps that run until a later run is whole.
+  - A parked unit lacks its output only if its forecast was to give that day. A product may ask for three days of a
+    forecast two days long, so a day past the run's last step is not waited for, provided the forecast holds that run
+    whole by the rules above. The run's last step is that of the Variables the product reads: temperature may go on
+    for days after rain ends. Nor is a day waited for whose first steps the forecast, still holding the run whole, has
+    let go of for their age. A day in the middle of the run that could not be made is.
+    A pushed or uploaded run that closed on quiet without the last files of a Variable the product reads is taken to
+    end there, as the forecast itself takes that run for complete. A **harvested** run says more: closed by hand or
+    on quiet with a Shortfall (ADR 0062), it is not whole, and a run made of it that lacks a day replaces none (#817).
+    What can be made of it is made all the same.
+  - Once the forecast holds nothing of the run, it excuses no missing day: a partial run does not become whole because
+    its input was dropped. A run that was whole but for days past its forecast's end is then no longer known to be. It
+    stays until the next whole run, one run too many at most times, and what it had replaced stays retired.
+  - An output past its time, where past forecasts are not kept, is not asked about.
+  - A run that is open again, or is being made anew, deletes nothing. What it had already replaced stays retired, so
+    neither catching up nor a reader further down the chain takes those outputs for lost. An output of the older run
+    that is still there is not withdrawn on that ground.
+- **A collection with neither run records nor such a product** drops no run for another: none is known to be complete.
+  Before, it held its newest run. No run arrives there: every forecast file ingested records its run. What is left is
+  the outputs kept of a deleted product, whose newest run may have been half made; a collection last fed before runs
+  were recorded, or before it was made a forecast; and what a deleted harvest feed left. If files come again, their
+  first complete run replaces the older ones.
+- **The two settings are independent.** *Keep past forecasts* says whether a step stays once its valid time has passed;
+  *Keep the latest run only* whether an older run does. With both, the latest run is held whole, its past steps
+  included, and STAC serves them. Before, the first setting switched the second off.
+- **Area statistics follow the Items**: their sweeps ask the same rule (`retention.retained_items_q`), so what
+  retention keeps keeps its statistics. They apply it only where retention prunes (`retention.is_prunable`): a harvested
+  collection's Items keep their statistics, and have missing ones computed again, until the harvest deletes the Item,
+  which takes its statistics with it.
+
+A harvested collection is still pruned only by its harvest (ADR 0042 §14), which carries both settings out by this same
+rule since #817: "the latest run" is the newest complete one there too, and must be one the harvest holds whole itself.
+
+## Amendment — a variable's steps carry their data versions (issue #1080)
+
+*2026-12-25.* Caches keep a texture only when its `v=` names the data as well as the render config (ADR 0021). A client
+that writes its own texture addresses had no way to learn the data half without asking for each step's Item.
+
+- **`?variable=<slug>` adds `data_versions` to each run** (and to `latest_complete`): one short string for each of
+  `valid_times`, in the same order. A list beside the times, not objects in place of them, so a client that reads
+  `valid_times` sees no change, and a run of 60 steps grows by under 1 KB. Without `variable` there is none: a step
+  then has as many versions as it has variables.
+- **It is computed from the asset's row by `data_version_token`**, as the addresses core writes and the version the
+  tile server is told are. It comes from the query that finds the steps, so it costs no other.
+- **A vector pair is two listings**, u's and v's, matched by valid time. Such a client already asks for both, to know
+  the steps both hold.
+- **The response is `no-store`.** Kept, it would name the version from before a correction. An old version draws the
+  corrected data all the same, only uncached.

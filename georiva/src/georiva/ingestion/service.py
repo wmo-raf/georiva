@@ -12,6 +12,7 @@ from georiva.core.models import Catalog, Collection, ProductPublished, Variable
 from georiva.core.storage import BucketType, storage
 from georiva.core.storage.filename import parse_path
 from georiva.core.storage.path_resolution import resolve_org_catalog
+from georiva.core.utils import utc_label
 from georiva.events.context import ensure_context
 from georiva.events.recording import record
 from georiva.formats.registry import format_registry
@@ -524,6 +525,6 @@ class IngestionService:
                 ts for ts in timestamps if ts not in held[variable.slug] and variable.has_step(run, ensure_utc(ts))
             ]
             if missing:
-                shown = ", ".join(f"{ts:%Y-%m-%d %H:%M}" for ts in missing[:5])
+                shown = ", ".join(utc_label(ts) for ts in missing[:5])
                 more = f" and {len(missing) - 5} more" if len(missing) > 5 else ""
                 result.add_not_held(f"{collection.slug}/{variable.slug} at {shown}{more}")

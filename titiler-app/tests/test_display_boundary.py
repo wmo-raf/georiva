@@ -10,7 +10,7 @@ the geometry says rather than where its degrees would.
 import json
 
 import numpy as np
-from app.boundary import contains, inside_mask
+from app.boundary import inside_mask
 from rasterio.io import MemoryFile
 
 from tests.conftest import CATALOG, COLLECTION, KVP_BASE, ORG, TILE_CONFIG, VARIABLE, overriding
@@ -44,37 +44,6 @@ def identify(client, i):
     return client.get(f"/{ORG}/wmts", params=overriding(GFI, I=str(i))).json()["value"]
 
 
-class TestContains:
-    def test_a_point_inside_a_polygon_is_inside(self):
-        assert contains(WEST_HALF, -90, 0)
-
-    def test_a_point_outside_is_not(self):
-        assert not contains(WEST_HALF, 90, 0)
-
-    def test_a_hole_is_outside(self):
-        ring = [[0, 0], [10, 0], [10, 10], [0, 10], [0, 0]]
-        hole = [[4, 4], [6, 4], [6, 6], [4, 6], [4, 4]]
-        polygon = {"type": "Polygon", "coordinates": [ring, hole]}
-
-        assert contains(polygon, 1, 1)
-        assert not contains(polygon, 5, 5)
-
-    def test_any_part_of_a_multipolygon_counts(self):
-        multi = {
-            "type": "MultiPolygon",
-            "coordinates": [
-                [[[0, 0], [1, 0], [1, 1], [0, 1], [0, 0]]],
-                [[[10, 10], [11, 10], [11, 11], [10, 11], [10, 10]]],
-            ],
-        }
-
-        assert contains(multi, 10.5, 10.5)
-        assert not contains(multi, 5, 5)
-
-    def test_something_that_is_not_an_area_contains_nothing(self):
-        assert not contains({"type": "Point", "coordinates": [0, 0]}, 0, 0)
-
-
 class TestInsideMask:
     def test_a_tile_in_the_outlines_own_crs_splits_where_the_outline_does(self):
         # Eight degrees wide, outline covers the western half.
@@ -87,6 +56,19 @@ class TestInsideMask:
 
         assert mask[:, :3].all()
         assert not mask[:, 5:].any()
+
+    def test_a_hole_and_the_gap_between_two_parts_are_outside(self):
+        ring = [[0, 0], [6, 0], [6, 6], [0, 6], [0, 0]]
+        hole = [[2, 2], [4, 2], [4, 4], [2, 4], [2, 2]]
+        far = [[10, 0], [12, 0], [12, 6], [10, 6], [10, 0]]
+        parts = {"type": "MultiPolygon", "coordinates": [[ring, hole], [far]]}
+
+        mask = inside_mask(parts, (0, 0, 12, 12), "EPSG:4326", (24, 24))
+
+        # Half a degree a pixel, rows from the north.
+        assert mask[22, 1] and mask[22, 22]
+        assert not mask[18, 6]
+        assert not mask[18, 16]
 
     def test_the_outline_is_projected_into_a_mercator_tile(self):
         mask = inside_mask(WEST_HALF, (-20037508.34, -20037508.34, 20037508.34, 20037508.34), "EPSG:3857", (64, 64))
@@ -129,6 +111,49 @@ class TestAClickFollowsTheMap:
         seed(fake_redis, seed_cog)
 
         assert identify(client, 192) is not None
+
+
+#: A country's worth of slanting outline, with a hole, inside tile 4/9/8.
+SLANTING = {
+    "type": "MultiPolygon",
+    "coordinates": [
+        [
+            [[33.9, -4.7], [41.9, -1.7], [41.0, -0.4], [35.0, -0.9], [33.9, -4.7]],
+            [[36.0, -2.8], [38.0, -2.1], [37.0, -1.6], [36.0, -2.8]],
+        ],
+        [[[25.0, -15.0], [30.0, -12.0], [27.0, -9.0], [25.0, -15.0]]],
+    ],
+}
+
+
+class TestAClickOnTheOutline:
+    """A pixel the outline only crosses is drawn, so a click on it reads its value (#1080)."""
+
+    ON_THE_TILE = {"TILEMATRIX": "4", "TILEROW": "8", "TILECOL": "9"}
+
+    def test_every_pixel_beside_the_outline_answers_as_it_is_drawn(self, client, fake_redis, seed_cog):
+        seed(fake_redis, seed_cog, boundary=SLANTING)
+        tile = client.get(f"/{ORG}/wmts", params=overriding(KVP_BASE, **self.ON_THE_TILE))
+        drawn = alpha_of(tile.content) > 0
+        # Pixels with a neighbour that is not as they are: both sides of the outline.
+        edge = np.zeros_like(drawn)
+        for axis in (0, 1):
+            for step in (1, -1):
+                edge |= drawn != np.roll(drawn, step, axis)
+        rows, columns = np.nonzero(edge)
+        assert len(rows) > 100
+
+        disagreeing = [
+            (i, j)
+            for j, i in zip(rows.tolist(), columns.tolist(), strict=True)
+            if (self.click(client, i, j) is not None) != drawn[j, i]
+        ]
+
+        assert disagreeing == []
+
+    def click(self, client, i, j):
+        pixel = overriding(GFI, **self.ON_THE_TILE, I=str(i), J=str(j))
+        return client.get(f"/{ORG}/wmts", params=pixel).json()["value"]
 
 
 class TestTheEncodedTextureIsCroppedToo:

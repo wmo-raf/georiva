@@ -129,18 +129,23 @@ class RewarmingTests(TestCase):
         return json.loads(self.redis.get(variable_cache_key(variable)))
 
     def test_choosing_display_puts_the_outline_in_the_cache(self):
-        self.catalog.boundary = self.boundary
-        self.catalog.clip_mode = ClipMode.DISPLAY
-        self.catalog.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.catalog.boundary = self.boundary
+            self.catalog.clip_mode = ClipMode.DISPLAY
+            self.catalog.save()
 
         self.assertIn("boundary", self.cached())
 
     def test_leaving_display_takes_it_out_again(self):
-        self.catalog.boundary = self.boundary
-        self.catalog.clip_mode = ClipMode.DISPLAY
-        self.catalog.save()
-        self.catalog.clip_mode = ClipMode.MASK
-        self.catalog.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            self.catalog.boundary = self.boundary
+            self.catalog.clip_mode = ClipMode.DISPLAY
+            self.catalog.save()
+        self.assertIn("boundary", self.cached())
+
+        with self.captureOnCommitCallbacks(execute=True):
+            self.catalog.clip_mode = ClipMode.MASK
+            self.catalog.save()
 
         self.assertNotIn("boundary", self.cached())
 

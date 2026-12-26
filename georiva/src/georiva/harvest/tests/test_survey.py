@@ -7,6 +7,7 @@ It reads through the Upstream catalog client and writes nothing: these are
 Upstream, and nothing reaches a network.
 """
 
+from dataclasses import replace
 from datetime import UTC, datetime
 
 from django.test import SimpleTestCase
@@ -341,6 +342,14 @@ class ShapeTests(SurveyMixin, SimpleTestCase):
         self.add_days(lambda n: f"{OWN}/{n}.tif")
 
         self.assertTrue(self.survey().harvestable)
+
+    def test_a_collection_that_does_not_answer_gets_no_verdict(self):
+        # What the catalog says of it is all a survey has to go on here: with no answer there is nothing to judge.
+        self.upstream.collections_unreachable = BROKEN
+        for is_api in (True, False):
+            self.upstream.is_api = is_api
+            with self.subTest(is_api=is_api), self.assertRaises(UpstreamUnreachable):
+                self.survey()
 
     def test_only_a_sample_of_a_long_listing_is_read(self):
         for n in range(1, 29):
@@ -816,6 +825,73 @@ class StoreSurveyTests(SurveyMixin, SimpleTestCase):
 
         self.assertEqual(self.survey().shape, Shape.SERIES_STORE)
 
+    def shard(self, path, shards):
+        """The store keeps several pieces of the array at `path` in each file, which spans `shards` of its steps."""
+        chunking = self.upstream.store_chunking[STORE]
+        chunking[path] = replace(chunking[path], shards=shards)
+
+    def test_a_store_that_keeps_several_time_steps_in_one_file_is_refused_with_why(self):
+        # One map a piece, four steps a file: whether a step has arrived cannot be told from outside the file (#1077).
+        self.map_shaped(arrays={"temperature_2m": (RUN_STEP_GRID, (1, 1, 721, 1440)), **BESIDE})
+        self.shard("temperature_2m", (1, 4, 721, 1440))
+
+        found = self.survey()
+
+        self.assertFalse(found.harvestable)
+        self.assertIn("several time steps in one file", found.reason)
+        self.assert_plain(found.reason)
+
+    def test_only_the_arrays_kept_so_are_not_offered(self):
+        self.map_shaped()
+        self.shard("wind_u_10m", (1, 4, 721, 1440))
+        self.shard("temperature_2m", (1, 1, 721, 1440))  # one step a file: read as if it were not packed so
+
+        store = self.survey().store
+
+        self.assertEqual([array.path for array in store.offered], ["temperature_2m"])
+        self.assertEqual(
+            next(array.reason for array in store.arrays if array.path == "wind_u_10m"),
+            "It keeps several time steps in one file, which GeoRiva cannot read yet.",
+        )
+
+    def test_a_store_whose_maps_cross_the_180_line_is_refused_with_why(self):
+        self.map_shaped()
+        why = "its map crosses the 180° line"
+        self.upstream.why_misplaced = {"temperature_2m": why, "wind_u_10m": why}
+
+        found = self.survey()
+
+        self.assertFalse(found.accepted)
+        self.assertEqual(found.shape, Shape.UNMAPPABLE_STORE)
+        self.assertIn("Its map crosses the 180° line.", found.reason)
+
+    def test_only_the_arrays_on_such_a_grid_are_not_offered(self):
+        self.map_shaped()
+        self.upstream.why_misplaced = {"wind_u_10m": "its map crosses the 180° line"}
+
+        found = self.survey()
+
+        self.assertTrue(found.accepted)
+        self.assertEqual(
+            {array.path: array.reason for array in found.store.arrays},
+            {"temperature_2m": "", "wind_u_10m": "Its map crosses the 180° line."},
+        )
+
+    def test_an_array_that_keeps_several_values_of_an_extra_axis_in_one_file_is_not_offered(self):
+        self.upstream.become_store(
+            STORE,
+            {**FORECAST, "ensemble_member": CubeDimension("ensemble_member", kind="other", size=2, values=(0, 1))},
+            {
+                "temperature_2m": (
+                    ("init_time", "ensemble_member", "lead_time", "latitude", "longitude"),
+                    (1, 1, 1, 721, 1440),
+                )
+            },
+        )
+        self.shard("temperature_2m", (1, 2, 1, 721, 1440))
+
+        self.assertIn("several ensemble member values in one file", self.survey().reason)
+
     def test_a_series_shaped_store_is_judged_from_its_own_description_and_none_of_its_data_is_read(self):
         self.series_shaped()
 
@@ -972,6 +1048,58 @@ class StoreSurveyTests(SurveyMixin, SimpleTestCase):
         )
 
         self.assertEqual(self.survey().shape, Shape.MAP_STORE, "the store's chunking, under the collection's names")
+
+    def test_an_array_with_an_axis_its_collection_leaves_out_of_it_is_refused_with_why(self):
+        """A harvest goes by the axes the collection gives an array, so it could never read this one (#1077)."""
+        members = CubeDimension("ensemble_member", kind="other", size=3, values=(0, 1, 2))
+        whole = (RUN_STEP_GRID, (1, 1, 721, 1440))
+        self.upstream.become_store(
+            STORE, {**FORECAST, "ensemble_member": members}, {"temperature_2m": whole, "wind_u_10m": whole}
+        )
+        self.upstream.store_chunking[STORE]["temperature_2m"] = StoreChunking(
+            ("init_time", "lead_time", "ensemble_member", "latitude", "longitude"),
+            (1024, 209, 3, 721, 1440),
+            (1, 1, 1, 721, 1440),
+        )
+
+        store = self.survey().store
+
+        self.assertEqual(
+            {array.path: array.reason for array in store.arrays},
+            {
+                "temperature_2m": "Its collection and the store disagree on what it is divided by (“ensemble_member”).",
+                "wind_u_10m": "",
+            },
+        )
+
+    def test_an_array_the_store_names_no_axes_of_is_refused_with_why(self):
+        """A harvest places its maps by those names, so it could never read this one (#1077)."""
+        whole = (RUN_STEP_GRID, (1, 1, 721, 1440))
+        self.upstream.become_store(STORE, FORECAST, {"temperature_2m": whole, "wind_u_10m": whole})
+        self.upstream.store_chunking[STORE]["temperature_2m"] = StoreChunking(
+            (), (1024, 209, 721, 1440), (1, 1, 721, 1440)
+        )
+
+        store = self.survey().store
+
+        self.assertEqual(
+            {array.path: array.reason for array in store.arrays},
+            {
+                "temperature_2m": "The store does not name what it is divided by, so GeoRiva cannot place its maps.",
+                "wind_u_10m": "",
+            },
+        )
+
+    def test_a_store_whose_collection_gives_its_arrays_no_axes_is_refused_with_why(self):
+        self.map_shaped(arrays={"temperature_2m": ((), None)})
+        self.upstream.store_chunking[STORE]["temperature_2m"] = StoreChunking(
+            RUN_STEP_GRID, (1024, 209, 721, 1440), (1, 1, 721, 1440)
+        )
+
+        found = self.survey()
+
+        self.assertEqual(found.shape, Shape.UNMAPPABLE_STORE)
+        self.assertIn("disagree on what it is divided by", found.reason)
 
     def test_a_store_that_does_not_open_and_whose_collection_gives_no_chunking_is_refused_for_the_access_alone(self):
         self.upstream.become_store(
@@ -1206,6 +1334,37 @@ class AssetTests(SurveyMixin, SimpleTestCase):
         self.assertEqual(readable, {"rainfall": True, "anomaly": False})
 
 
+class MisplacedFileTests(SurveyMixin, SimpleTestCase):
+    """A file on a grid that places west of Greenwich, or past 180, would be missed on (#1077)."""
+
+    WHY = "its map crosses the 180° line without going all the way round the globe"
+
+    def misplace(self, href):
+        self.upstream.probes[href] = AssetProbe(readable=True, tiled=True, overviews=True, why_misplaced=self.WHY)
+
+    def test_a_collection_of_such_files_is_refused_with_why(self):
+        self.add_days(lambda n: "https://data.upstream.example/pacific.tif")
+        self.misplace("https://data.upstream.example/pacific.tif")
+
+        found = self.survey()
+
+        self.assertFalse(found.accepted)
+        self.assertEqual(found.shape, Shape.UNPLACED_RASTERS)
+        self.assertIn(self.WHY, found.reason)
+        self.assertNotIn("account", found.reason)
+        self.assertTrue(found.reached_by_reading)
+
+    def test_one_such_file_does_not_condemn_the_others(self):
+        self.add_days(lambda n: "https://data.upstream.example/rain.tif")
+        self.add_days(lambda n: "https://data.upstream.example/pacific.tif", days=(4, 5), key="sst")
+        self.misplace("https://data.upstream.example/pacific.tif")
+
+        found = self.survey()
+
+        self.assertTrue(found.accepted)
+        self.assertEqual({a.key: (a.readable, a.problem) for a in found.assets}["sst"], (False, self.WHY))
+
+
 class FileLocationTests(SurveyMixin, SimpleTestCase):
     def test_files_on_the_catalogs_own_host_need_no_confirmation(self):
         self.add_days(lambda n: f"{OWN}/{n}.tif")
@@ -1268,6 +1427,62 @@ class FileLocationTests(SurveyMixin, SimpleTestCase):
                 self.assertEqual(found.proposed_locations, [])
                 self.assertEqual(self.upstream.probed, [])
                 self.assertFalse(found.harvestable)
+
+    #: Addresses refused for how they are spelled, on a host whose other files are fine (#1077).
+    MISSPELLED = (
+        "https://data.elsewhere.example/quick look.tif",
+        "https://user:secret@data.elsewhere.example/look.tif",
+        "https://data.elsewhere.example:99999/look.tif",
+        "https://data.elsewhere.example/" + "x" * 500 + ".tif",
+    )
+
+    def test_one_misspelled_address_is_refused_alone_whichever_file_is_listed_first(self):
+        good = "https://data.elsewhere.example/rain.tif"
+        for bad in self.MISSPELLED:
+            for order in (("look", "rain"), ("rain", "look")):
+                with self.subTest(bad=bad[:60], order=order):
+                    self.upstream.items, self.upstream.probed, self.upstream.hosts_resolved = [], [], []
+                    hrefs = {"look": bad, "rain": good}
+                    self.upstream.add_item(
+                        day(1), {key: UpstreamAsset(href=hrefs[key], media_type=COG) for key in order}
+                    )
+
+                    found = self.survey()
+
+                    self.assertTrue(found.harvestable)
+                    readable = {asset.key: asset.readable for asset in found.assets}
+                    self.assertEqual(readable, {"look": False, "rain": True})
+                    # The refused address is never opened, though its host is one that may be.
+                    self.assertEqual([href for href, _ in self.upstream.probed], [good])
+                    (location,) = found.proposed_locations
+                    self.assertEqual((location.host, location.problem), ("data.elsewhere.example", ""))
+                    self.assertEqual(self.upstream.hosts_resolved, ["data.elsewhere.example"])
+
+    def test_an_s3_address_naming_no_file_does_not_refuse_the_rest_of_its_bucket(self):
+        self.upstream.add_item(
+            day(1),
+            {
+                "look": UpstreamAsset(href=f"s3://{BUCKET}", media_type=COG),
+                "rain": UpstreamAsset(href=f"s3://{BUCKET}/1.tif", media_type=COG),
+            },
+        )
+
+        found = self.survey()
+
+        self.assertEqual([href for href, _ in self.upstream.probed], [f"https://{BUCKET_HOST}/1.tif"])
+        self.assertEqual([loc.host for loc in found.proposed_locations], [BUCKET_HOST])
+        self.assertEqual(self.upstream.regions_asked, [BUCKET])
+
+    def test_a_private_host_is_never_opened_however_many_of_its_files_are_listed(self):
+        self.upstream.addresses["data.internal.example"] = ["10.0.0.7"]
+        hrefs = {"a": "https://data.internal.example/a b.tif", "b": "https://data.internal.example/b.tif"}
+        self.upstream.add_item(day(1), {k: UpstreamAsset(href=href, media_type=COG) for k, href in hrefs.items()})
+
+        found = self.survey()
+
+        self.assertEqual((found.shape, found.proposed_locations), (Shape.NEEDS_ACCOUNT, []))
+        self.assertEqual(self.upstream.probed, [])
+        self.assertIn("private", {asset.key: asset.problem for asset in found.assets}["b"])
 
     def test_a_plain_http_host_is_not_proposed(self):
         self.add_days(lambda n: f"http://data.elsewhere.example/{n}.tif")

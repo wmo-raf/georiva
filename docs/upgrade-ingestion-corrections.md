@@ -4,7 +4,8 @@ Read this when you upgrade an instance to the release holding #1074. That releas
 wrong place, at the wrong time or with the wrong values, and files that were lost while the admin said "Completed".
 
 It corrects **new** ingestions. It does not touch what is already stored, and no list of affected data was made for you:
-nobody has inspected an operational instance. This page says what to look for and how to repair it.
+nobody has inspected an operational instance. This page says what to look for and how to repair it. If the instance has
+harvest feeds, read [After the harvest corrections](upgrade-harvest-corrections.md) (#1077) as well.
 
 **What was tested.** Each Python snippet was run once in a test database holding one item of two variables, to see that it
 runs. Nothing on this page has been run against real data, and a step marked *not run* has not been carried
@@ -342,7 +343,8 @@ Do this after the files are in again.
   left out and read from their files, so ingest the older files again first if you want them in it.
 
 - **A collection's dates and area** could move back when two files were ingested at once, and before this release they never
-  shrank when items were deleted, by hand or by forecast retention. From
+  shrank when items were deleted, by hand or by forecast retention. A harvest that died part-way left out the items it
+  had indexed (#1077), and a derived product that makes areas gave its collection none. From
   now on a collection is corrected when an item is next deleted from it, so an active forecast soon corrects itself. This command sets every collection to the items it holds, wider or narrower (*not run on real data*). Do it last, after
   the items are deleted and ingested again. It is safe while files are being ingested, and to run again:
 
@@ -375,6 +377,9 @@ Do this after the files are in again.
   files; those after it are written. The collection's Timeseries panel names it, with why. It is tried again when its files change. Where three
   in a row are refused, those beyond them are not tried, only counted. When none of the newest fits, the panel says to rebuild the store.
   If one variable is on a grid of its own, leave it out of the store.
+- A run or period with a missing or damaged file no longer stops a Full Zarr store (#1081). It is left out, those after it are written, and
+  it is tried again after 5 minutes, 15 minutes, then every hour, or at once when its files are sent again. The Timeseries panel names it,
+  with why.
 - An asset from before the upgrade does not say its grid: its item speaks for it, unless their sizes differ. Two files of the same size
   over different places, filling one item, are therefore not found by the query above. Send them again.
 - Harvested items outside their feed's window are not listed by a harvest, so those from before the upgrade still say EPSG:4326.

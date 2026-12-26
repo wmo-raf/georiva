@@ -36,7 +36,7 @@ class OrganisationSlugValidationTests(TestCase):
             validate_org_slug("a" * 51)
 
     def test_rejects_reserved_words(self):
-        for slug in ["admin", "api", "static", "media", "www", "martin"]:
+        for slug in ["admin", "api", "static", "media", "www", "martin", "s3"]:
             with self.subTest(slug=slug):
                 with self.assertRaises(ValidationError):
                     validate_org_slug(slug)

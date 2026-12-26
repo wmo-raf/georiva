@@ -67,6 +67,10 @@ are written to internal Published collections already on a common analysis grid,
 and the multi-input transform is trivial. Calendar conversion (e.g. CMIP6 360-day → Gregorian) is a geoprocessing
 op.
 
+> **Amended (#1078).** Most assets have no checksum, so an input is now told by its Item, its Asset and when the
+> Asset row was last written (`modified`), with the checksum where there is one. An input added, deleted or
+> corrected each changes the hash. `processing/staleness.py` is where a unit's inputs are compared.
+
 **Versioning is overwrite-in-place.** An input's version is its `Asset.checksum`; a unit's `input_hash` =
 `hash(sorted(input checksums) + recipe_version)`. Idempotency: if a Published item for the unit already records a
 matching `input_hash` + `recipe_version`, no-op; else (re)compute and update the item's assets in place. No

@@ -154,6 +154,74 @@ class PreviewTests(PreviewTestCase):
         self.assertEqual(found.state, previews.FAILED)
         self.assertIn("Nothing to load", found.facts["error"])
 
+    def test_a_picture_that_cannot_be_kept_is_a_failure_said_not_a_preview_still_computing(self):
+        bucket = type(storage.previews)
+        put = bucket.put
+
+        def full(this, path, content, *args, **kwargs):
+            if path.endswith(".png"):
+                raise OSError("No space left on the storage")
+            return put(this, path, content, *args, **kwargs)
+
+        with mock.patch.object(bucket, "put", full):
+            found = self.preview()
+
+        self.assertEqual(found.state, previews.FAILED)
+        self.assertIn("No space left", found.facts["error"])
+
+
+class RefusedPreviewTests(PreviewTestCase):
+    """A preview the queue or storage refuses says why at once: nothing is coming that its page could wait for."""
+
+    def refusing(self, allowed=0):
+        """The previews bucket takes ``allowed`` more objects, then no more."""
+        bucket = type(storage.previews)
+        put, taken = bucket.put, []
+
+        def full(this, path, content, *args, **kwargs):
+            taken.append(path)
+            if len(taken) > allowed:
+                raise OSError("No space left on the storage")
+            return put(this, path, content, *args, **kwargs)
+
+        return mock.patch.object(bucket, "put", full)
+
+    def assert_failed(self, found, why):
+        self.assertEqual(found.state, previews.FAILED)
+        self.assertIn(why, found.facts["error"])
+        self.assertEqual(previews.states(self.product, self.unit, [None]), {None: previews.FAILED})
+
+    def test_one_that_cannot_be_queued(self):
+        with mock.patch.object(preview_task, "delay", side_effect=ConnectionError("Redis is unreachable")):
+            asked = previews.request(self.product, self.unit)
+
+        self.assert_failed(asked, "Redis is unreachable")
+        self.assert_failed(previews.find(self.product, self.unit), "Redis is unreachable")
+        self.assertEqual(self.preview().state, previews.DONE)
+
+    def test_one_whose_failure_storage_refuses_too(self):
+        with self.refusing(allowed=1):
+            found = self.preview()
+
+        self.assert_failed(found, "No space left")
+        with mock.patch.object(preview_task, "delay"):
+            previews.request(self.product, self.unit)
+        self.assertEqual(previews.find(self.product, self.unit).state, previews.RUNNING)
+
+    def test_one_storage_refuses_from_the_start(self):
+        with self.refusing(), mock.patch.object(preview_task, "delay") as delay:
+            previews.request(self.product, self.unit)
+
+        delay.assert_not_called()
+        self.assert_failed(previews.find(self.product, self.unit), "No space left")
+        self.assertEqual(self.preview().state, previews.DONE)
+
+    def test_the_page_opens_with_the_cache_down(self):
+        with mock.patch.object(preview_task, "delay"):
+            previews.request(self.product, self.unit)
+        with mock.patch("georiva.processing.previews.cache.get", side_effect=ConnectionError("Redis is unreachable")):
+            self.assertEqual(previews.find(self.product, self.unit).state, previews.RUNNING)
+
 
 class PreviewKeyTests(PreviewTestCase):
     def test_the_same_graph_arguments_and_unit_are_the_same_preview(self):

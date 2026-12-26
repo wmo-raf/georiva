@@ -11,8 +11,13 @@ from django.test import TestCase, override_settings
 from django.urls import reverse
 
 from georiva.core.machine_plane.palette_cache import warm_all
-from georiva.core.machine_plane.remote_assets import PUBLISHED_FIELD, REMOTE_ASSETS_KEY_PREFIX, variable_key
-from georiva.core.models import Asset, Collection
+from georiva.core.machine_plane.remote_assets import (
+    PUBLISHED_FIELD,
+    REMOTE_ASSETS_KEY_PREFIX,
+    publish_remote_assets,
+    variable_key,
+)
+from georiva.core.models import Asset, Collection, Variable
 from georiva.organisations.testing import dial_org, org_host
 from georiva.organisations.tests.factories import PASSWORD, add_member, make_user
 from georiva.wmts.testing import NS, IsolatedCapabilitiesCache
@@ -131,6 +136,41 @@ class RemoteHrefsArePublishedForTitilerTests(RemoteCollectionMixin, TestCase):
         warm_all()
 
         self.assertFalse(self.redis.exists(orphan))
+
+    def switch_variable(self, *, on):
+        with self.captureOnCommitCallbacks(execute=True):
+            variable = Variable.objects.get(pk=self.variable.pk)
+            variable.is_active = on
+            variable.save()
+
+    def test_a_switched_off_variable_s_hash_is_withdrawn_and_stays_so(self):
+        """Neither a harvest nor an asset saved brings it back (#1080)."""
+        self.switch_variable(on=False)
+        self.assertFalse(self.redis.exists(variable_key(self.variable)))
+
+        self.upstream.add_item(day(3), {"rainfall": rain_href(3)})
+        self.harvest()
+        Asset.objects.get(item__time=day(1)).save()
+
+        self.assertFalse(self.redis.exists(variable_key(self.variable)))
+
+    def test_a_harvest_begun_before_the_variable_was_switched_off_does_not_publish_it(self):
+        held = Variable.objects.get(pk=self.variable.pk)
+        self.switch_variable(on=False)
+
+        publish_remote_assets(held)
+
+        self.assertFalse(self.redis.exists(variable_key(self.variable)))
+
+    def test_a_variable_switched_back_on_has_its_whole_hash_again(self):
+        self.switch_variable(on=False)
+        self.upstream.add_item(day(3), {"rainfall": rain_href(3)})
+        self.harvest()
+
+        self.switch_variable(on=True)
+
+        self.assertEqual(self.published(), {f"202603{n:02d}T000000": rain_href(n) for n in (1, 2, 3)})
+        self.assertTrue(self.redis.hexists(variable_key(self.variable), PUBLISHED_FIELD))
 
 
 class RemoteCollectionInWMTSCapabilitiesTests(IsolatedCapabilitiesCache, RemoteCollectionMixin, TestCase):

@@ -1,7 +1,9 @@
+from django.core.exceptions import ValidationError
 from django.urls import reverse
 from django.utils.functional import cached_property
 from django.utils.translation import gettext_lazy as _
 from wagtail.admin.filters import WagtailFilterSet
+from wagtail.admin.forms import WagtailAdminModelForm
 from wagtail.admin.panels import FieldPanel, ObjectList
 from wagtail.admin.views import generic
 from wagtail.admin.viewsets.chooser import ChooserViewSet
@@ -199,6 +201,37 @@ class AssetViewSet(NoDefaultFormsViewSetMixin, OrgScopedViewSetMixin, SnippetVie
     list_filter = ["format", "variable"]
 
 
+class GlobalTierForm(WagtailAdminModelForm):
+    """A tiered row's form, refusing a ``unique_in_tier`` value its tier already uses.
+
+    The model's constraints cannot say so themselves: Django skips a constraint
+    naming a field the form leaves out, and ``organisation`` is offered only to
+    the instance admin, and only while creating (:class:`GlobalTierCreateView`).
+    """
+
+    #: The field that is unique within a tier.
+    unique_in_tier = "name"
+
+    def clean(self):
+        cleaned = super().clean()
+        value = cleaned.get(self.unique_in_tier)
+        organisation = cleaned.get("organisation", self.instance.organisation)
+        # filter(organisation=None) is the instance-wide tier: Django reads it as IS NULL.
+        others = self._meta.model.objects.filter(organisation=organisation).exclude(pk=self.instance.pk)
+        if value and others.filter(**{self.unique_in_tier: value}).exists():
+            label = self.fields[self.unique_in_tier].label.lower()
+            whose = _("This organisation") if organisation else _("The instance-wide catalogue")
+            self.add_error(
+                self.unique_in_tier,
+                ValidationError(
+                    _("%(whose)s already has one with this %(label)s. Choose another."),
+                    params={"whose": whose, "label": label},
+                    code="unique",
+                ),
+            )
+        return cleaned
+
+
 class GlobalTierCreateView(generic.CreateView):
     """Creating a tiered row, in whichever tier the creator may write to.
 
@@ -227,10 +260,12 @@ class GlobalTierCreateView(generic.CreateView):
             base_form_class=panel.base_form_class,
         ).bind_to_model(self.model)
 
-    def save_instance(self):
+    def get_form(self, form_class=None):
+        form = super().get_form(form_class)
         if not self._may_choose_tier():
-            self.form.instance.organisation = require_active_org(self.request)
-        return super().save_instance()
+            # Before the form is validated: what is unique is unique within the tier.
+            form.instance.organisation = require_active_org(self.request)
+        return form
 
 
 class GlobalTierIndexView(generic.IndexView):
@@ -269,6 +304,7 @@ class ColorRampModelViewSet(OrgScopedViewSetMixin, ModelViewSet):
     menu_hook = MAPS_MENU_HOOK
     menu_order = 10
     exclude_form_fields = ["created_at", "updated_at"]
+    edit_handler = ObjectList(ColorRamp.panels, base_form_class=GlobalTierForm)
     add_view_class = GlobalTierCreateView
     index_view_class = GlobalTierIndexView
     # Wagtail's generic copy view binds its form to the *source* row, so saving

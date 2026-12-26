@@ -105,7 +105,7 @@ def restricted_prefixes(pending=None, *, organisation=None) -> list[str]:
     it is written. The tree is loaded once and wired up in memory, so a pending
     node is the one every prefix and every inheritance is read from.
     """
-    from .access import collection_is_denied, is_gated, vector_parts
+    from .access import collection_is_denied, is_gated, vector_parts_among
 
     catalogs = {
         c.pk: c
@@ -153,15 +153,14 @@ def restricted_prefixes(pending=None, *, organisation=None) -> list[str]:
         elif collection_is_denied(collection):
             prefixes.add(collection_prefix(collection))
 
-    for variable in variables.values():
-        collection = collections.get(variable.collection_id)
-        if collection is None or collection_is_denied(collection):
+    held = [variable for variable in variables.values() if variable.collection_id in collections]
+    for variable in held:
+        variable.collection = collections[variable.collection_id]
+    parts = vector_parts_among(held)
+    for variable in held:
+        if collection_is_denied(variable.collection):
             continue
-        variable.collection = collection
-        parts = [variables.get(part.pk, part) for part in vector_parts(variable)]
-        for part in parts:
-            part.collection = collections.get(part.collection_id, collection)
-        if is_gated(variable, parts):
+        if is_gated(variable, parts.get(variable.pk, [])):
             prefixes.add(variable_prefix(variable))
 
     return sorted(prefixes)
@@ -319,14 +318,18 @@ def _may_move_a_prefix(node, update_fields=None) -> bool:
     return stored is None or any(stored[field] != getattr(node, field) for field in fields)
 
 
-def refuse_unless_they_fit(nodes) -> None:
-    """Raise ``ValidationError`` when saving ``nodes`` together, as they stand,
-    would push the policy past its ceiling.
+def measure_together(nodes) -> bool:
+    """Whether saving ``nodes`` together, as they stand, moves a denied prefix;
+    raises ``ValidationError`` when it would push the policy past its ceiling.
 
-    Measured as one change, because each node may fit alone and not with the
-    others: what a change of several nodes asks before it saves any of them.
+    Measured as one change: each node may fit alone and not with the others, or
+    the other way round, when opening a collection alone would list each of its
+    Restricted variables. What a change of several nodes asks before it saves any
+    of them, and again as it does (``signals.saved_together``).
     """
-    refuse_if_too_large(restricted_prefixes(), restricted_prefixes(nodes))
+    before, after = restricted_prefixes(), restricted_prefixes(nodes)
+    refuse_if_too_large(before, after)
+    return before != after
 
 
 def measure_change(node, update_fields=None) -> bool:

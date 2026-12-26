@@ -37,6 +37,7 @@ os.environ["DJANGO_BASE_URL"] = "http://never-connected:8000"
 
 import numpy
 import pytest
+import rasterio
 from app import dependencies, warm
 from app.main import app
 from fastapi.testclient import TestClient
@@ -217,7 +218,8 @@ def django_configs(monkeypatch):
     """Canned tile-config answers, keyed ``(org, catalog, collection, variable, style)``.
 
     Unlisted addresses answer ``(404, None)`` — exactly what Django says for an
-    unknown variable or style. ``.asked`` records each call's ``time`` and
+    unknown variable or style. The style ``default`` is never unknown: unlisted, it is the
+    default style, listed under ``None`` (#1080). ``.asked`` records each call's ``time`` and
     ``reftime``, for the tests about which timestep Django was asked for.
     """
 
@@ -230,7 +232,10 @@ def django_configs(monkeypatch):
 
     def fetch(org, catalog, collection, variable, style=None, time=None, reftime=None):
         responses.asked.append((time, reftime))
-        return responses.get((org, catalog, collection, variable, style), (404, None))
+        address = (org, catalog, collection, variable)
+        if style == "default" and (*address, style) not in responses:
+            style = None
+        return responses.get((*address, style), (404, None))
 
     monkeypatch.setattr(dependencies, "_fetch_config_from_django", fetch)
     return responses
@@ -242,13 +247,17 @@ def client(fake_redis, django_configs):
     return TestClient(app)
 
 
-def cog_bytes(bounds=None, data=None, nodata=None, crs="EPSG:3857") -> bytes:
+def cog_bytes(
+    bounds=None, data=None, nodata=None, crs="EPSG:3857", dtype="float32", scale=None, offset=0.0, valid=None
+) -> bytes:
     """The seeded grid as a byte string: one definition of what a test COG is.
 
     ``seed_cog`` puts these bytes on disk at the key the app will derive; the
     storage-recovery suite serves the same bytes over HTTP, because the defect
     it tests lives in GDAL's ``/vsicurl/`` layer and never touches a filesystem
     path. Both must read the same raster or a value assertion means two things.
+
+    ``scale`` and ``offset`` are declared on the band, not applied; ``valid`` is an internal mask.
     """
     if data is None:
         data = COG_VALUES
@@ -261,12 +270,17 @@ def cog_bytes(bounds=None, data=None, nodata=None, crs="EPSG:3857") -> bytes:
             width=width,
             height=height,
             count=1,
-            dtype="float32",
+            dtype=dtype,
             crs=crs,
             nodata=nodata,
             transform=from_bounds(left, bottom, right, top, width, height),
         ) as dst:
             dst.write(data, 1)
+            if scale is not None:
+                dst.scales, dst.offsets = (scale,), (offset,)
+            if valid is not None:
+                with rasterio.Env(GDAL_TIFF_INTERNAL_MASK=True):
+                    dst.write_mask(valid)
         return memfile.read()
 
 
@@ -281,7 +295,7 @@ def seed_cog():
     ``bounds`` narrows the footprint, in ``crs`` (WebMercator metres), for the tests that
     need somewhere a click can honestly land outside the data; ``data`` and
     ``nodata`` replace the ramp and declare a no-data value, for the tests that
-    need a pixel holding nothing.
+    need a pixel holding nothing. ``packing`` is ``cog_bytes``'s dtype, scale and offset.
     """
 
     def write(
@@ -295,6 +309,7 @@ def seed_cog():
         data=None,
         nodata=None,
         crs="EPSG:3857",
+        **packing,
     ):
         time_dt = datetime.fromisoformat(time.replace("Z", "+00:00")).astimezone(UTC)
         date_path = time_dt.strftime("%Y/%m/%d")
@@ -318,7 +333,7 @@ def seed_cog():
         os.makedirs(os.path.dirname(path), exist_ok=True)
 
         with open(path, "wb") as sink:
-            sink.write(cog_bytes(bounds=bounds, data=data, nodata=nodata, crs=crs))
+            sink.write(cog_bytes(bounds=bounds, data=data, nodata=nodata, crs=crs, **packing))
         return path
 
     return write

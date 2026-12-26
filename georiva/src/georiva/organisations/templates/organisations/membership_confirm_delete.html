@@ -1,0 +1,6 @@
+{% extends "wagtailadmin/generic/confirm_delete.html" %}
+
+{% block confirmation_message %}
+    {{ block.super }}
+    {% include "organisations/_waiting_access.html" %}
+{% endblock %}

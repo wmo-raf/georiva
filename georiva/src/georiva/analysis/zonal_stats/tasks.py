@@ -38,14 +38,13 @@ def compute_boundary_zonal_stats(self, asset_id: int, overwrite: bool = False, a
     rows are up to date is left alone unless ``overwrite``, so a duplicate run
     costs two counts.
 
-    Retries up to 3 times on transient failures (network, MinIO or upstream timeout).
+    Retries up to 3 times on transient failures (network, MinIO or upstream timeout). A local COG that is
+    missing, or that storage serves and still cannot be read, is not retried.
     """
     from django.db import IntegrityError, InterfaceError, OperationalError
     from rasterio.errors import RasterioError
 
     from georiva.core.models import Asset, Item
-
-    from .service import compute_asset_stats
 
     try:
         asset = Asset.objects.select_related(
@@ -72,10 +71,11 @@ def compute_boundary_zonal_stats(self, asset_id: int, overwrite: bool = False, a
     try:
         # Opening is reading now (by range, ADR 0043 §7), so an unopenable COG
         # surfaces here as a RasterioError and takes the not-computable path
-        # below — unless it is Remote and the error is I/O, which is retried
-        # like any I/O failure on the way. The Item's FK is checked at commit
+        # below — unless the error is I/O and the COG is Remote, or local in
+        # storage that is away (_compute_when_served): those are retried like
+        # any I/O failure on the way. The Item's FK is checked at commit
         # (Django's are DEFERRABLE INITIALLY DEFERRED), inside this call.
-        counts = compute_asset_stats(asset, overwrite=overwrite)
+        counts = _compute_when_served(asset, overwrite=overwrite)
     except IntegrityError:
         if Item.objects.filter(pk=asset.item_id).exists():
             raise
@@ -98,7 +98,7 @@ def compute_boundary_zonal_stats(self, asset_id: int, overwrite: bool = False, a
                 exc,
             )
             raise self.retry(exc=exc) from exc
-        # An unreadable COG fails the same way every time — retrying only burns
+        # A missing or unreadable COG fails the same way every time — retrying only burns
         # the budget.  The sweep re-issues it, and it surfaces in the log.
         logger.exception("compute_boundary_zonal_stats: asset %d is not computable", asset_id)
         raise
@@ -123,6 +123,41 @@ def compute_boundary_zonal_stats(self, asset_id: int, overwrite: bool = False, a
             level,
             asset_id,
         )
+
+
+def _compute_when_served(asset, *, overwrite: bool, again: bool = False) -> dict[int, int] | None:
+    """
+    ``service.compute_asset_stats``, raising an ``OSError`` that is no ``RasterioError`` when a local COG
+    could not be read because storage does not serve it (#1082).
+
+    GDAL says the same of a file it could not fetch as of one it cannot decode, so storage itself is asked
+    for every byte of it. Once it has served them the COG is read ``again``, as the outage may have just ended:
+    a second failure is the file's if storage still serves it. One that is not in storage fails as it did.
+    """
+    from rasterio.errors import RasterioError
+
+    from .service import compute_asset_stats
+
+    try:
+        return compute_asset_stats(asset, overwrite=overwrite)
+    except RasterioError as exc:
+        if asset.location.is_remote or not isinstance(exc, OSError) or not _is_served(asset) or again:
+            raise
+    return _compute_when_served(asset, overwrite=overwrite, again=True)
+
+
+def _is_served(asset) -> bool:
+    """Whether storage has ``asset``'s object and serves every byte of it. Raises an ``OSError`` when it
+    does not answer."""
+    try:
+        if not asset.location.is_stored():
+            return False
+        asset.location.fetch()
+    except FileNotFoundError:  # deleted since it was asked about
+        return False
+    except Exception as away:  # botocore's own errors are not OSErrors
+        raise OSError(f"storage does not serve {asset.href}: {away}") from away
+    return True
 
 
 def loaded_levels(collection) -> list[int]:
@@ -322,30 +357,24 @@ def sweep_stale_boundary_stats() -> None:
     """
     Periodic cleanup for forecast boundary stats.
 
-    Mirrors Collection forecast pruning logic:
-      - retain_past_forecasts=False  → delete stats where valid_time < now
-      - retain_latest_run_only=True  → delete stats not in the latest run
+    Deletes the stats of the Items the Collection's forecast retention does not
+    keep (``core.retention.retained_items_q``), the rule the Items are pruned by, in the
+    Collections it prunes. A harvested Collection's Items go with their harvest (ADR 0042
+    §14), and their stats with them.
 
     Runs every 5 minutes via django-celery-beat.
     """
     from django.utils import timezone
 
-    from georiva.core.models import Collection
+    from georiva.core.retention import prunable_collections, retained_items_q
 
     from .models import BoundaryZonalStats
-    from .service import retained_items_q
 
     now = timezone.now()
     pruned = 0
 
-    for collection in Collection.objects.filter(is_forecast=True, is_active=True):
-        latest_ref = (
-            BoundaryZonalStats.objects.filter(item__collection=collection)
-            .order_by("-item__reference_time")
-            .values_list("item__reference_time", flat=True)
-            .first()
-        )
-        kept = retained_items_q(collection, now, latest_ref)
+    for collection in prunable_collections():
+        kept = retained_items_q(collection, now, prefix="item__")
         if kept is None:
             continue
         deleted, _ = BoundaryZonalStats.objects.filter(item__collection=collection).exclude(kept).delete()
@@ -402,7 +431,8 @@ def sweep_missing_boundary_stats() -> None:
     per-asset cache claim still keeps a backed-up queue from receiving the same
     asset on every pass.
 
-    Retention comes from ``retained_items_q``, the rule the pruner deletes by.
+    Retention comes from ``retained_items_q``, the rule the pruner deletes by, where core
+    prunes at all (``is_prunable``): every item a harvested collection holds is owed its rows.
 
     A pass does nothing while more than ``GEORIVA_ZONAL_STATS_SWEEP_MAX_BACKLOG``
     messages wait on ``georiva-bookkeeping``: what looks missing is most likely
@@ -467,8 +497,7 @@ def _recoverable(collection, levels, now, *, since=None):
     """The COGs of ``collection`` that are owed statistics (:func:`_owed`), are kept by its
     forecast retention, and miss a row at one of ``levels``; of items from ``since`` on, if given."""
     from georiva.core.models import Asset
-
-    from .service import retained_items_q
+    from georiva.core.retention import is_prunable, retained_items_q
 
     # COGs only, which leaves Store assets out: theirs are computed only when
     # someone views them (ADR 0065 §12).
@@ -477,12 +506,7 @@ def _recoverable(collection, levels, now, *, since=None):
         assets = assets.filter(item__time__gte=since)
     assets = _missing_a_level(_owed(collection, assets), levels, since=since)
 
-    latest_ref = (
-        collection.items.order_by("-reference_time").values_list("reference_time", flat=True).first()
-        if collection.is_forecast
-        else None
-    )
-    kept = retained_items_q(collection, now, latest_ref)
+    kept = retained_items_q(collection, now, prefix="item__") if is_prunable(collection) else None
     return assets if kept is None else assets.filter(kept)
 
 

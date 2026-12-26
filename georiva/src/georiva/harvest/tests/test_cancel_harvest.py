@@ -11,7 +11,7 @@ from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
 
-from georiva.core.machine_plane.remote_assets import publish_variable
+from georiva.core.machine_plane.data_versions import publish_drawn_assets
 from georiva.core.models import Asset, Collection, Item
 from georiva.harvest import harvester
 from georiva.harvest.models import UpstreamShape
@@ -74,7 +74,7 @@ class CancelAHarvestTests(HarvestFeedMixin, TestCase):
         self.cancelled_while("_create_asset", at=2)
 
         collection = Collection.objects.get()
-        self.assertEqual((collection.item_count, collection.time_start, collection.time_end), (2, day(1), day(2)))
+        self.assertEqual((collection.items.count(), collection.time_start, collection.time_end), (2, day(1), day(2)))
 
     def test_a_listing_read_in_part_withdraws_nothing(self):
         self.harvest()
@@ -119,7 +119,7 @@ class CancelAHarvestTests(HarvestFeedMixin, TestCase):
         self.upstream.add_item(day(1), {"rainfall": moved}, updated=day(1, month=4))
         self.upstream.items.sort(key=lambda item: item.datetime)
 
-        with mock.patch.object(harvester, "publish_variable", wraps=publish_variable) as told:
+        with mock.patch.object(harvester, "publish_drawn_assets", wraps=publish_drawn_assets) as told:
             self.assertCancelled(self.cancelled_while("resync", owner=harvester._Jurisdiction))
 
         self.assertTrue(Asset.objects.filter(href=moved).exists())

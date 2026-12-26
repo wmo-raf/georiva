@@ -32,6 +32,7 @@ from .upstream import (
     UpstreamTimedOut,
     UpstreamUnreachable,
     Window,
+    collection_named,
     in_window,
 )
 
@@ -127,6 +128,8 @@ class FakeUpstream:
         self.stores: dict[str, dict[str, tuple[str, ...]]] = {}
         #: How each store's arrays are divided up, as the store itself says, by its address and the array's path.
         self.store_chunking: dict[str, dict[str, StoreChunking]] = {}
+        #: Why places on an array's map would be missed, by its path in the store.
+        self.why_misplaced: dict[str, str] = {}
         #: The Store format of each store, by its address: an Icechunk repository unless a test says otherwise.
         self.store_formats: dict[str, StoreFormat] = {}
         #: A message for a store that cannot be opened.
@@ -168,6 +171,8 @@ class FakeUpstream:
         self.steps_asked: list[tuple[str, list[str], Window]] = []
         #: The runs each listing looked into, in order: those in its window it was not told to skip.
         self.runs_asked: list[set[datetime]] = []
+        #: The lead times of its own an array of the store is published at, by its key.
+        self.leads_of: dict[str, list[timedelta]] = {}
         #: How many steps the store expects of a run, by run; one not here expects `steps_per_run`.
         self.expected_steps: dict[datetime, int] = {}
         #: How far apart a run's steps are: its lead times are 0, this, twice this, and so on.
@@ -358,6 +363,10 @@ class FakeUpstream:
                 reference_time=run,
                 arrays=frozenset(paths),
                 run_steps=self._run_steps(run),
+                run_reach=max(
+                    (lead for leads in self._array_steps(run, [f.key for f in fields]).values() for lead in leads),
+                    default=None,
+                ),
                 array_steps=self._array_steps(run, paths),
                 declared={path: self.declared[path] for path in paths if path in self.declared},
             )
@@ -377,7 +386,7 @@ class FakeUpstream:
         if steps is None:
             return {}
         leads = frozenset(n * self.lead_interval for n in range(steps))
-        return dict.fromkeys(paths, leads)
+        return {path: frozenset(self.leads_of.get(path, leads)) for path in paths}
 
     @staticmethod
     def _break_after(items, count):
@@ -471,11 +480,11 @@ class FakeUpstream:
             own=self.collections[0] if self.is_collection_document else None,
         )
 
-    def describe_collection(self, collection_id: str) -> UpstreamCollection | None:
+    def describe_collection(self, collection_id: str, store_href: str = "") -> UpstreamCollection | None:
         self._answer()
         if self.collections_unreachable:
-            return None
-        return next((c for c in self.collections if c.id == collection_id), None)
+            raise UpstreamUnreachable(self.collections_unreachable)
+        return collection_named(self.collections, collection_id, store_href)
 
     def bucket_region(self, bucket: str) -> str | None:
         self.regions_asked.append(bucket)
@@ -504,6 +513,7 @@ class FakeUpstream:
             codecs=dict(self.stores[href]),
             chunking=dict(self.store_chunking.get(href, {})),
             store_format=self.store_formats.get(href, StoreFormat.ICECHUNK),
+            why_misplaced=dict(self.why_misplaced),
         )
 
     def sample_store(

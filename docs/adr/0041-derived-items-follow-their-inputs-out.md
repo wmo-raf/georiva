@@ -53,9 +53,10 @@ Two things happened to the orphan afterwards, both by accident:
 
 5. **A re-dispatch that loses the lock is caught by the sweep.** A unit RUNNING when its input is deleted refuses the
    re-dispatch, and its own attempt then fails on the vanished input, leaving a FAILED run whose earlier item is still
-   served — and `sweep_stale_units` looks only at completed runs. The same sweep therefore also re-runs every FAILED
-   run that still has a produced item and whose unit is no longer ready, with reason `input_deleted`; the engine then
-   retracts. A failed unit whose inputs still resolve is left to its own retries.
+   served — and `sweep_stale_units` looks only at completed runs. The pass over FAILED runs (`retry_failed_units`)
+   therefore re-runs one that still has a produced item and whose unit is no longer ready, with reason
+   `input_deleted`, and the engine then retracts. It does so at once when the inputs are not those the unit failed on,
+   and otherwise when its retry is due; so does a failed unit whose inputs still resolve (ADR 0066 §13).
 
 The same rule applies on every path that re-runs a unit, not only an input delete: a stale-sweep re-run that finds its
 unit not ready also retracts, which ends the forever-failing promotion.
@@ -64,9 +65,14 @@ unit not ready also retracts, which ends the forever-failing promotion.
 
 - Deleting a source now deletes what was promoted from it. That is the point, but it is new: an operator deleting a
   StagingItem to "clean up" also unpublishes its Published counterpart.
-- Retention (`prune_forecast_items`) deletes input Items too. A derived item built on pruned forecast items is
-  recomputed on what remains, or retracted if nothing does. Products that must outlive their inputs need to say so in
-  their recipe's readiness, not rely on the old orphaning.
+- Retention (`prune_forecast_items`, or a harvested forecast's Rolling window) deletes input Items too. A product run
+  per forecast run never makes a day again from the steps retention left of it (#1078): the output stays as it was
+  made, through a correction, a rebuild, a new process version or a published change to the product (which cannot make
+  it anew), until it ages out of its own collection. Then it is
+  retracted like any other. A day retention has begun to delete is not made at all if it was not made before. The
+  step at a day's start is the day before's: with only that one gone the day is whole, and is made again, unless its
+  running total is undone from that step. Any other product recomputes on what remains, or is retracted if it is no
+  longer ready.
 - Each deleted input costs one indexed query to find what it fed, inside the delete. Bulk deletes pay it per row, as
   ADR 0032's receiver already does for assets.
 - A recomputed (not retracted) intermediate does not re-dispatch its own dependents here. They follow through the

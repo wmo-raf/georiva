@@ -5,7 +5,7 @@ from pathlib import Path
 import dj_database_url
 from corsheaders.defaults import default_headers
 
-from georiva.config.env import Env, warn
+from georiva.config.env import Env, as_looked_up, warn
 from georiva.version import VERSION
 
 PROJECT_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -446,7 +446,7 @@ DATA_UPLOAD_MAX_NUMBER_FIELDS = 10_000
 # sits on the apex itself. One login covers the whole instance, so the session and
 # CSRF cookies are scoped to the parent domain — except on a single-label base
 # domain such as "localhost", where browsers reject a dotted cookie domain.
-GEORIVA_BASE_DOMAIN = env.str("GEORIVA_BASE_DOMAIN", default="localhost")
+GEORIVA_BASE_DOMAIN = as_looked_up(env.str("GEORIVA_BASE_DOMAIN", default="localhost"))
 GEORIVA_SITE_PORT = env.int("GEORIVA_SITE_PORT", default=80)
 
 # Where the Wagtail admin is mounted (see config/urls.py). Every URL under it is
@@ -600,14 +600,16 @@ GEORIVA_WMTS_CAPABILITIES_CACHE_SECONDS = env.int("GEORIVA_WMTS_CAPABILITIES_CAC
 # The most Remote assets one timeseries request may read (ADR 0043). Each
 # remote timestep is its own upstream range read, made while the caller waits,
 # so a request over a deep remote archive is asked to narrow its time range
-# rather than left to hold a web worker for the length of the archive.
+# rather than left to hold a web worker for the length of the archive. One that
+# names a time to stay `around` is narrowed for it, here and at the two caps below:
+# the steps nearest that time that fit are read (#1084).
 GEORIVA_TIMESERIES_MAX_REMOTE_ASSETS = env.int("GEORIVA_TIMESERIES_MAX_REMOTE_ASSETS", default=366)
 
 # The most local timesteps one timeseries request may read by Direct read
 # (ADR 0058, #902), counted after the newest run wins. Each is its own COG
-# read, made while the caller waits; a longer range is asked to narrow, or its
-# Collection switched to Full Zarr by an admin. Separate from, and larger than,
-# the Remote bound above: a local read is cheaper than an upstream one.
+# read, made while the caller waits; a longer range is refused or narrowed as
+# above, unless an admin switches its Collection to Full Zarr. Separate from the
+# Remote bound: a local read is cheaper than an upstream one.
 GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS = env.int("GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS", default=200)
 
 # The most steps of an Upstream store one timeseries request may read (#780),
@@ -649,6 +651,10 @@ GEORIVA_AREA_STATISTICS_MAX_CONCURRENT_UPSTREAM = env.int("GEORIVA_AREA_STATISTI
 CELERY_BROKER_URL = REDIS_URL
 CELERY_BROKER_CONNECTION_RETRY_ON_STARTUP = True
 CELERY_BEAT_SCHEDULER = "django_celery_beat.schedulers:DatabaseScheduler"
+
+# Where a task declaring no queue goes, Celery's own daily ``backend_cleanup`` of task results
+# among them. Celery's default queue, ``celery``, is one no worker consumes (#1081).
+CELERY_TASK_DEFAULT_QUEUE = "georiva-default"
 
 CELERY_SINGLETON_BACKEND_CLASS = "georiva.celery_singleton_backend.RedisBackendForSingleton"
 

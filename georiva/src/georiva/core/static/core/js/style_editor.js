@@ -74,6 +74,7 @@
     function create(form, options) {
         // The origins as the server names them, never spelled here (#806).
         const ORIGIN = JSON.parse(document.getElementById('vs-origin-values').textContent);
+        const Classes = GeoRivaSteppedClasses;
         const ids = form.dataset.ids;
         const origin = form.dataset.origin;
 
@@ -188,15 +189,18 @@
             requestLegend(stops);
         }
 
-        function syncPicker(row) {
-            const text = row.querySelector('[name="stop_color"]');
-            const picker = row.querySelector('.vs-stop-picker');
-            if (!picker) {
-                return;
+        /** The picker beside a typed color shows it, once it is one. */
+        function showInPicker(text, picker) {
+            const color = Classes.pickerValue(text.value);
+            if (color) {
+                picker.value = color;
             }
-            const hex = text.value.trim();
-            if (/^#?[0-9a-fA-F]{6}$/.test(hex)) {
-                picker.value = hex.startsWith('#') ? hex : '#' + hex;
+        }
+
+        function syncPicker(row) {
+            const picker = row.querySelector('.vs-stop-picker');
+            if (picker) {
+                showInPicker(row.querySelector('[name="stop_color"]'), picker);
             }
         }
 
@@ -211,7 +215,9 @@
             const picker = row.querySelector('.vs-stop-picker');
             if (picker) {
                 picker.addEventListener('input', function () {
-                    row.querySelector('[name="stop_color"]').value = picker.value;
+                    // The picker has no alpha channel: keep the stop's own.
+                    const text = row.querySelector('[name="stop_color"]');
+                    text.value = Classes.picked(text.value, picker.value);
                     renderPreview();
                     markEdited();
                 });
@@ -246,7 +252,6 @@
          * cannot swap the table out from under the cursor.
          */
 
-        const Classes = GeoRivaSteppedClasses;
         const rawTable = el('stops-table');
         const addStopButton = el('add-stop');
         const classPanel = el('classes');
@@ -290,7 +295,7 @@
                 from.value = classModel.bounds[i];
                 to.value = classModel.bounds[i + 1];
                 text.value = color;
-                syncClassPicker(text, picker);
+                showInPicker(text, picker);
 
                 to.addEventListener('input', function () {
                     const next = Classes.setBound(classModel, classRows().indexOf(row) + 1,
@@ -347,7 +352,7 @@
                 picker.addEventListener('input', function () {
                     // The picker has no alpha channel: keep the class's own.
                     const current = classModel.colors[classRows().indexOf(row)];
-                    setClassColor(row, picker.value + (current.length === 9 ? current.slice(7) : ''), true);
+                    setClassColor(row, Classes.picked(current, picker.value), true);
                 });
                 row.querySelector('.vs-class-transparent').addEventListener('click', function () {
                     setClassColor(row, Classes.transparent(classModel.colors[classRows().indexOf(row)]), true);
@@ -368,13 +373,6 @@
             });
         }
 
-        function syncClassPicker(text, picker) {
-            const hex = text.value.trim();
-            if (/^#[0-9a-fA-F]{6}([0-9a-fA-F]{2})?$/.test(hex)) {
-                picker.value = hex.slice(0, 7);
-            }
-        }
-
         function setClassColor(row, color, refreshText) {
             const colors = classModel.colors.slice();
             colors[classRows().indexOf(row)] = color;
@@ -384,7 +382,7 @@
                 text.value = color;
                 text.setAttribute('aria-invalid', 'false');
             }
-            syncClassPicker(text, row.querySelector('.vs-stop-picker'));
+            showInPicker(text, row.querySelector('.vs-stop-picker'));
             writeClassStops();
         }
 

@@ -18,10 +18,14 @@ the field cache nor reopens a store.
 
 from typing import Annotated
 
+import morecantile
+import numpy as np
 import rasterio
 from fastapi import Body, Depends, HTTPException, Path, Request
 from geojson_pydantic.features import Feature, FeatureCollection
 from rio_tiler.constants import WGS84_CRS
+from rio_tiler.errors import PointOutsideBounds
+from rio_tiler.models import PointData
 from titiler.core.dependencies import CoordCRSParams, CoverScaleParams, DstCRSParams
 from titiler.core.factory import TilerFactory
 from titiler.core.models.responses import Point
@@ -104,6 +108,26 @@ def picture_format_only(request: Request) -> None:
         )
 
 
+def tile_on_the_grid(
+    tileMatrixSetId: Annotated[str, Path()],
+    z: Annotated[int, Path()],
+    x: Annotated[int, Path()],
+    y: Annotated[int, Path()],
+) -> None:
+    """Refuse a tile its grid does not have, before anything is opened.
+
+    One the grid has and the data does not reach is an empty picture instead (``app.outside``).
+    """
+    if tileMatrixSetId not in morecantile.tms.list():
+        return  # the route's own validation names the grids there are
+    tms = morecantile.tms.get(tileMatrixSetId)
+    if tms.minzoom <= z <= tms.maxzoom:
+        matrix = tms.matrix(z)
+        if 0 <= x < matrix.matrixWidth and 0 <= y < matrix.matrixHeight:
+            return
+    raise HTTPException(status_code=404, detail=f"{tileMatrixSetId} has no tile {z}/{x}/{y}.")
+
+
 class ServedTilerFactory(TilerFactory):
     """The tile factory, its numbers answering in the served unit (ADR 0046 §15).
 
@@ -128,6 +152,8 @@ class ServedTilerFactory(TilerFactory):
                 # By route name rather than by a sample path. The app's ``include_router``
                 # rebuilds each route from ``route.dependencies``, so that is the list that counts.
                 route.dependencies.append(Depends(picture_format_only))
+            if route.name == "tile":
+                route.dependencies.append(Depends(tile_on_the_grid))
 
     def info(self):
         @self.router.get(
@@ -244,13 +270,22 @@ class ServedTilerFactory(TilerFactory):
         ):
             with rasterio.Env(**env):
                 with self.reader(src_path, **reader_params.as_dict()) as src_dst:
-                    pts = src_dst.point(
-                        lon,
-                        lat,
-                        coord_crs=coord_crs or WGS84_CRS,
-                        **layer_params.as_dict(),
-                        **dataset_params.as_dict(),
-                    )
+                    try:
+                        pts = src_dst.point(
+                            lon,
+                            lat,
+                            coord_crs=coord_crs or WGS84_CRS,
+                            **layer_params.as_dict(),
+                            **dataset_params.as_dict(),
+                        )
+                    except PointOutsideBounds:
+                        # Off the raster there is no value, as in a missing cell on it (#1080).
+                        bands = layer_params.indexes or src_dst.dataset.indexes
+                        pts = PointData(
+                            np.ma.masked_all(len(bands)),
+                            band_names=[f"b{band}" for band in bands],
+                            band_descriptions=[src_dst.dataset.descriptions[band - 1] or f"b{band}" for band in bands],
+                        )
 
             return {
                 "coordinates": [lon, lat],

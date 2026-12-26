@@ -59,6 +59,25 @@ reading order. If you're new, start at the top and work down.
 
     After an upgrade to the release holding #1074, **[After the ingestion corrections](upgrade-ingestion-corrections.md)**:
     what behaves differently, which stored data may be wrong, how to find it and how to repair it.
+    With harvest feeds, also **[After the harvest corrections](upgrade-harvest-corrections.md)** (#1077).
+
+    After an upgrade to the release holding #1081, if any collection is on Full Zarr:
+    **[After the timeseries store corrections](upgrade-timeseries-store-corrections.md)**.
+
+    After an upgrade to the release holding #1082,
+    **[After the statistics and STAC corrections](upgrade-statistics-and-stac-corrections.md)**: which area statistics are
+    missing and how to compute them, and what clients of the APIs will notice.
+
+    After an upgrade to the release holding #1083,
+    **[After the access and address corrections](upgrade-access-and-address-corrections.md)**: hostnames, accounts and
+    memberships stored wrongly, how to find them and how to repair them.
+
+    After an upgrade to the release holding #1084, with harvest feeds:
+    **[After the public page corrections](upgrade-public-page-corrections.md)**: areas stored past the poles, how to find
+    them and how to repair them.
+
+    With harvest feeds, before upgrading to the release holding #817:
+    **[After harvested collections follow their forecast settings](upgrade-harvested-retention.md)**.
 
 ## Contributing
 
@@ -104,6 +123,7 @@ number order within each:
 | [0018](adr/0018-aggregates-are-scoped-like-rows.md) | Aggregates are scoped like rows |
 | [0045](adr/0045-an-edr-collection-id-is-catalog-dot-collection.md) | An EDR collection id is `{catalog}.{collection}` |
 | [0057](adr/0057-downloads-can-be-restricted-to-grantees-without-hiding-the-data.md) | Downloads can be restricted to grantees without hiding the data |
+| [0072](adr/0072-a-stac-collection-id-names-its-catalog.md) | A STAC Collection id is `{catalog}/{collection}/{variable}` |
 
 **Serving, styling & values**
 

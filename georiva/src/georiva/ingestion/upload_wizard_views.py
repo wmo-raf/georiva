@@ -13,12 +13,13 @@ from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.template.defaultfilters import filesizeformat
 from django.urls import reverse
+from django.utils import timezone
 from django.utils.text import slugify
 from django.utils.translation import gettext as _
 
 from georiva.core.feed_permissions import adds_a_feed
 from georiva.core.time_statistic import INSTANT
-from georiva.core.unit_utils import Conversion, ConversionRefused, proposes_water
+from georiva.core.unit_utils import Conversion, ConversionRefused, proposes_water, same_unit, validate_unit
 from georiva.formats.field_name import FieldName
 from georiva.formats.registry import format_registry
 from georiva.ingestion.derived_variables import (
@@ -31,7 +32,6 @@ from georiva.ingestion.derived_variables import (
     source_block,
     validate_derived,
 )
-from georiva.ingestion.unit_range import same_unit
 from georiva.organisations.access import scoped_queryset
 
 logger = logging.getLogger(__name__)
@@ -389,31 +389,29 @@ def _resolve_unit(units_str: str) -> dict:
     Match a scanned units string against existing Unit records.
 
     Returns unit_id when an existing Unit matches (exact symbol or pint
-    equivalence, e.g. 'kelvin' matches 'K'), or can_create=True when the
-    string is pint-valid but no matching Unit exists yet.
+    equivalence, e.g. 'kelvin' matches 'K' but '0.1 mm' does not match 'mm'),
+    or can_create=True when the string is pint-valid but no matching Unit
+    exists yet.
     """
     from georiva.core.models import Unit
-    from georiva.core.unit_utils import ureg
+    from georiva.core.provisioning import unit_with_symbol
 
     units_str = (units_str or "").strip()
     if not units_str:
         return {"unit_id": None, "can_create": False}
 
-    exact = Unit.objects.filter(symbol__iexact=units_str).first()
+    exact = unit_with_symbol(units_str)
     if exact:
         return {"unit_id": exact.pk, "can_create": False}
 
     try:
-        target = ureg(units_str)
-    except Exception:
+        validate_unit(units_str)
+    except ValidationError:
         return {"unit_id": None, "can_create": False}
 
     for unit in Unit.objects.all():
-        try:
-            if ureg(unit.symbol).units == target.units:
-                return {"unit_id": unit.pk, "can_create": False}
-        except Exception:
-            continue
+        if same_unit(unit.symbol, units_str):
+            return {"unit_id": unit.pk, "can_create": False}
 
     return {"unit_id": None, "can_create": True}
 
@@ -684,7 +682,6 @@ def check_collection_setup(collections, assignments, scanned_variables, *, catal
     """
     from georiva.core.models import Collection, Unit, Variable
     from georiva.core.provisioning import slug_is_valid
-    from georiva.core.unit_utils import ureg
 
     errors = []
     if not collections:
@@ -698,6 +695,8 @@ def check_collection_setup(collections, assignments, scanned_variables, *, catal
             c["slug"] = slugify(c.get("name", ""))
         if c.get("existing_id") is not None or not c.get("name", "").strip():
             continue
+        if (c.get("time_resolution") or "") not in ("", *Collection.TimeResolution.values):
+            errors.append(_("Choose a time resolution from the list for collection '%s'.") % c["name"])
         if not c["slug"]:
             errors.append(_("Collection '%s' needs a name with a Latin letter or digit in it.") % c["name"])
         elif not slug_is_valid(Collection, c["slug"]):
@@ -770,8 +769,8 @@ def check_collection_setup(collections, assignments, scanned_variables, *, catal
             errors.append(_("Variable '%s' needs a unit.") % var_label)
         elif unit_create:
             try:
-                ureg(unit_create)
-            except Exception:
+                validate_unit(unit_create)
+            except ValidationError:
                 errors.append(_("Variable '%s': unit '%s' is not a valid unit symbol.") % (var_label, unit_create))
         else:
             output = Unit.objects.filter(pk=unit_id).first()
@@ -861,7 +860,7 @@ def check_collection_setup(collections, assignments, scanned_variables, *, catal
 
 @adds_a_feed(_push_feed)
 def upload_wizard_step4(request):
-    from georiva.core.models import Unit
+    from georiva.core.models import Collection, Unit
 
     session = _session(request)
     if not session.get("selected_variable_names"):
@@ -886,6 +885,7 @@ def upload_wizard_step4(request):
                 ),
                 "degree_unit_id": degree_unit().pk,
                 "collection_base_name": collection_base_name,
+                "time_resolutions": Collection.TimeResolution.choices,
                 "units_json": json.dumps(units),
                 "prefill_collections_json": prefill_collections_json,
                 "prefill_assignments_json": prefill_assignments_json,
@@ -939,6 +939,7 @@ def upload_wizard_step4(request):
 
 @adds_a_feed(_push_feed)
 def upload_wizard_step5(request):
+    from georiva.core.models import Collection
 
     session = _session(request)
     if not session.get("assignments"):
@@ -951,6 +952,7 @@ def upload_wizard_step5(request):
         catalog = _session_catalog(request, session)
         catalog_display = catalog.name if catalog is not None else None
 
+    resolutions = dict(Collection.TimeResolution.choices)
     collections_display = []
     for idx, coll in enumerate(session.get("collections", [])):
         variables = [a for a in session.get("assignments", []) if a.get("collection_idx") == idx]
@@ -958,6 +960,7 @@ def upload_wizard_step5(request):
             {
                 "name": coll["name"],
                 "slug": coll["slug"],
+                "time_resolution": resolutions.get(coll.get("time_resolution"), ""),
                 "variables": variables,
             }
         )
@@ -1017,7 +1020,8 @@ def _unit_for_assignment(assignment: dict):
 def provision_collections(catalog, collections, *, new_collection_fields=None) -> dict:
     """The Collections a Collection Setup names, by their index in it: one of the catalog's
     own for an ``existing_id``, else the one its slug names, created with ``new_collection_fields``
-    when the catalog has none. Called inside the caller's transaction."""
+    when the catalog has none. A time resolution it was given is kept, but never over one the
+    Collection has. Called inside the caller's transaction."""
     from georiva.core.models import Collection
 
     found = {}
@@ -1025,11 +1029,19 @@ def provision_collections(catalog, collections, *, new_collection_fields=None) -
         if coll_data.get("existing_id"):
             found[idx] = Collection.objects.get(catalog=catalog, pk=coll_data["existing_id"])
             continue
-        found[idx], _created = Collection.objects.get_or_create(
+        resolution = coll_data.get("time_resolution") or ""
+        collection, created = Collection.objects.get_or_create(
             catalog=catalog,
             slug=coll_data["slug"],
-            defaults={"name": coll_data["name"], **(new_collection_fields or {})},
+            defaults={"name": coll_data["name"], "time_resolution": resolution, **(new_collection_fields or {})},
         )
+        if resolution and not created and not collection.time_resolution:
+            # Only while it is still blank: another may have set it since it was read (ADR 0059 §4).
+            Collection.objects.filter(pk=collection.pk, time_resolution="").update(
+                time_resolution=resolution, modified=timezone.now()
+            )
+            collection.refresh_from_db(fields=["time_resolution", "modified"])
+        found[idx] = collection
     return found
 
 

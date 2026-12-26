@@ -67,14 +67,27 @@ config that is written only after a first successful publish, so they reported
 6. **An operator's action resets the backoff.** Saving the record's
    configuration, an operator's re-queue, or a new input (a run closing) resets
    `attempts` and makes the record buildable now. Only the sweep's own retries
-   back off.
+   back off. A new input that arrives **while a build runs** is noted on the
+   record without touching its claim (#1081): the build may have read the old
+   inputs already, so it settles the record `STALE` rather than `READY` or
+   `NO_DATA`, or `FAILED` with no backoff, and the next sweep builds it again.
+   The note is kept in `retry_after`, which means nothing else while `BUILDING`;
+   a column of its own would need a migration in every plugin with a model on
+   the base.
 
 7. **A started build sends a heartbeat.** `build_attempt` refreshes the lock
    while the build runs. A **started** claim (`celery-<task id>`) whose lock has
    not been refreshed for about two minutes is abandoned, and the sweep and the
    re-queue treat it like an expired lock. A **queued** claim keeps
    `LOCK_TIMEOUT`, because a task waiting in a busy queue sends no heartbeat and
-   is not dead.
+   is not dead. A build taken for dead may still be alive and end later. It then
+   settles nothing: `mark_ready`, `mark_failed`, `mark_blocked` and
+   `mark_no_data` apply only while the record is held under the started claim
+   the build took, and return whether they did, so its task stops there and its
+   replacement keeps its lock (#1081). A builder that saves as it goes can stop
+   sooner: `save_build` saves columns, and `require_claim` is asked before a
+   shared artefact is changed, on the same condition. Both raise
+   `BuildSuperseded` once the claim is lost.
 
 8. **A task that fails before its build starts releases its claim.** If the build
    task raises before `build_attempt` opens, the dispatch path logs an attempt

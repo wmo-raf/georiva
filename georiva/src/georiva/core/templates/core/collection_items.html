@@ -291,9 +291,9 @@
                 <tr>
                     <th scope="row">{% trans "Time extent" %}</th>
                     <td class="w-font-mono">
-                        {{ collection.time_start|utc|date:"Y-m-d H:i" }}
+                        {{ collection.time_start|utc|date:"Y-m-d H:i e" }}
                         &nbsp;→&nbsp;
-                        {{ collection.time_end|utc|date:"Y-m-d H:i"|default:"ongoing" }}
+                        {{ collection.time_end|utc|date:"Y-m-d H:i e"|default:"ongoing" }}
                     </td>
                 </tr>
             {% endif %}
@@ -312,7 +312,17 @@
                 <tr>
                     <th scope="row">{% trans "Past forecasts" %}</th>
                     <td>
-                        {% if collection.retain_past_forecasts %}{% trans "Kept" %}{% else %}{% trans "Deleted once their time has passed" %}{% endif %}
+                        {% if is_harvested %}
+                            {% if collection.retain_past_forecasts and collection.retain_latest_run_only %}
+                                {% trans "Kept for the latest complete run only: the feed's next harvest deletes older runs" %}
+                            {% elif collection.retain_past_forecasts %}
+                                {% trans "Kept within the harvest feed's window" %}
+                            {% elif collection.retain_latest_run_only %}
+                                {% trans "Deleted by the feed's next harvest once their time has passed, and with them the runs older than the latest complete one" %}
+                            {% else %}
+                                {% trans "Deleted by the feed's next harvest once their time has passed" %}
+                            {% endif %}
+                        {% elif collection.retain_past_forecasts and collection.retain_latest_run_only %}{% trans "Kept for the latest run only" %}{% elif collection.retain_past_forecasts %}{% trans "Kept" %}{% else %}{% trans "Deleted once their time has passed" %}{% endif %}
                         {% if settings_links.forecast_retention %}
                             <a href="{{ settings_links.forecast_retention }}">{% trans "Change" %}</a>
                         {% endif %}
@@ -433,7 +443,7 @@
                             {% endwith %}
                         </td>
                         {# Areas are outlines, drawn by their levels: no range of values to colour over. #}
-                        <td class="w-font-mono">{% if var.no_range %}<span class="ci-muted">—</span>{% else %}{{ var.value_min|floatformat:"-3" }} – {{ var.value_max|floatformat:"-3" }}{% endif %}</td>
+                        <td class="w-font-mono">{% if var.no_range %}<span class="ci-muted">—</span>{% else %}{{ var.range_label|default:"—" }}{% endif %}</td>
                         <td>
                             {% if var.time_statistic == "instant" %}
                                 <span class="ci-muted">—</span>
@@ -613,7 +623,7 @@
                         {% if has_runs %}
                             <td class="w-text-14 w-font-mono">
                                 {% if item.reference_time %}
-                                    {{ item.reference_time|utc|date:"Y-m-d H:i" }}
+                                    {{ item.reference_time|utc|date:"Y-m-d H:i e" }}
                                 {% else %}
                                     <span class="w-text-text-meta">—</span>
                                 {% endif %}
@@ -624,7 +634,7 @@
                             {{ item.time_label }}
                             {% if item.reference_time %}
                                 <span class="help-text ci-horizon-note">
-                                    (+{{ item.horizon_hours|floatformat:0 }}h)
+                                    ({{ item.lead_label }})
                                 </span>
                             {% endif %}
                         </td>
@@ -664,7 +674,7 @@
                                         {% if item.delete_run_url %}
                                             <a href="{{ item.delete_run_url }}">
                                                 {% icon name="bin" %}
-                                                {% blocktrans with run=item.reference_time|utc|date:"Y-m-d H:i" %}Delete the {{ run }} run{% endblocktrans %}
+                                                {% blocktrans with run=item.reference_time|utc|date:"Y-m-d H:i e" %}Delete the {{ run }} run{% endblocktrans %}
                                             </a>
                                         {% endif %}
                                     {% enddropdown %}

@@ -59,7 +59,7 @@
         <input type="hidden" name="check" value="{{ check }}">
         {% if not fits %}
             <div class="hrc-panel">
-                <div class="hrc-panel__header">{% trans "The catalog no longer fits" %}</div>
+                <div class="hrc-panel__header">{% if not_read %}{% trans "GeoRiva could not read this collection's data" %}{% else %}{% trans "The catalog no longer fits" %}{% endif %}</div>
                 <div class="hrc-panel__body">
                     <p>{{ reason }}</p>
                     {% block refused_note %}
@@ -98,6 +98,8 @@
         <div class="hrc-actions">
             {% if fits %}
                 <button type="submit" class="button">{% trans "Save" %}</button>
+            {% elif not_read %}
+                <a href="{{ again }}" class="button bicolor button--icon">{% icon name="rotate" wrapped=1 %}{% trans "Try again" %}</a>
             {% endif %}
             <a href="{% url 'data_feed_settings_collections' feed.pk %}" class="button button-secondary">{% trans "Back to the feed" %}</a>
         </div>

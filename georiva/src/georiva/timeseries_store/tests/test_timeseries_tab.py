@@ -6,6 +6,8 @@ own short form, its own Save. The store holds one closed run over the tests'
 """
 
 import re
+from datetime import UTC, datetime
+from unittest import mock
 
 from django.contrib.auth import get_user_model
 from django.contrib.messages import get_messages
@@ -15,8 +17,12 @@ from django.urls import reverse
 from georiva.analysis.timeseries.tests import ORG, at
 from georiva.core.models import Collection
 from georiva.core.testing import sign_in_member
+from georiva.core.views.collection_settings import TimeseriesTab
+from georiva.core.views.feed_settings import collection_url
+from georiva.ingestion.models import PushFeed
 from georiva.organisations.testing import dial_org
 from georiva.timeseries_store.models import TimeseriesStore
+from georiva.timeseries_store.tasks import sweep_timeseries_stores
 
 from .support import FullZarrCollectionMixin
 
@@ -80,6 +86,7 @@ class TheTabTests(_TimeseriesTab):
         self.assertContains(response, "Timeseries settings of Surface saved.")
 
     def test_it_changes_nothing_but_its_own_fields(self):
+        Collection.objects.filter(pk=self.collection.pk).update(time_resolution="hourly")
         before = Collection.objects.get(pk=self.collection.pk)
 
         self.post(
@@ -199,6 +206,101 @@ class ChunkOverrideTests(_TimeseriesTab):
         response = self.post()
 
         self.assertEqual([m for m in get_messages(response.wsgi_request) if m.level_tag == "warning"], [])
+
+
+class TimeResolutionTests(FullZarrCollectionMixin, TestCase):
+    """A blank time resolution is set once here; one set already is shown, never changed (#1081, ADR 0059 §4)."""
+
+    def setUp(self):
+        super().setUp()
+        Collection.objects.filter(pk=self.collection.pk).update(
+            is_forecast=False, time_resolution="", timeseries_route=FULL_ZARR
+        )
+        self.add_step(at(1, 0), 10.0)
+        self.client.force_login(User.objects.create_superuser("manager", "m@x.com", "pw"))
+        self.tab_url = reverse("collection_settings", args=[self.collection.pk, "timeseries"])
+
+    def post(self, resolution, *, url=None):
+        with self.captureOnCommitCallbacks(execute=True):
+            return self.client.post(url or self.tab_url, {"timeseries_route": FULL_ZARR, "time_resolution": resolution})
+
+    def resolution(self):
+        self.collection.refresh_from_db()
+        return self.collection.time_resolution
+
+    def sweep(self, now):
+        with mock.patch("django.utils.timezone.now", return_value=now):
+            sweep_timeseries_stores.apply(throw=True)
+        return TimeseriesStore.objects.get(collection=self.collection)
+
+    def test_a_blank_one_is_set_and_the_store_blocked_for_it_is_built(self):
+        after = datetime(2027, 2, 1, tzinfo=UTC)
+        blocked = self.sweep(after)
+        self.assertEqual(blocked.status, TimeseriesStore.Status.BLOCKED)
+        self.assertIn("Timeseries tab", blocked.blocked_because)
+
+        self.post("daily")
+
+        self.assertEqual(self.resolution(), "daily")
+        store = self.sweep(after)
+        self.assertEqual((store.status, store.period), (TimeseriesStore.Status.READY, "year"))
+        self.assertEqual(len(store.committed_periods), 1)
+
+    def test_a_blank_one_is_said_to_block_the_store_before_there_is_one(self):
+        blocked = "This collection has no time resolution"
+
+        self.assertContains(self.client.get(self.tab_url), blocked)
+        dial_org(self.client, ORG)
+        page = self.client.get(reverse("collection_items_list", args=[self.collection.pk]))
+        self.assertContains(page, blocked)
+        self.assertNotContains(page, "No period has been written yet")
+
+        self.post("daily")
+        self.assertNotContains(self.client.get(self.tab_url), blocked)
+
+    def test_it_may_be_left_blank(self):
+        self.post("")
+
+        self.assertEqual(self.resolution(), "")
+        self.assertContains(self.client.get(self.tab_url), 'name="time_resolution"')
+
+    def test_one_that_is_not_a_choice_is_refused(self):
+        response = self.post("fortnightly")
+
+        self.assertIn("time_resolution", response.context["form"].errors)
+        self.assertEqual(self.resolution(), "")
+
+    def test_one_set_already_is_shown_and_never_changed(self):
+        self.post("daily")
+
+        page = self.client.get(self.tab_url)
+        self.assertNotContains(page, 'name="time_resolution"')
+        self.assertContains(page, "Daily")
+        self.post("monthly")
+
+        self.assertEqual(self.resolution(), "daily")
+
+    def test_one_set_since_the_page_was_opened_is_kept(self):
+        """Two managers save at once: both saves found it blank, and the first is kept."""
+        save = TimeseriesTab.save
+
+        def beaten(tab, request, form):
+            Collection.objects.filter(pk=self.collection.pk).update(time_resolution="daily")
+            return save(tab, request, form)
+
+        with mock.patch.object(TimeseriesTab, "save", beaten):
+            self.post("monthly")
+
+        self.assertEqual(self.resolution(), "daily")
+
+    def test_it_is_set_from_the_feeds_settings_too(self):
+        feed = PushFeed.objects.create(catalog=self.collection.catalog, name="Gauges", valid_time_format="CONTENT")
+        url = collection_url(feed, self.collection, "timeseries")
+
+        self.assertContains(self.client.get(url), 'name="time_resolution"')
+        self.post("daily", url=url)
+
+        self.assertEqual(self.resolution(), "daily")
 
 
 class SwitchingRouteTests(_TimeseriesTab):

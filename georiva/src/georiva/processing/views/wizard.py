@@ -49,6 +49,7 @@ from georiva.organisations.ownership import rows_of, scope_rows
 from georiva.processing import products
 from georiva.processing.models import DerivedProduct
 from georiva.processing.products import run_modes
+from georiva.processing.workflows import load
 from georiva.processing.workflows import run as workflow
 from georiva.processing.workflows.templates import ProductTemplate, template_catalogue
 
@@ -58,6 +59,8 @@ from .forms import (
     OutputsForm,
     asks_lookback,
     free_slug,
+    inputs_initial,
+    makers_offered,
     name_taken,
     readable_variables,
     schedule_form,
@@ -125,7 +128,7 @@ def _missing(state) -> str | None:
     template = _template(state)
     if template is None:
         return TEMPLATE
-    if template.inputs and not state.get("inputs") and not state.get("products"):
+    if template.inputs and "graph" not in state and not state.get("inputs") and not state.get("products"):
         return INPUTS
     if "arguments" not in state:
         return SCHEDULE
@@ -166,10 +169,12 @@ def _variables(organisation, state) -> dict:
 
 
 def _products(organisation, state) -> dict:
-    """The chosen product of each input another product makes, by its step's id."""
+    """The chosen product of each input another product makes, by its step's id; one a step can no longer
+    read is left out."""
     chosen = (state.get("products") or {}).items()
     found = {p.pk: p for p in rows_of(organisation, DerivedProduct.objects.filter(pk__in=[pk for _, pk in chosen]))}
-    return {node: found[pk] for node, pk in chosen if pk in found}
+    readable = {pk for pk, product in found.items() if not products.read_refusal(product)}
+    return {node: found[pk] for node, pk in chosen if pk in readable}
 
 
 def _slots(template, graph=None):
@@ -181,7 +186,7 @@ def _slots(template, graph=None):
     loads = [n for n, node in workflow.nodes(graph).items() if node.get("process_id") == "load_collection"]
     for i, node in enumerate(loads, 1):
         given = template.input(node)
-        if given is not None and given.node != node:
+        if given is not None and given.node != node and given.node in loads:
             continue  # Filled with its input's dataset.
         if given is not None:
             found.append((node, given.label, given.help))
@@ -191,19 +196,14 @@ def _slots(template, graph=None):
     return found
 
 
-def _makers(request, template, draft=None) -> dict:
-    """For each input another product makes: the name of what makes it, and the organisation's such products
-    — never the product being made (``draft``, the wizard's saved draft)."""
-    makers = {}
+def _input_makers(template) -> dict:
+    """``{step: (name, template)}`` for each step another product's output is read by: what makes it."""
+    asked = {}
     for slot in template.inputs:
-        if not slot.made_by:
-            continue
-        needed = template_catalogue.get(slot.made_by)
-        found = scope_rows(request, DerivedProduct.objects.filter(template=slot.made_by)).order_by("name")
-        if draft is not None:
-            found = found.exclude(pk=draft.pk)
-        makers[slot.node] = (needed.name if needed else slot.made_by, list(found))
-    return makers
+        if slot.made_by:
+            needed = template_catalogue.get(slot.made_by)
+            asked |= {node: (needed.name if needed else slot.made_by, slot.made_by) for node in slot.nodes}
+    return asked
 
 
 def _inputs_initial(state) -> dict:
@@ -217,16 +217,46 @@ def _chosen(organisation, state) -> dict:
     return {**_variables(organisation, state), **_products(organisation, state)}
 
 
-def _read_inputs(graph, template, organisation, variables, made) -> dict:
-    """``graph`` with each chosen dataset read where it is asked: a Variable, or what a product makes. A
-    Variable that is a running total since the run's start is read undone (ADR 0066 §24)."""
-    read = template.filled(variables)
+def _read_inputs(graph, template, organisation, variables, made) -> tuple[dict, dict]:
+    """``(graph, arguments)``: ``graph`` with each chosen dataset read where it is asked — a Variable, or what
+    a product makes — by the steps still in it. A Variable that is a running total since the run's start is
+    read undone, and ``arguments`` are what that asks (ADR 0066 §24)."""
+    held = workflow.nodes(graph)
+    read = {node: variable for node, variable in template.filled(variables).items() if node in held}
     for node, variable in read.items():
         graph = products.read_variable(graph, node, organisation, variable)
     for node, product in template.filled(made).items():
-        graph = products.read_product(graph, node, organisation, product)
-    graph, _arguments = products.undo_running_totals(graph, read)
-    return graph
+        if node in held:
+            graph = products.read_product(graph, node, organisation, product)
+    return products.undo_running_totals(graph, read)
+
+
+def _answered(template, organisation, state, variables, made) -> dict:
+    """What the session keeps once Inputs is answered with ``variables`` and the products ``made``: the answers,
+    what the data chosen decides — sized by its grid, and what its kind of data asks (ADR 0066 §22) — and the
+    workflow as built, reading them. A value decided by the data chosen before is decided again, unless the
+    user changed it on Steps."""
+    changes = {
+        "inputs": {node: variable.pk for node, variable in variables.items()},
+        "products": {node: product.pk for node, product in made.items()},
+    }
+    written = dict(state.get("step_arguments") or {})
+    if template.inputs:
+        first = variables.get(template.inputs[0].node)
+        _graph, undone = _read_inputs(template.graph(), template, organisation, variables, made)
+        changes["sized"] = {**products.input_arguments(template, first), **undone}
+        before = {**template.arguments, **(state.get("sized") or {})}
+        for name in {*(state.get("sized") or {}), *changes["sized"]}:
+            if name in written and name in before and written[name] == before[name]:
+                del written[name]
+    if "graph" in state:
+        graph = copy.deepcopy(state["graph"])
+        changes["graph"], undone = _read_inputs(graph, template, organisation, variables, made)
+        varied = _variants_of(template, state)
+        written.update({name: value for name, value in undone.items() if name not in varied})
+    if "step_arguments" in state or written:
+        changes["step_arguments"] = written
+    return changes
 
 
 def _variants_of(template, state) -> dict:
@@ -260,7 +290,7 @@ def _workflow(template, organisation, state) -> tuple[dict, dict, list]:
     if "graph" in state:
         graph = copy.deepcopy(state["graph"])
     else:
-        graph = _read_inputs(
+        graph, _undone = _read_inputs(
             template.graph(), template, organisation, _variables(organisation, state), _products(organisation, state)
         )
     arguments = {
@@ -390,37 +420,25 @@ def step(request, step):
     if step == INPUTS:
         built = state.get("graph") if "graph" in state else (template.graph() if not template.inputs else None)
         draft = _draft(request, state)
+        makers = makers_offered(organisation, _input_makers(template), but=draft)
         form = InputsForm(
             data,
             organisation=organisation,
             slots=_slots(template, built),
-            makers=_makers(request, template, draft),
+            makers=makers,
             matches={i.node: i.match for i in template.inputs},
             run_mode=template.run_mode,
             own_origin=draft.engine_type if draft is not None else "",
             only_fitting=bool(state.get("fitting")),
             scope=state.get("scope") or (),
-            initial=_inputs_initial(state) if built is None else _built_initial(template, organisation, state),
+            initial=_inputs_initial(state) if built is None else _built_initial(template, organisation, state, makers),
         )
         if data is not None and form.is_valid():
             first = form.to_make_first()
             if first is not None:
                 _make_first(request, organisation, template, first, form)
                 return redirect(_step_url(INPUTS))
-            changes = {
-                "inputs": {node: v.pk for node, v in form.variables().items()},
-                "products": {node: p.pk for node, p in form.products().items()},
-            }
-            if template.inputs:
-                # Sized by the grid of the data chosen, and what its kind of data asks (ADR 0066 §22): its
-                # defaults, still changed on Steps.
-                first = form.variables().get(template.inputs[0].node)
-                changes["sized"] = products.input_arguments(template, first)
-            if "graph" in state:
-                changes["graph"] = _read_inputs(
-                    copy.deepcopy(state["graph"]), template, organisation, form.variables(), form.products()
-                )
-            _save_state(request, **changes)
+            _save_state(request, **_answered(template, organisation, state, form.variables(), form.products()))
             return redirect(next_url)
         context["form"] = form
     elif step == STEPS:
@@ -493,12 +511,10 @@ def add_step(request):
     return render(request, "georivaprocessing/products/wizard/add_step.html", context)
 
 
-def _built_initial(template, organisation, state) -> dict:
+def _built_initial(template, organisation, state, makers) -> dict:
     """What each load of the workflow as built reads, as Inputs' answers."""
-    graph, arguments, inputs = _workflow(template, organisation, state)
-    initial = {e.node_id: e.variable.pk for e in inputs if e.variable is not None and e.maker is None}
-    initial.update({e.node_id: f"product:{e.maker.pk}" for e in inputs if e.maker is not None})
-    return initial
+    _graph, _arguments, inputs = _workflow(template, organisation, state)
+    return inputs_initial(inputs, makers)
 
 
 def _arriving(template, organisation, state):
@@ -540,7 +556,11 @@ def _free_name(organisation, name: str) -> str:
 
 
 class DraftRefused(ValueError):
-    """The answers so far make no product, in words."""
+    """The answers so far make no product, in words; ``step`` is where to answer again."""
+
+    def __init__(self, message, step=OUTPUTS):
+        super().__init__(message)
+        self.step = step
 
 
 def _draft(request, state):
@@ -548,6 +568,12 @@ def _draft(request, state):
     if not state.get("draft"):
         return None
     return scope_rows(request, DerivedProduct.objects.filter(pk=state["draft"], published_digest="")).first()
+
+
+def is_being_made(request, product) -> bool:
+    """Whether ``product`` is the draft this session's wizard saved, not yet published."""
+    draft = _draft(request, _state(request))
+    return draft is not None and draft.pk == product.pk
 
 
 def _save_draft(request, organisation, template):
@@ -576,6 +602,10 @@ def _save_draft(request, organisation, template):
             )
     except IntegrityError as e:
         raise DraftRefused(_("Another product is already called this.")) from e
+    except load.CollectionNotFound as e:
+        if any(entry.variable is None and entry.maker is None and not entry.arguments.get("id") for entry in inputs):
+            raise DraftRefused(_("A “Load dataset” step has no dataset yet: choose one."), step=STEPS) from e
+        raise DraftRefused(str(e), step=STEPS) from e
     except (ValidationError, ValueError) as e:
         raise DraftRefused(" ".join(getattr(e, "messages", [str(e)]))) from e
     _save_state(request, draft=product.pk)
@@ -601,14 +631,22 @@ def _discard(request, organisation, state):
     return redirect("products_list")
 
 
-def _finish(request, state, product):
-    """The wizard is done with ``product``: back to the product it was made for, wired in, else to its page."""
+def _finish(request, organisation, state, product):
+    """The wizard is done with ``product``: back to the product it was made for, wired in — or asked for again,
+    when no step can read what it makes — else to its page."""
     request.session.pop(_SESSION_KEY, None)
     parent = state.get("parent")
     if parent:
         waiting = parent.pop("waiting")
-        parent["products"] = {**(parent.get("products") or {}), waiting: product.pk}
         request.session[_SESSION_KEY] = parent
+        if refusal := products.read_refusal(product):
+            messages.error(request, refusal)
+            return redirect(_step_url(INPUTS))
+        made = {**_products(organisation, parent), waiting: product}
+        _save_state(
+            request,
+            **_answered(_template(parent), organisation, parent, _variables(organisation, parent), made),
+        )
         return redirect(_step_url(STEPS))
     return redirect("products_page", product.pk)
 
@@ -621,7 +659,7 @@ def _preview(request, organisation, template, context):
         product = _save_draft(request, organisation, template)
     except DraftRefused as e:
         messages.error(request, str(e))
-        return redirect(_step_url(OUTPUTS))
+        return redirect(_step_url(e.step))
     answer = preview_context(request, product, _step_url(PREVIEW))
     if not isinstance(answer, dict):
         return answer
@@ -641,18 +679,18 @@ def _publish(request, organisation, template, state, context):
         product = _save_draft(request, organisation, template)
     except DraftRefused as e:
         messages.error(request, str(e))
-        return redirect(_step_url(OUTPUTS))
+        return redirect(_step_url(e.step))
     state = _state(request)
     planned = publishing.planned(product)
     if action == "draft":
         messages.success(request, _("%(name)s is saved as a draft.") % {"name": product.name})
-        return _finish(request, state, product)
+        return _finish(request, organisation, state, product)
     if action == "publish":
         if not may_publish:
             raise PermissionDenied
         if publishing.publish(request, planned, reason="initial"):
             messages.success(request, _("%(name)s is published and running.") % {"name": product.name})
-            return _finish(request, state, product)
+            return _finish(request, organisation, state, product)
 
     graph, arguments, inputs = _workflow(template, organisation, state)
     context.update(

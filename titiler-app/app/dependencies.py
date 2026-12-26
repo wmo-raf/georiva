@@ -13,6 +13,8 @@ from titiler.core.algorithm.base import BaseAlgorithm
 from app import assets
 from app.boundary import crop
 from app.config import (
+    DATA_BEING_REWRITTEN,
+    DATA_VERSIONS_KEY_PREFIX,
     DJANGO_BASE_URL,
     PALETTE_KEY_PREFIX,
     PATH_RE,
@@ -21,6 +23,7 @@ from app.config import (
     REMOTE_ASSETS_PUBLISHED_FIELD,
 )
 from app.curve import LINEAR, curve_of, encode
+from app.freshness import CogSource, Drawn, drawing
 from app.store import StoreSlice, is_store_entry
 
 logger = logging.getLogger(__name__)
@@ -153,6 +156,19 @@ def build_cog_url(
 _TIMESTEP_STAMP = "%Y%m%dT%H%M%S"
 
 
+def _timestep_field(time_dt: datetime, reftime_dt: datetime | None) -> str:
+    field = time_dt.strftime(_TIMESTEP_STAMP)
+    if reftime_dt is not None:
+        field = f"{field}/{reftime_dt.strftime(_TIMESTEP_STAMP)}"
+    return field
+
+
+def data_version(key: str, field: str) -> str | None:
+    """The version of one timestep's data as Django publishes it; ``None`` where it says none, or is rewriting it."""
+    (version,) = redis_client.hmget(key, [field])
+    return None if version == DATA_BEING_REWRITTEN else version
+
+
 def remote_source(
     org: str,
     catalog: str,
@@ -184,9 +200,7 @@ def remote_source(
     handed to GDAL or to the store reader, either of which would as readily
     open something else.
     """
-    field = time_dt.strftime(_TIMESTEP_STAMP)
-    if reftime_dt is not None:
-        field = f"{field}/{reftime_dt.strftime(_TIMESTEP_STAMP)}"
+    field = _timestep_field(time_dt, reftime_dt)
     key = f"{REMOTE_ASSETS_KEY_PREFIX}:{org}:{catalog}:{collection}:{variable}"
 
     value, published = redis_client.hmget(key, [field, REMOTE_ASSETS_PUBLISHED_FIELD])
@@ -227,17 +241,27 @@ def resolve_source(
     variable: str,
     time_dt: datetime,
     reftime_dt: datetime | None,
-) -> str | StoreSlice:
+) -> CogSource | StoreSlice:
     """Where this timestep is read from: upstream if its asset is Remote — a
     COG's URL, or a field of a store — else the address in our storage that
     the path spells (ADR 0043 §3, ADR 0044 §9).
 
     The one function every raster route resolves its dataset through, so a
     Mixed collection is served timestep by timestep from wherever each one is.
+    A COG goes with the version of its data, so that one rewritten in place is
+    read again (:mod:`app.freshness`).
     """
-    return remote_source(org, catalog, collection, variable, time_dt, reftime_dt) or build_cog_url(
-        org, catalog, collection, variable, time_dt, reftime_dt
-    )
+    key = f"{DATA_VERSIONS_KEY_PREFIX}:{org}:{catalog}:{collection}:{variable}"
+    field = _timestep_field(time_dt, reftime_dt)
+    # Before anything it is the version of: read after, it could be of data not yet looked at.
+    version = data_version(key, field)
+    address = (org, catalog, collection, variable, time_dt, reftime_dt)
+    source = remote_source(*address) or build_cog_url(*address)
+    if isinstance(source, str):
+        source = CogSource(source, version)
+    if (drawn := drawing.get()) is not None:
+        drawn.data.append(Drawn(key, field, version, source))
+    return source
 
 
 def _iso_utc(value: datetime) -> str:
@@ -282,7 +306,21 @@ def resolve_tile_config(
     variable_slug: str,
     style: str | None = None,
 ) -> dict:
-    """Resolve rendering config for a variable.
+    """Resolve rendering config for a variable (:func:`_read_tile_config`), and note it where a picture is drawn."""
+    config = _read_tile_config(org_slug, catalog_slug, collection_slug, variable_slug, style)
+    if (drawn := drawing.get()) is not None:
+        drawn.configs.append(config)
+    return config
+
+
+def _read_tile_config(
+    org_slug: str,
+    catalog_slug: str,
+    collection_slug: str,
+    variable_slug: str,
+    style: str | None,
+) -> dict:
+    """Read a variable's rendering config.
 
     Resolution order: Redis → Django internal API → HTTP 404/503.
     FastAPI caches this result per request so colormap and rescale
@@ -338,8 +376,8 @@ def SemanticPathParams(
     variable_slug: Annotated[str, Path(...)],
     time: str = Query(..., description="Valid time in ISO 8601 UTC (e.g. 2026-03-23T12:00:00Z)"),
     reftime: str | None = Query(None, description="Forecast reference time in ISO 8601 UTC"),
-) -> str | StoreSlice:
-    """Resolve what the reader opens — a COG's URL, or a store's field — from
+) -> CogSource | StoreSlice:
+    """Resolve what the reader opens — a COG, or a store's field — from
     semantic path params and time query params."""
     time_dt = parse_iso_datetime(time, "time")
     reftime_dt = parse_iso_datetime(reftime, "reftime") if reftime else None

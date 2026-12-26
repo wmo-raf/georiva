@@ -45,12 +45,15 @@ def validate(product) -> None:
         if not arguments.get("units"):
             errors.append(f"Step {node_id!r} names no unit to read {arguments.get('id')!r} in")
         try:
-            load.find_variable(load.find_collection(product.organisation, arguments.get("id")), arguments.get("bands"))
+            collection = load.find_collection(product.organisation, arguments.get("id"))
+            load.find_variable(collection, arguments.get("bands"))
+            errors.append(_run_not_named(node_id, collection, product.graph))
         except load.CollectionNotFound as e:
             if reading.maker_of(product.organisation, arguments.get("id")) in (None, product):
                 errors.append(str(e))
         except ValueError as e:
             errors.append(str(e))
+    errors = [error for error in errors if error]
     errors.extend(run_modes.run_mode(product).problems(product))
     errors.extend(_variant_problems(product))
     errors.extend(message for message in _step_problems(product) if message not in errors)
@@ -65,6 +68,17 @@ def validate(product) -> None:
             errors.append("The output catalog is another organisation's")
     if errors:
         raise ValidationError(errors)
+
+
+def _run_not_named(node_id: str, collection, graph: dict) -> str:
+    """Why the load ``node_id`` cannot read ``collection``, in words, when it holds runs and the load names none:
+    a forecast, or a reanalysis or hindcast, which has runs without being marked one. Empty when it can."""
+    if workflow.nodes(graph)[node_id].get("arguments", {}).get("reference_time") or not collection.has_runs():
+        return ""
+    return (
+        f"{collection.name} holds model runs, and step {node_id!r} reads it without naming one: a product run "
+        "for each forecast run reads one run at a time"
+    )
 
 
 def _step_problems(product) -> list[str]:
@@ -88,10 +102,38 @@ def _step_problems(product) -> list[str]:
     return [problem.message for problem in found]
 
 
-def _matched_lookback_problems(product) -> list[str]:
+def held_back(product) -> str:
+    """Why a published ``product`` does not run, though live: a product it matches by slot was published
+    with another lookback since, and comparing the two would give wrong values (ADR 0066 §9). Empty when it
+    runs. What it made stands until both have one lookback."""
+    return "; ".join(_matched_lookback_problems(product))
+
+
+def readers_held_by(target) -> list[str]:
+    """Why each live product reading what ``target`` makes would be :func:`held_back` once ``target``
+    — a draft, as it will be — is published."""
+    found = []
+    for reader in lineage.downstream(target):
+        if reader.state == reader.State.LIVE:
+            found.extend(_matched_lookback_problems(reader, instead=target))
+    return found
+
+
+def held_by(maker) -> list:
+    """The live products :func:`held_back` by ``maker`` as it is stored, of any organisation reading it."""
+    from ..models import DerivedProduct
+
+    live = DerivedProduct.objects.filter(state=DerivedProduct.State.LIVE).exclude(pk=maker.pk)
+    return [
+        reader for reader in live.select_related("organisation") if _matched_lookback_problems(reader, instead=maker)
+    ]
+
+
+def _matched_lookback_problems(product, instead=None) -> list[str]:
     """A product matching each period to what another product made for its slot (an index to its fit, an
     anomaly to its normal) reads that many periods as the other was made from: an SPI-3 reads three months as
-    its fit was fitted to 3-month totals. Checked where the other product names a lookback."""
+    its fit was fitted to 3-month totals. Checked where the other product names a lookback. ``instead`` stands in
+    for the stored product with its pk, and only what is read of it is checked."""
     matched = set()
     for node in workflow.nodes(product.graph).values():
         for name in SLOT_MATCHING.get(node.get("process_id"), ()):
@@ -105,6 +147,10 @@ def _matched_lookback_problems(product) -> list[str]:
         maker = entry.maker
         if entry.node_id not in matched or maker is None or maker == product:
             continue
+        if instead is not None:
+            if maker != instead:
+                continue
+            maker = instead
         if LOOKBACK not in (maker.arguments or {}) or maker in [m for m, _ in problems]:
             continue
         theirs, ours = lookback(maker), lookback(product)
@@ -163,8 +209,14 @@ def period_loads(graph: dict) -> list[str]:
 
 def _variant_problems(product) -> list[str]:
     arguments = product.arguments or {}
+    read = workflow.parameters_named(product.graph)
     problems = []
     for name, becomes in sorted((product.variants or {}).items()):
+        if name not in read:
+            problems.append(
+                f"No step reads the variant {name!r}: each of its values would make the same output. "
+                "Saving the product's Steps takes it away"
+            )
         values = arguments.get(name)
         if not isinstance(values, list) or not values:
             problems.append(f"The variant {name!r} names no list of values in the product's arguments")
@@ -195,24 +247,27 @@ def _per_run_problems(product) -> list[str]:
     days = (product.arguments or {}).get(DAYS, DEFAULT_DAYS)
     if not refs.bounded_int(days, 1, 30):
         problems.append(f"A product run per forecast run makes 1 to 30 days of windows, not {days!r}")
-    if not _run_loads(product.graph):
+    if not run_loads(product.graph):
         problems.append("A product run per forecast run loads a forecast one run at a time: no step reads the run")
-    for node_id in _run_loads(product.graph):
+    for node_id in run_loads(product.graph):
         known = create._parameters_known(product.graph, product.arguments)
         arguments = workflow.load_nodes(product.graph, known)[node_id]
         try:
             collection = load.find_collection(product.organisation, arguments.get("id"))
         except load.CollectionNotFound:
-            continue
-        if not collection.is_forecast:
+            # What another product will make when it first runs.
+            read = reading.maker_of(product.organisation, arguments.get("id"))
+            forecast = read is None or run_modes.run_mode(read).makes_forecasts
+        else:
+            read, forecast = collection, collection.is_forecast
+        if not forecast:
             problems.append(
-                f"A product run per forecast run reads a forecast; step {node_id!r} reads {collection.name}, "
-                "which is not"
+                f"A product run per forecast run reads a forecast; step {node_id!r} reads {read.name}, which is not"
             )
     return problems
 
 
-def _run_loads(graph: dict) -> list[str]:
+def run_loads(graph: dict) -> list[str]:
     """The ``load_collection`` steps that read the unit's forecast run (``reference_time`` from ``run``)."""
     return sorted(
         node_id

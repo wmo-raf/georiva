@@ -36,7 +36,8 @@ Run modes (ADR 0066 §9):
   (5 when it names none); the graph reads the run as the parameter ``run`` (its
   reference time) and the window as ``window`` (``[start, end]``); its Item's time
   is the window's end and its reference time the run's. A run's closing runs its
-  units (``on_run_closed``).
+  units (``on_run_closed``); a run of what another per-run product makes is closed once
+  that product has ended every unit of it (``forecast_runs``).
 - ``per_arrival``: one unit per period of one input, run as each period arrives.
   The input is the one ``load_collection`` whose temporal extent is the parameter
   ``period``; a unit gives it that period's instant, and its Item has that time.
@@ -58,6 +59,10 @@ so a correction runs down a chain of products.
 A product's result is a field, written as a COG, or areas (``workflows.areas``),
 written as one GeoJSON asset clipped as vectors to its catalog's boundary.
 
+**Nothing depends on an arrival being heard** (#1078). A unit gets its ``DerivationRun`` as it is queued,
+so the derivations sweep finds those never queued (:func:`queue_every_missed`), and a product resumed
+queues all it missed while it was paused (:func:`catch_up`).
+
 **Variants** (ADR 0066 §10) are list-valued arguments that multiply the units: one
 unit per combination of their values, each run with one value of each. A variant is
 recorded in ``DerivedProduct.variants`` as what it becomes. ``items`` in the one
@@ -75,11 +80,14 @@ from __future__ import annotations
 
 from .arrivals import (
     arrival_units,
+    catch_up,
     mark_linked_outputs_stale,
     on_published,
+    queue_every_missed,
     units_for_periods,
 )
 from .checks import (
+    held_back,
     lookback,
     period_loads,
     validate,
@@ -122,6 +130,7 @@ from .create import (
     output_statistic,
     output_units,
     read_product,
+    read_refusal,
     read_variable,
     running_totals,
     undo_running_total,
@@ -142,6 +151,10 @@ from .events import (
     raster_summary,
     record_published,
     record_retracted,
+)
+from .forecast_runs import (
+    closed_runs,
+    run_collections,
 )
 from .lifecycle import (
     PublishPlan,
@@ -184,11 +197,9 @@ from .unit_list import (
     arrival_collection,
     arrived,
     baseline,
-    closed_runs,
     engine_type,
     organisation_for_origin,
     product_units,
-    run_collections,
     run_units,
     run_windows,
     unit_label,
@@ -247,12 +258,14 @@ __all__ = [
     "follow_every_process_version",
     "follow_process_versions",
     "from_template",
+    "catch_up",
     "cell_arguments",
     "input_arguments",
     "declared_otherwise",
     "draws_areas",
     "cell_km",
     "has_draft",
+    "held_back",
     "inputs",
     "lookback",
     "maker_of",
@@ -272,12 +285,14 @@ __all__ = [
     "output_units",
     "period_loads",
     "pause",
+    "queue_every_missed",
     "plan",
     "producer_of",
     "product_units",
     "publish",
     "raster_summary",
     "read_product",
+    "read_refusal",
     "read_variable",
     "readers_of",
     "Losing",

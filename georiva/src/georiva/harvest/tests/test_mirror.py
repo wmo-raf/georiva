@@ -20,12 +20,13 @@ from django.urls import reverse
 
 from georiva.core.models import Asset, Collection, Item
 from georiva.core.tasks import recalculate_extents
-from georiva.harvest.upstream import UpstreamAsset, UpstreamStatistics
+from georiva.harvest.harvester import harvest
+from georiva.harvest.upstream import StacApiClient, UpstreamAsset, UpstreamStatistics
 from georiva.organisations.testing import dial_org, make_organisation
 from georiva.sources.fetch_run_spine import RunStopped
 from georiva.sources.models import FetchRun
 
-from .support import ASSET_HOST, HarvestFeedMixin, day, rain_href
+from .support import ASSET_HOST, UPSTREAM_URL, HarvestFeedMixin, day, rain_href
 
 LOCAL_KEY = "org/chirps/chirps-daily/rain/2026/03/01/rain.tif"
 
@@ -59,7 +60,7 @@ class MirrorRemovesWhatIsGoneUpstreamTests(HarvestFeedMixin, TestCase):
         self.assertEqual(Asset.objects.count(), 2)
         run = FetchRun.objects.order_by("pk").last()
         self.assertEqual((result.removed, run.harvest_removed, run.status), (1, 1, FetchRun.Status.COMPLETED))
-        self.assertEqual(Collection.objects.get().item_count, 2)
+        self.assertEqual(Collection.objects.get().items.count(), 2)
 
     def test_an_upstream_that_honestly_answers_empty_empties_the_window(self):
         self.upstream.items.clear()
@@ -276,7 +277,7 @@ class MirrorResyncsWhatChangedUpstreamTests(HarvestFeedMixin, TestCase):
 
         with (
             mock.patch("georiva.core.tasks.recalculate_extents.delay") as delay,
-            mock.patch("georiva.harvest.harvester._extend_collection", side_effect=RunStopped("stopped")),
+            mock.patch("georiva.harvest.harvester._Jurisdiction.correct_crs", side_effect=RunStopped("stopped")),
             self.captureOnCommitCallbacks(execute=True),
         ):
             self.harvest()
@@ -538,6 +539,38 @@ class MirrorAndAnUnreachableUpstreamTests(HarvestFeedMixin, TestCase):
         self.assertEqual(run.stopped_early, "source unavailable — upstream catalog unreachable: connection refused")
         self.assertEqual(run.retry_due_at, run.finished_at + timedelta(minutes=5))
         self.assertEqual((run.harvest_indexed, run.harvest_updated, run.harvest_removed), (0, 0, 0))
+
+    def test_an_error_answered_as_a_success_fails_the_run_and_changes_no_row(self):
+        """Read by the real client: some gateways answer an error with status 200 (#1077)."""
+        items = f"{UPSTREAM_URL}/collections/chirps-daily/items"
+        listed = {
+            "type": "Feature",
+            "id": "1",
+            "properties": {"datetime": "2026-03-01T00:00:00Z"},
+            "assets": {"rainfall": {"href": rain_href(1), "type": "image/tiff"}},
+        }
+        error = {"code": "InternalError", "description": "try again later"}
+        answers = {
+            "the first page": {items: error},
+            "a later page": {
+                items: {"features": [listed], "links": [{"rel": "next", "href": f"{items}?page=2"}]},
+                f"{items}?page=2": error,
+            },
+        }
+        before = rows()
+        for where, pages in answers.items():
+            pages[f"{UPSTREAM_URL}/collections"] = {"collections": [{"id": "chirps-daily"}]}
+            session = mock.Mock()
+            session.get.side_effect = lambda url, pages=pages, **_: mock.Mock(
+                status_code=200, headers={}, json=lambda: pages[url]
+            )
+            with self.subTest(where):
+                harvest(self.feed, upstream=StacApiClient(UPSTREAM_URL, session=session))
+
+                self.assertEqual(rows(), before)
+                run = FetchRun.objects.order_by("pk").last()
+                self.assertEqual(run.status, FetchRun.Status.FAILED)
+                self.assertIn("source unavailable", run.stopped_early)
 
     def test_the_retry_harvests_the_window_again_and_mirrors_it(self):
         self.upstream.unreachable = "upstream catalog unreachable: timed out"

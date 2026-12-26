@@ -23,7 +23,7 @@ _Avoid_: the Item's grid (where its Assets may differ), extent (the area in long
 An object in the assets bucket that no live `Asset.href` names. Published asset objects follow their rows out once
 the delete commits (ADR 0032), so orphans come only from what that misses: a deletion chunk that ran out of retries, a key
 spared by the guard's 60s margin, an href rewritten in place by re-derivation, or objects left behind before ADR 0032.
-`cleanup_asset_orphans` sweeps them by hand.
+`cleanup_asset_orphans` sweeps them by hand, those of a deleted collection too, once they are a day old.
 _Avoid_: orphaned, stale asset
 
 **Intermediate product**:
@@ -99,6 +99,12 @@ What a **Derived product**'s unit is, and when one runs. Each unit makes exactly
 forecast run × one forecast window, run when the run closes. `per_arrival`: one new period of an input (with an
 optional lookback window of periods), run when the period arrives (ADR 0066 §9).
 _Avoid_: trigger mode (the removed definitions' `event | scheduled | manual`), schedule
+
+**Held back**:
+What a live **Derived product** is while a product it matches period to slot (an SPI to its fit) is published with
+another lookback than its own: its units are not run and its outputs stand, until both have one lookback again. Then it
+catches up with what it missed. Not a state anyone sets, unlike paused: it is worked out each time (ADR 0066 §9).
+_Avoid_: paused, blocked, on hold
 
 **Variant**:
 A list-valued argument of a **Derived product** that multiplies its units — one unit per value. A variant that decides
@@ -292,9 +298,10 @@ ADR 0034), `upload_session` (every feeding `UploadSession` is closed and all its
 page), `store_held` (a harvest of an **Upstream store**, which writes no `FileIngestion` and so opens the run itself on
 its first **Held step**: every mapped Variable holds every step of the run's expected steps it has — all of them for an
 `instant` one, all but the first for one whose **Time statistic** is a statistic (ADR 0051); a **Fixed field** at its
-first Held step only. Which steps, not how many: a step held past the run's expected length gets a row but cannot stand
-in for a missing one; a closed run is not asked about again until an operator's "Run now" re-checks the window, and
-reopens if a step has gone — ADR 0044 §6). A store's run has no `last_file_at`, so quiet never closes one with holes.
+first Held step only; a vector where both its parts are. Which steps, not how many: a step held past the run's expected
+length gets a row but cannot stand in for a missing one; a closed run is not asked about again until an operator's "Run
+now" re-checks the window, and reopens if a step has gone — ADR 0044 §6). A store's run has no `last_file_at`, so quiet
+never closes one with holes.
 Exposes `version` = `ref_epoch_seconds × 100 + revision`. Emits `run_ingestion_closed` / `run_ingestion_reopened` from
 `ingestion/domain_signals.py`.
 _Avoid_: cycle, ModelRun, RunArrival, DataArrival
@@ -309,7 +316,8 @@ _Avoid_: event (bare), audit log, activity, history row
 
 **Shortfall** (`RunIngestion.shortfall`):
 Why an open run is not whole: for each Variable that is short, the leads it is expected at and has no row for. A
-store harvest records it for every run it judges (ADR 0062); empty once the run is whole.
+store harvest records it for every run it judges (ADR 0062); empty once the run is whole, or once every step of it is
+past where past forecasts are not kept. A run closed by hand while short keeps it.
 _Avoid_: missing files, gap report
 
 **Stuck run**:
@@ -432,7 +440,8 @@ How an Upstream store's chunking divides its data, which decides the read planes
 offers; only map-shaped stores are harvested. The survey also names what is neither: **tiled** (each field cut
 into tiles within one step), **not a grid** (cells that are no rows and columns, such as an icosahedral mesh) and
 **unknown** (nothing in the store or its collection says). Read from the store's own metadata; the collection's datacube
-description is a fallback for a store that cannot be opened (ADR 0052).
+description is a fallback for a store that cannot be opened (ADR 0052). An array of a map-shaped store that keeps
+several steps in one file (a **shard**) is not offered: which of them have arrived cannot be told by file.
 _Avoid_: time-optimised / map-optimised (the Upstream's words), store type, layout
 
 **Store placement**:
@@ -487,8 +496,9 @@ _Avoid_: harvester profile, remote feed, STAC source
 The multi-step Wagtail admin flow that creates a Harvest feed from an Upstream's root address: (1) the address,
 (2) pick a collection, (3) the Upstream survey's verdict, (4) pick raster assets as Variables and confirm where the
 files live — for an Upstream store, pick arrays, confirm each place its data lives, and read one field of each with
-those places only — (5) window (a Rolling window for a forecast store), cadence, review and save. Provisioning is atomic and creates the Catalog, Collection,
-Variables, Variable mapping and feed together. Parallel to the New Push Feed Wizard; reached from the Add Data Front
+those places only — (5) window (a Rolling window for a forecast store), cadence, review and save. A fixed window's last day is shown whole, to 23:59:59 UTC. Provisioning is atomic and creates the Catalog, Collection,
+Variables, Variable mapping and feed together. A session holds one wizard: a page sent from a
+tab the wizard has moved on from is refused, never saved as another collection's. Parallel to the New Push Feed Wizard; reached from the Add Data Front
 Door.
 _Avoid_: STAC wizard, remote wizard, import wizard
 
@@ -503,7 +513,8 @@ _Avoid_: probe, discovery, crawl, validation
 **Upstream refusal** (`HarvestFeed.upstream_refusal`):
 Why a Harvest feed's Upstream store can no longer be used, set by a re-check that found it so. While it is set,
 every harvest of the feed stops with that reason and leaves its rows as they are; the Feed page says "Harvests
-stopped: …". A later re-check that finds the store usable, and is saved, clears it.
+stopped: …". A later re-check that finds the store usable, and is saved, clears it. Only a verdict reached by reading
+the Upstream is one: a catalog, collection or store that did not answer, or a store that did not open, records nothing.
 _Avoid_: broken feed, disabled feed (the feed stays active)
 
 **Sample item**:
@@ -529,7 +540,8 @@ _Avoid_: http place, URL bucket, HTTP container
 
 **Variable mapping**:
 A Harvest feed's explicit table of upstream name → curated `Variable`: an asset key, or for an Upstream store the
-array's path in the store. An unmapped name is not indexed.
+array's path in the store. An unmapped name is not indexed. Mapping a Variable to another name re-points what was
+harvested before too, at the next harvest.
 _Avoid_: asset mapping, auto-discovery, band mapping
 
 **Remote asset**:
@@ -572,12 +584,14 @@ _Avoid_: hybrid collection, partially hydrated collection
 **Mirror**:
 What a completed Harvest is to its feed's window: authoritative. Items gone upstream lose their rows here; items
 whose upstream `updated` changed are re-synced. Acts only after the whole window was listed. Under a Rolling window
-it also removes the rows of runs that have aged out.
+it also removes the rows of runs that have aged out. Last, it removes what the collection's forecast settings (*Keep
+past forecasts*, *Keep the latest run only*) do not keep, which core's own cleanup never does here (ADR 0042 §14).
 _Avoid_: sync (as a noun), reconcile
 
 **Rolling window**:
 A Harvest feed's window over a forecast Upstream store: runs initialised in the last *N* days, moving forward on its
-own. It is on run time, so a run inside it keeps all its steps however far ahead their valid times reach.
+own. It is on run time, so a run inside it keeps all its steps however far ahead their valid times reach. It is the
+most a harvested forecast holds: the collection's forecast settings may keep less, never more.
 _Avoid_: retention, keep-runs, sliding window
 
 **Jurisdiction**:
@@ -601,7 +615,9 @@ sends the Remote COGs of its Jurisdiction inside its **materialization window** 
 first and one at a time — the feed's lane, each passing it on to the next, so a window never sits in front of a
 fresh file; each is fetched past the Asset host allowlist and written by ingestion's own write step, in place: the
 same Asset, now local, its Provenance kept — and, like its Remote neighbours, not clipped to the catalog's
-boundary. It leaves the Mirror's Jurisdiction for good, and stays local when the window moves. Not for an Upstream
+boundary. A file packed with a scale and an offset is saved as the values it stands for (ADR 0042 §8). It leaves the
+Mirror's Jurisdiction for good, and stays local when the window moves. A paused feed makes no local copies; they
+carry on once it is active again. Not for an Upstream
 store: a Store asset is not a file.
 _Avoid_: hydrate (in code), cache, download, mirror (for copying bytes)
 
@@ -719,8 +735,8 @@ _Avoid_: catalog accordion, catalog list, catalog listing
 The one admin page for looking at a Collection and its Variables: a single scrolling page of read-only panels —
 details, variables, timeseries store, items, history. Every Collection has it, whatever fills it (a pull feed, a
 push feed, a harvest feed or a Derived product). It is where the fields with no form are read (slug, catalog, CRS, bounds,
-time resolution, the forecast flag) and where the Collection's Settings are opened from, by one "Settings" button. It
-is not tabbed, and nothing is changed on it but the deletion of items (ADR 0053, ADR 0059).
+the forecast flag, and the time resolution once it is set) and where the Collection's Settings are opened from, by one
+"Settings" button. It is not tabbed, and nothing is changed on it but the deletion of items (ADR 0053, ADR 0059).
 _Avoid_: collection items page, items list, collection detail page, collection edit form
 
 **Settings tab**:
@@ -804,8 +820,8 @@ _Avoid_: tenant (as a model name), workspace, institution (as a model name)
 
 **Organisation Membership**:
 The row linking a user to an Organisation with a role of Admin or Member. A membership always means the person
-belongs to that institution. Users can belong to multiple Organisations. Members are onboarded by direct account
-creation (an org admin or the instance admin creates the account) — no email invitations.
+belongs to that institution. Users can belong to multiple Organisations. An org admin adds a
+member by exact email: the account that has it joins, or one is created — no email invitations.
 _Avoid_: OrganizationUser, workspace user, invite
 
 **Instance admin**:
@@ -869,8 +885,9 @@ _Avoid_: default palette, system palette, public row
 
 **Town**:
 A named place a forecast is told for: a point and a label, nothing more. A gazetteer imported per country into the
-**Global tier** (`import_towns`) and extended by each Organisation with the places it misses. Listed under the
-Settings Menu's "Maps & styling".
+**Global tier** (`import_towns`) and extended by each Organisation with the places it misses. An import switches off
+a town GeoNames no longer lists and switches it back on when it is listed again; a town the instance admin switched
+off stays off. Listed under the Settings Menu's "Maps & styling".
 _Avoid_: city, place (as the model name), location
 
 **Org page tree**:
@@ -927,8 +944,9 @@ One Organisation's whole public service, served at its own host: `<org-host>/api
 (ADR 0028). Self-contained — conformance, search, queryables and every self/root/child link
 resolve on the host they were requested from, and no root ever names or reaches another Organisation's rows. Ids
 stay bare (`Catalog.slug`, `Collection.slug`) and may collide across Organisations; the Organisation lives in the
-hostname, never in a path segment or query parameter. One qualification: an **EDR collection id** is
-`{catalog}.{collection}`, because a collection slug is unique only within its catalog (ADR 0045). Two deliberate exceptions: `/api/jobs/` is mounted on every
+hostname, never in a path segment or query parameter. One qualification: a collection slug is unique only within its
+catalog, so an **EDR collection id** is `{catalog}.{collection}` (ADR 0045) and a **STAC Collection id**
+`{catalog}/{collection}/{variable}` (ADR 0072). Two deliberate exceptions: `/api/jobs/` is mounted on every
 host and org-agnostic, guarded by unguessable job ids rather than tenancy; and the **machine plane** below, which
 has no hostname to read and so carries the Organisation in the path instead.
 _Avoid_: org path prefix, namespaced STAC id, tenant-qualified id
@@ -938,12 +956,19 @@ The services that answer without a resolvable Host — Titiler and Martin — pl
 back on (`/api/tile-config/{org}/…` and `/api/wmts/{org}/WMTSCapabilities.xml`). They read object storage and the
 database directly, so nothing resolves an Organisation from a hostname there and nothing tries: the Organisation travels
 in the address instead (`/titiler/{org}/{catalog}/{collection}/{variable}/…`, `/titiler/{org}/wmts`, Martin's required
-`org`/`catalog`/`collection` params, `georiva:palette:{org}:…`). This is the *only* place a path names the tenant, and
+`org`/`catalog`/`collection`/`variable` params, `georiva:palette:{org}:…`). This is the *only* place a path names the tenant, and
 for the one reason that justifies it — there is no Host to disagree with. Django decides which Organisation and writes
 every such URL through `core/machine_plane/addresses.py`, from a row it already resolved from the Host; Titiler and
 Martin concatenate and join. Guarded by the **Tile gateway** below, which is what makes the Visibility tier mean
 anything here. See ADR 0013.
 _Avoid_: tile plane, internal API, server-to-server tenancy
+
+**Data version**:
+Which data a drawable Asset holds: a short hash of its row's `modified` and `checksum`, new each time the data is
+written again, though the file keeps its key. It is the second half of a preview's or texture's `v=`, and Django
+publishes it for each timestep in Redis (`core/machine_plane/data_versions.py`), where Titiler sees that a COG it has
+read was rewritten and reads it again (ADR 0021, #1080).
+_Avoid_: etag, cache buster, revision
 
 **Tile gateway**:
 The nginx `auth_request` that decides whether a machine-plane request may be proxied at all. Before serving a
@@ -951,10 +976,11 @@ Titiler or Martin URL, nginx subrequests Django's internal `/internal/tile-auth/
 request line and the caller's own credentials (session cookie, `Authorization`, `X-API-Key`, `?api_key=`); Django reads the
 address through `machine_plane.scope_of` — the inverse of the URL builders beside it — checks the org segment
 against the Host, and answers from the same `public()` / `visible_to()` vocabulary every other serving plane uses.
+Every Variable the address draws from must also be active: one switched off is refused, stored pictures included.
 Titiler and Martin gain no tenancy logic, which is the property it exists to preserve. Denials are 403 on the wire
 (all `auth_request` understands) and 404 to the caller; a broken key stays 401. Both carry an OWS
 ExceptionReport body on the WMTS KVP endpoint alone, whose clients parse nothing else, and nginx's own error page
-everywhere else. Cached ~60s per collection-and-credential, so revocation lags on tiles and nowhere else.
+everywhere else. Cached ~60s per variable-and-credential, so revocation lags on tiles and nowhere else.
 See ADR 0015.
 _Avoid_: tile auth middleware, tile permission check, signed tile URL
 
@@ -1022,7 +1048,8 @@ _Avoid_: output unit, target unit, display unit
 
 **Scale and offset** (`Variable.scale`, `Variable.offset`):
 The positive affine conversion from source unit to served unit, computed with pint when the Variable is saved, so
-readers outside Django convert by arithmetic. A conversion that is not positive and affine is refused. See ADR 0046.
+readers outside Django convert by arithmetic. A conversion that is not positive and affine is refused. A factor in a
+unit (`0.1 mm`) is part of its scale. See ADR 0046.
 
 **Water flag**:
 A Variable's statement that its `kg m-2` is water, which allows `kg m-2 ↔ mm`. Proposed by a wizard, confirmed by an
@@ -1180,7 +1207,8 @@ _Avoid_: visualization settings, palette editor (for the per-variable act)
 The optional `?style=<slug>` query param on machine-plane URLs; omission means the default style. Style is a
 rendering parameter, not an addressable resource — no tenancy, no route changes; URLs still built only through
 `addresses.py`. Colorized outputs carry a per-style version token extending ADR 0021's scheme; the Redis key gains
-a style segment with the styleless key as the default's alias. Discovery via the tile-config `styles` index and the
+a style segment with the styleless key as the default's alias. The name `default` is never unknown: it is the style
+with that slug, or the default style where there is none. Discovery via the tile-config `styles` index and the
 STAC Render extension (`renders`): the default style's render entry carries a vendor `georiva:default: true` marker —
 the Render spec has no vocabulary for "served when unnamed" — and items reference render names without repeating the
 collection's colormaps. See ADR 0023.
@@ -1246,10 +1274,11 @@ build until its configuration changes is **blocked**, not failed: the model's `b
 registers in `build_discipline.hooks` — is asked before every claim and on every sweep, a build can refuse with
 `BuildBlocked`, and the app hears of each change into blocked through the `build_blocked` signal. A build with nothing to
 build from raises `BuildNoData` and ends `no_data`, its attempt too. `failed` is retried with backoff (5 min, 15 min,
-then hourly), reset by a re-queue, a configuration save or new inputs. Crash recovery depends on the claim: a
+then hourly), reset by a re-queue, a configuration save or new inputs. New inputs that arrive while a build runs leave its
+record `stale` when it ends, so it is built again. Crash recovery depends on the claim: a
 **started** claim (`celery-…`) is kept alive by its build's progress save — that save is the heartbeat; only a builder
 that names no phases gets a tick that saves for it — and is abandoned after about two minutes of silence, its `running` attempt completed as a
-failure, "worker lost", with the phases it reached; a **queued** claim keeps the 30-minute lock expiry; a task that fails before its build starts releases its
+failure, "worker lost", with the phases it reached, and should that build end after all it settles nothing, the record being its replacement's; a **queued** claim keeps the 30-minute lock expiry; a task that fails before its build starts releases its
 claim (`ChainedBuildTask`), its attempt carrying the chain's Correlation, and sends `build_task_failed` for its app to record. Lives in `core.build_discipline` as abstract models (`BuildDisciplinedModel`,
 `BuildAttemptLog`) plus `dispatch_build` / `sweep_builds`; grain-free, so a per-`Variable` and a per-`Collection`
 builder use the same base. Deliberately **not** a writer abstraction — no `BasePublisher`, no registry. See

@@ -80,8 +80,9 @@ class PointTimeseriesView(APIView):
         &lat=-1.286389
         &lon=36.817223
         &time_start=2020-01-01        (optional)
-        &time_end=2024-12-31          (optional)
+        &time_end=2024-12-31          (optional: included; a day with no time is the whole of that day)
         &reference_time=latest        (optional: a run's ISO reference time, or latest)
+        &around=2024-06-01T00:00:00Z  (optional: over a step cap, answer the steps nearest this time that fit)
 
     Returns the full time series for the nearest grid cell to (lat, lon).
     """
@@ -115,6 +116,7 @@ class PointTimeseriesView(APIView):
                 time_start=time_start,
                 time_end=time_end,
                 reference_time=reference_time,
+                around=data.get("around"),
             )
         except (StoreUnreadable, StoreNotAnswering) as exc:
             return _store_failed(variable, exc)
@@ -137,6 +139,7 @@ class PointTimeseriesView(APIView):
                 status=status.HTTP_500_INTERNAL_SERVER_ERROR,
             )
 
+        narrowed_to = series.attrs.get("narrowed_to")
         payload = {
             "variable": variable.slug,
             "units": variable.unit.symbol if variable.unit else "",
@@ -145,6 +148,7 @@ class PointTimeseriesView(APIView):
             "reference_time": reference_time,
             "time_start": series.index.min().isoformat() + "Z" if len(series) else None,
             "time_end": series.index.max().isoformat() + "Z" if len(series) else None,
+            "narrowed_to": dict(zip(("time_start", "time_end"), narrowed_to, strict=True)) if narrowed_to else None,
             "count": len(series),
             "data": _series_to_data(series),
         }

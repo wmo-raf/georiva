@@ -22,6 +22,7 @@ from wagtail.snippets.views.snippets import DeleteView as SnippetDeleteView
 
 from georiva.core import item_deletion
 from georiva.core.models import Collection, Item
+from georiva.core.utils import utc_label
 from georiva.organisations.access import get_org_object_or_404
 
 from .admin import get_collection_items_url
@@ -100,7 +101,7 @@ def collection_items_delete(request, collection_pk):
             messages.success(
                 request,
                 _("Deleting the %(run)s run. Its items disappear once the task has finished.")
-                % {"run": reference_time.strftime("%Y-%m-%d %H:%M")},
+                % {"run": utc_label(reference_time)},
             )
         else:
             count = item_deletion.delete(collection, items, user=request.user)

@@ -34,6 +34,15 @@ def is_node_ref(value, node_id: str | None = None) -> bool:
     return found is not None and (node_id is None or found == node_id)
 
 
+def number_of(value, arguments: dict | None = None) -> float | int | None:
+    """The number ``value`` is, or that ``arguments`` holds for the parameter it names; ``None`` for anything
+    else (a tick is no number)."""
+    name = parameter_of(value)
+    if name is not None:
+        value = (arguments or {}).get(name)
+    return value if isinstance(value, int | float) and not isinstance(value, bool) else None
+
+
 def nodes_read(value):
     """Every step an argument's value reads, at any depth but inside a callback, in order."""
     if isinstance(value, dict):

@@ -115,6 +115,20 @@ class AHarvestEnqueuesZonalStatisticsTests(DispatchRecorder, HarvestFeedMixin, T
 
         self.assertEqual(self.harvest_and_dispatch(), self.asset_pks_at(2))
 
+    def test_an_item_the_harvest_deletes_takes_its_statistics_with_it(self):
+        self.harvest()
+        boundary, variable = AdminBoundary.objects.get(), Variable.objects.get()
+        for item in Item.objects.all():
+            BoundaryZonalStats.objects.create(item=item, variable=variable, boundary=boundary, time=item.time, mean=1.0)
+        self.upstream.drop_item(day(2))
+
+        self.harvest()
+
+        self.assertEqual(
+            sorted(BoundaryZonalStats.objects.values_list("time", flat=True)),
+            [day(1), day(3)],
+        )
+
     def test_a_collection_switched_off_enqueues_nothing(self):
         self.set_timing(Collection.BoundaryStatsTiming.OFF)
 
@@ -140,7 +154,7 @@ class AHarvestEnqueuesZonalStatisticsTests(DispatchRecorder, HarvestFeedMixin, T
     def test_a_harvest_that_stops_after_writing_still_enqueues_what_it_wrote(self):
         # A retry would find these assets current and write them no more,
         # so what this run committed is enqueued as it commits.
-        with mock.patch("georiva.harvest.harvester._extend_collection", side_effect=RuntimeError("boom")):
+        with mock.patch("georiva.harvest.harvester._Jurisdiction.correct_crs", side_effect=RuntimeError("boom")):
             dispatched = self.harvest_and_dispatch()
 
         self.assertEqual(dispatched, self.asset_pks_at(1, 2, 3))
@@ -349,7 +363,7 @@ class RecoveryAndTheSweepTests(DispatchRecorder, HarvestFeedMixin, TestCase):
     def test_a_recovery_that_fails_neither_fails_the_harvest_nor_keeps_titiler_from_being_told(self):
         with (
             mock.patch("georiva.harvest.harvester.enqueue_lost_boundary_stats", side_effect=OperationalError("down")),
-            mock.patch("georiva.harvest.harvester.publish_variable") as published,
+            mock.patch("georiva.harvest.harvester.publish_drawn_assets") as published,
         ):
             self.harvest_and_dispatch()
 

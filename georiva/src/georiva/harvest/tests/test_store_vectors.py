@@ -20,6 +20,7 @@ from georiva.harvest.models import VariableMapping
 from georiva.harvest.upstream import CubeDimension
 from georiva.organisations.testing import dial_org
 
+from .support import assert_its_version_is_published
 from .test_store_harvest import RUN_STEP_GRID, STORE, WHOLE_FIELD, StoreFeedMixin, hours
 from .test_store_runs import STEPS, StoreRunsMixin
 
@@ -163,6 +164,93 @@ class VectorRunTests(VectorFeedMixin, StoreRunsMixin, TestCase):
         self.assertTrue(self.record().is_complete)
 
 
+class VectorOverAStatisticTests(VectorFeedMixin, StoreRunsMixin, TestCase):
+    """A wind whose parts are statistics over the interval before each step,
+    which no store holds at a run's first step (#1077, ADR 0051). The vector
+    Variable is declared `instant`, as the wizard used to make every one."""
+
+    def setUp(self):
+        super().setUp()
+        self.speed = self.vector()
+        self.hold_run("temperature_2m")
+
+    def declare(self, variable, statistic="mean", window="preceding_interval"):
+        Variable.objects.filter(pk=variable.pk).update(time_statistic=statistic, statistic_window=window)
+
+    def test_a_run_closes_though_the_vector_itself_is_declared_instant(self):
+        self.declare(self.u)
+        self.declare(self.v)
+        self.hold(U, 3, 6)
+        self.hold(V, 3, 6)
+
+        self.harvest()
+
+        self.assertTrue(self.record().is_complete)
+        self.assertEqual(self.steps(self.speed), [(self.run, 3), (self.run, 6)])
+
+    def test_it_has_no_row_at_a_first_step_either_of_its_parts_has_none_at(self):
+        # The store holds a map there all the same, of zeros: a sum over nothing.
+        self.hold_run(U)
+        self.hold_run(V)
+        self.harvest()
+        self.assertEqual(self.steps(self.speed), [(self.run, 0), (self.run, 3), (self.run, 6)])
+
+        self.declare(self.v)
+        self.harvest(recheck=True)
+
+        self.assertEqual(self.steps(self.v), [(self.run, 3), (self.run, 6)])
+        self.assertEqual(self.steps(self.speed), [(self.run, 3), (self.run, 6)])
+        self.assertTrue(self.record().is_complete)
+
+    def test_a_run_missing_a_later_step_of_one_part_stays_open_naming_it(self):
+        self.declare(self.u)
+        self.declare(self.v)
+        self.hold(U, 3, 6)
+        self.hold(V, 3)
+
+        self.harvest()
+
+        self.assertTrue(self.record().is_open)
+        self.assertEqual(self.record().shortfall_by_variable(), {self.v.pk: [hours(6)], self.speed.pk: [hours(6)]})
+
+    def test_parts_with_different_statistics_make_a_vector_expected_where_both_are(self):
+        # One part has a first step and the other does not, whichever way round.
+        for statistic, plain in ((self.u, self.v), (self.v, self.u)):
+            self.declare(statistic, "max")
+            self.declare(plain, "instant", "")
+            run = self.run - hours(6 if statistic == self.u else 12)
+            self.hold_run("temperature_2m", run=run)
+            self.hold(U, *((3, 6) if statistic == self.u else (0, 3, 6)), run=run)
+            self.hold(V, *((3, 6) if statistic == self.v else (0, 3, 6)), run=run)
+
+            self.harvest()
+
+            self.assertTrue(self.record(run).is_complete)
+
+    def test_a_vector_declared_a_statistic_over_plain_parts_is_not_expected_at_a_first_step(self):
+        self.declare(self.speed)
+        self.hold_run(U)
+        self.hold_run(V)
+
+        self.harvest()
+
+        self.assertTrue(self.record().is_complete)
+        self.assertEqual(self.steps(self.speed), [(self.run, 3), (self.run, 6)])
+
+    def test_a_run_left_open_before_closes_at_the_next_scheduled_harvest(self):
+        # Its parts declared instant, the vector is expected at the first step, as it was by mistake before.
+        self.hold(U, 3, 6)
+        self.hold(V, 3, 6)
+        self.harvest()
+        self.assertIn(hours(0), self.record().shortfall_by_variable()[self.speed.pk])
+
+        self.declare(self.u)
+        self.declare(self.v)
+        self.harvest()
+
+        self.assertTrue(self.record().is_complete)
+
+
 class VectorVariableCleanTests(VectorFeedMixin, TestCase):
     """A vector Variable of a store collection names two of the feed's mapped arrays."""
 
@@ -264,6 +352,16 @@ class VectorPublishedEntryTests(VectorFeedMixin, TestCase):
         )
 
         self.assertEqual(json.loads(published)["vector"]["v"], V)
+
+    def test_a_vector_computed_from_another_array_has_a_version_of_its_new_data(self):
+        """Its rows are rewritten with no save, and no harvest rewrites them (#1080)."""
+        mapping = VariableMapping.objects.get(variable=self.u)
+        mapping.asset_key = "wind_u_100m"
+        with self.captureOnCommitCallbacks(execute=True):
+            mapping.save()
+
+        for asset in Asset.objects.filter(variable=self.speed):
+            assert_its_version_is_published(self, asset)
 
 
 class VectorStacTests(VectorFeedMixin, TestCase):

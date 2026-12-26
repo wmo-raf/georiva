@@ -136,7 +136,6 @@ class LookbackTestCase(PublishedDailyTemperature):
             bounds=BOUNDS,
             crs="EPSG:4326",
             timestamp=moment,
-            checksum=f"rain/{moment:%Y%m%d}/{float(np.nansum(data))}",
         )
         if announce:
             with self.captureOnCommitCallbacks(execute=True):

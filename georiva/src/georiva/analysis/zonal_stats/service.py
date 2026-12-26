@@ -307,34 +307,6 @@ def shapes_of_level(level: int) -> Shapes:
 
 
 # ---------------------------------------------------------------------------
-# Retention — one rule, read by the pruner and the recovery sweep
-# ---------------------------------------------------------------------------
-
-
-def retained_items_q(collection, now, latest_reference_time, prefix: str = "item__"):
-    """
-    The ``Q`` over an Item's time fields matching what the collection's forecast
-    retention keeps; ``None`` when it keeps everything.
-
-    ``sweep_stale_boundary_stats`` deletes what this excludes and
-    ``sweep_missing_boundary_stats`` recomputes only what this keeps, so the two
-    cannot fight over a row.  ``latest_reference_time`` is the caller's notion of
-    "the latest run" (the pruner's: runs with stats; the sweep's: runs with items).
-    """
-    from django.db.models import Q
-
-    if not collection.is_forecast:
-        return None
-
-    kept = Q()
-    if not collection.retain_past_forecasts:
-        kept &= Q(**{f"{prefix}time__gte": now})
-    if collection.retain_latest_run_only and latest_reference_time:
-        kept &= Q(**{f"{prefix}reference_time": latest_reference_time})
-    return kept or None
-
-
-# ---------------------------------------------------------------------------
 # Availability — what a viewer is offered
 # ---------------------------------------------------------------------------
 
@@ -439,11 +411,13 @@ def small_areas(collection) -> list[SmallAreas]:
 
 
 def _grid_of(collection) -> Band | None:
-    """The grid of ``collection``'s newest Item to record one, every cell of it 0; None without one. Of an Item
-    whose Assets are on several, the coarsest: an area too small on any is too small on that one."""
+    """The grid ``collection``'s newest Item to record one is read on (``Grid.as_read``), every cell of it 0; None
+    without one. Of an Item whose Assets are on several, the coarsest: an area too small on any is too small on
+    that one."""
     from django.db.models import Exists, OuterRef, Q
     from rasterio.transform import from_bounds
 
+    from georiva.core.grids import Grid
     from georiva.core.models import Asset
 
     recorded = Exists(Asset.objects.filter(item=OuterRef("pk"), raster_bounds__isnull=False, width__gt=0))
@@ -457,12 +431,12 @@ def _grid_of(collection) -> Band | None:
     if item is None:
         return None
     if item.width:
-        bounds, crs, height, width = item.grid_bounds, item.crs, item.height, item.width
+        grid = Grid(tuple(item.grid_bounds), item.crs or "EPSG:4326", item.width, item.height)
     else:
         grid = min((a.grid for a in item.assets.all() if a.grid is not None), key=_cells_per_degree)
-        bounds, crs, height, width = grid.bounds, grid.crs, grid.height, grid.width
-    zeros = np.broadcast_to(np.float32(0), (height, width))  # one cell in memory, however fine the grid
-    return Band(data=zeros, transform=from_bounds(*bounds, width, height), crs=crs)
+    grid = grid.as_read
+    zeros = np.broadcast_to(np.float32(0), (grid.height, grid.width))  # one cell in memory, however fine the grid
+    return Band(data=zeros, transform=from_bounds(*grid.bounds, grid.width, grid.height), crs=grid.crs)
 
 
 def _cells_per_degree(grid) -> float:

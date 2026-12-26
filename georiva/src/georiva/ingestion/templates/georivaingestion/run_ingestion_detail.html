@@ -57,7 +57,7 @@
         <dt>{% trans "Collection" %}</dt>
         <dd>{{ run.collection.catalog.slug }} / {{ run.collection.slug }}</dd>
         <dt>{% trans "Reference time" %}</dt>
-        <dd>{{ run.reference_time|utc|date:"Y-m-d H:i" }}Z</dd>
+        <dd>{{ run.reference_time|utc|date:"Y-m-d H:i e" }}</dd>
         <dt>{% trans "Status" %}</dt>
         <dd>{{ run.get_status_display }}</dd>
         <dt>{% trans "Revision" %}</dt>
@@ -133,6 +133,10 @@
                 </div>
             {% endif %}
         </section>
+    {% endif %}
+
+    {% if is_over and not shortfall %}
+        <p class="gr-run__hint">{% trans "This run is incomplete, and nothing more of it is awaited: every step it was to hold is past." %}</p>
     {% endif %}
 
     {% if run.is_open and may_run %}

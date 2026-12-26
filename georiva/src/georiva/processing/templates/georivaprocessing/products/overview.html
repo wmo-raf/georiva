@@ -1,5 +1,5 @@
 {% extends "georivaprocessing/products/base.html" %}
-{% load i18n %}
+{% load i18n tz %}
 {% comment %}
     A product's Overview: what it makes and how, and its latest output.
 {% endcomment %}
@@ -27,7 +27,7 @@
                     {% endif %}
                 </dd>
                 <dt>{% trans "Published" %}</dt>
-                <dd>{% if product.published_at %}{{ product.published_at|date:"Y-m-d H:i" }}{% else %}{% trans "Not yet" %}{% endif %}</dd>
+                <dd>{% if product.published_at %}{{ product.published_at|utc|date:"Y-m-d H:i e" }}{% else %}{% trans "Not yet" %}{% endif %}</dd>
             </dl>
         </div>
     </section>
@@ -38,7 +38,7 @@
             {% if latest %}
                 <div class="gr-product-latest">
                     <p>
-                        {% blocktrans with when=latest.occurred_at|date:"Y-m-d H:i" time=latest.item_time_label %}Published {{ when }}, for {{ time }}.{% endblocktrans %}
+                        {% blocktrans with when=latest.occurred_at|utc|date:"Y-m-d H:i e" time=latest.item_time_label %}Published {{ when }}, for {{ time }}.{% endblocktrans %}
                         {% if latest.produced_item_id %}<a href="{% url 'item_preview' latest.produced_item_id %}">{% trans "The output and what it was made from" %}</a>{% endif %}
                     </p>
                     {% if latest_empty %}

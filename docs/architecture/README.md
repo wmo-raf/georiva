@@ -431,6 +431,10 @@ GeoRiva exposes a standards-compliant STAC API (`/api/stac/`) for data discovery
 (including the bundled STAC Browser) to search, filter, and browse the data catalog. The API is generated from the
 internal data model with minimal translation since the models are STAC-aligned by design.
 
+Each Variable is a STAC Collection, with the id `{catalog}/{collection}/{variable}`. Its Items are those that hold an
+asset for it. A search returns a Feature for each Variable searched that an Item holds, so one Item can appear several
+times, each under its own Collection ([ADR-0072](../adr/0072-a-stac-collection-id-names-its-catalog.md)).
+
 ### 5.1a EDR API
 
 Alongside STAC, GeoRiva exposes an **Environmental Data Retrieval (EDR) API** (`/api/edr/`, OGC API – EDR 1.1). EDR is
@@ -442,8 +446,8 @@ exposes the status of long-running loader and processing jobs.
 > (core, collections, oas30, html, geojson), collection list, and collection detail. The detail
 > document is the GetCapabilities equivalent — it advertises spatial/temporal extents, the explicit
 > timestep list, `parameter_names` with units and WeatherLayers palette hints (under an `x-georiva`
-> extension), the advertised `data_queries`, and a canonical cross-link to the matching STAC
-> collection. Collection ID = `{catalog}.{collection}`; a bare slug redirects to it while it names one
+> extension), the advertised `data_queries`, and a `related` link to the STAC Collection of each
+> variable. Collection ID = `{catalog}.{collection}`; a bare slug redirects to it while it names one
 > collection, and is a 404 listing the ids when it names several
 > ([ADR-0045](../adr/0045-an-edr-collection-id-is-catalog-dot-collection.md)).
 >
@@ -507,6 +511,9 @@ stack:
   advertised layers exactly as their login would.
 - **`GetTile`** — the KVP shim in `titiler-app` at `/titiler/{org}/wmts?REQUEST=GetTile`, which translates WMTS
   parameters onto the same tile machinery every other raster request uses.
+- **Outside the data** — a tile the data does not reach is an empty picture (`200`, `Cache-Control: no-cache`) on the
+  XYZ, REST and KVP addresses alike, and a point there has no value: a map is panned past a regional layer all the time.
+  A tile the grid does not have is an error: `404`, or `TileOutOfRange` on the KVP endpoint.
 
 The organisation appears both in the dialled host and in the path, and the host is the authority — the path may only
 agree with it ([ADR-0013](../adr/0013-org-in-the-path-on-the-machine-plane.md)). A mismatch is reported as *absent*,
@@ -648,7 +655,8 @@ These are the building blocks that all higher-level analysis modules can rely on
 >
 > **Time-series (`analysis/timeseries/`)** — reads each asset in the window through `core.values` (Direct read,
 > §7.4). Two endpoints:
-> - `GET /api/analysis/timeseries/point/` — nearest-grid-cell series for a lat/lon (synchronous).
+> - `GET /api/analysis/timeseries/point/` — nearest-grid-cell series for a lat/lon (synchronous). With
+>   `around=<time>`, a range over a step cap is answered by the steps nearest that time that fit (ADR 0058 §13).
 > - `POST /api/analysis/timeseries/area/` — zonal series over an arbitrary GeoJSON polygon: `core.values`
     > reads the window under the polygon and masks it with `rasterio.features.rasterize`, then
     > `mean`/`sum`/`min`/`max`/`std` aggregation (synchronous).

@@ -10,8 +10,8 @@ Design:
 - Band index is derived from the variable name.
 - open_variable() reads with rasterio, a block of cells at a time as dask asks for them.
   extract_variable() is the base's, which reads through it.
-- Values are what the band declares them to be: its nodata value is NaN, and its scale and
-  offset are applied.
+- Values are what the band declares them to be: its nodata value and the cells the file's mask
+  or alpha band hides are NaN, and its scale and offset are applied.
 - Timestamps are parsed from the filename.
 """
 
@@ -32,7 +32,8 @@ import xarray as xr
 from rasterio.windows import Window
 
 from georiva.core.storage.filename import parse_filename, split_valid_time
-from georiva.geoprocessing.placement import crs_name, is_geographic
+from georiva.formats.mask import hidden_cells
+from georiva.geoprocessing.placement import crs_name, is_lon_lat
 from georiva.utils.path import PathLike
 
 from .base import BaseFormatPlugin, NotInFileError, UnsupportedGridError, VariableInfo
@@ -269,30 +270,36 @@ class GeoTIFFFormatPlugin(BaseFormatPlugin):
     @classmethod
     def _cells(cls, src, band: int, columns: np.ndarray, rows: slice) -> np.ndarray:
         """The values of ``band``: NaN where the file holds its nodata value, which is of the cells as
-        stored, and the rest by the scale and offset the band declares."""
-        stored = cls._read_columns(src, band, columns, rows)
+        stored, or hides a cell, and the rest by the scale and offset the band declares."""
+
+        def read(method, number):
+            return cls._read_columns(method, number, columns, rows)
+
+        stored = read(src.read, band)
         cells = stored.astype(np.float64)
         nodata, scale, offset = src.nodatavals[band - 1], src.scales[band - 1], src.offsets[band - 1]
         if scale != 1.0 or offset != 0.0:
             cells = cells * scale + offset
         if nodata is not None:
             cells[stored == nodata] = np.nan
+        if (hidden := hidden_cells(src, band, read)) is not None:
+            cells[hidden] = np.nan
         return cells
 
     @staticmethod
-    def _read_columns(src, band: int, columns: np.ndarray, rows: slice) -> np.ndarray:
-        """The cells of ``band`` in ``rows`` and ``columns``: a read for each run of neighbours among the columns,
-        which are two for a window across Greenwich in a grid stored from it."""
+    def _read_columns(method, band: int, columns: np.ndarray, rows: slice) -> np.ndarray:
+        """What ``method`` reads of ``band`` in ``rows`` and ``columns``: a read for each run of neighbours among the
+        columns, which are two for a window across Greenwich in a grid stored from it."""
         height = rows.stop - rows.start
         runs = np.split(columns, np.flatnonzero(np.diff(columns) != 1) + 1)
-        return np.hstack([src.read(band, window=Window(run[0], rows.start, len(run), height)) for run in runs])
+        return np.hstack([method(band, window=Window(run[0], rows.start, len(run), height)) for run in runs])
 
     @classmethod
     def _layout(cls, src) -> _Layout:
         """How ``src``'s grid is handed out: as it is placed, but one in degrees reaching past 180 recentred."""
         bounds, resolution, crs, south_up = cls._spatial_from_rasterio(src)
         columns = np.arange(src.width)
-        if is_geographic(crs):
+        if is_lon_lat(crs):
             (west, south, _, _), (x_res, y_res) = bounds, resolution
             lons = west + (columns + 0.5) * x_res
             lats = south + (np.arange(src.height) + 0.5) * y_res

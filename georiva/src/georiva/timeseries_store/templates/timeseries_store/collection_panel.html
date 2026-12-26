@@ -32,7 +32,9 @@
             </p>
         {% elif not store %}
             <p class="help-text ci-panel-note">
-                {% if by_period %}
+                {% if blocked_because %}
+                    {{ blocked_because }}
+                {% elif by_period %}
                     {% trans "No period has been written yet: the store is written once the current calendar period ends. Until then timeseries are read directly." %}
                 {% else %}
                     {% trans "No run has been written yet: the store is written when the next run closes. Until then timeseries are read directly." %}
@@ -58,7 +60,7 @@
                     <th scope="row">{% if by_period %}{% trans "Covered until" %}{% else %}{% trans "Committed until" %}{% endif %}</th>
                     <td class="w-font-mono">
                         {% if committed_until %}
-                            {{ committed_until|utc|date:"Y-m-d H:i" }}
+                            {{ committed_until|utc|date:"Y-m-d H:i e" }}
                         {% else %}
                             <span class="ci-muted">{% if by_period %}{% trans "No period committed yet" %}{% else %}{% trans "No run committed yet" %}{% endif %}</span>
                         {% endif %}
@@ -87,7 +89,7 @@
                     <th scope="row">{% trans "Last commit" %}</th>
                     <td class="w-font-mono">
                         {% if store.last_commit_at %}
-                            {{ store.last_commit_at|date:"Y-m-d H:i" }}
+                            {{ store.last_commit_at|utc|date:"Y-m-d H:i e" }}
                             <span class="ci-muted">({% blocktrans with ago=store.last_commit_at|timesince %}{{ ago }} ago{% endblocktrans %})</span>
                         {% else %}
                             <span class="ci-muted">{% trans "never" %}</span>
@@ -111,13 +113,32 @@
                                 </p>
                                 <ul>
                                     {% for start, why in left_out.refused %}
-                                        <li><span class="w-font-mono">{{ start|utc|date:"Y-m-d H:i" }}</span>: {{ why }}</li>
+                                        <li><span class="w-font-mono">{{ start|utc|date:"Y-m-d H:i e" }}</span>: {{ why }}</li>
                                     {% endfor %}
                                 </ul>
+                            {% endif %}
+                            {% if left_out.failing_count %}
+                                <p>
+                                    {% if by_period %}
+                                        {% blocktrans count n=left_out.failing_count %}<strong>{{ n }} period could not be written</strong> to the store. It is read from its files, and is tried again from time to time.{% plural %}<strong>{{ n }} periods could not be written</strong> to the store. They are read from their files, and are tried again from time to time.{% endblocktrans %}
+                                    {% else %}
+                                        {% blocktrans count n=left_out.failing_count %}<strong>{{ n }} run could not be written</strong> to the store. It is read from its files, and is tried again from time to time.{% plural %}<strong>{{ n }} runs could not be written</strong> to the store. They are read from their files, and are tried again from time to time.{% endblocktrans %}
+                                    {% endif %}
+                                </p>
+                                <ul>
+                                    {% for start, failure in left_out.failing %}
+                                        <li>
+                                            <span class="w-font-mono">{{ start|utc|date:"Y-m-d H:i e" }}</span>: {{ failure.why }}
+                                            <span class="ci-muted">{% blocktrans with at=failure.retry_after|utc|date:"Y-m-d H:i e" %}Tried again after {{ at }}.{% endblocktrans %}</span>
+                                        </li>
+                                    {% endfor %}
+                                </ul>
+                                <p>{% trans "Send its files again if they are missing or damaged: it is then tried at once." %}</p>
                             {% endif %}
                             {% for name, why in left_out.variables %}
                                 <p>{% blocktrans %}<strong>{{ name }}</strong> is left out of the store, and read from its files: {{ why }}{% endblocktrans %}</p>
                             {% endfor %}
+                            {% if left_out.count or left_out.variables %}
                             <p>
                                 {% if left_out.stale %}
                                     {% trans "None of the newest fits the store. If every variable has changed grid, rebuild the store: set the timeseries route to Direct, delete the store, and set it to Full Zarr again. If one variable is on a grid of its own, leave that one out in its settings." %}
@@ -125,6 +146,7 @@
                                     {% trans "Send the files again on the store's grid, and they are tried again. If one variable is on a grid of its own, leave it out of the store in its settings." %}
                                 {% endif %}
                             </p>
+                            {% endif %}
                         </td>
                     </tr>
                 {% endif %}

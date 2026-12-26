@@ -17,7 +17,8 @@ What is shared is the *build discipline*, not the writer:
 - a claim taken in the same conditional UPDATE that decides to dispatch, so a
   record is in flight exactly once (ADR 0025)
 - a claim token that travels with the task, so a copy whose claim was recycled
-  stands down rather than running beside its replacement
+  stands down rather than running beside its replacement; a build that loses it
+  once started stops at ``require_claim`` or ``save_build`` (``BuildSuperseded``)
 - crash recovery by claim kind: a started claim (``celery-…``) is kept alive
   by its build's progress save while ``build_attempt`` runs and is abandoned
   once it goes quiet for ``HEARTBEAT_TIMEOUT``, its ``running`` attempt
@@ -37,7 +38,7 @@ registry.
 """
 
 from .dispatch import build_attempt, dispatch_build, stand_down, sweep_builds
-from .models import BuildAttemptLog, BuildBlocked, BuildDisciplinedModel, BuildNoData
+from .models import BuildAttemptLog, BuildBlocked, BuildDisciplinedModel, BuildNoData, BuildSuperseded
 from .progress import BuildFacts
 
 __all__ = [
@@ -46,6 +47,7 @@ __all__ = [
     "BuildDisciplinedModel",
     "BuildFacts",
     "BuildNoData",
+    "BuildSuperseded",
     "build_attempt",
     "dispatch_build",
     "stand_down",

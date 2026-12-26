@@ -8,6 +8,7 @@ day of each closed run. Its first day rains, up to 160 mm at the centre; its sec
 is dry.
 """
 
+import copy
 import json
 from datetime import timedelta
 from unittest import mock
@@ -18,7 +19,9 @@ from shapely.geometry import shape
 
 from georiva.core.models import Asset, Item
 from georiva.core.storage import storage
+from georiva.core.tasks import prune_forecast_items
 from georiva.events.context import ensure_context
+from georiva.harvest.models import HarvestFeed
 from georiva.ingestion.models import RunIngestion
 from georiva.processing import products
 from georiva.processing.models import (
@@ -27,6 +30,7 @@ from georiva.processing.models import (
     ProductOutputPublished,
     ProductOutputRetracted,
 )
+from georiva.processing.testing import run_queued_unit
 from georiva.processing.workflows.templates import template_catalogue
 
 from .workflow_data import RUN_TIME, PublishedForecastRainfall, publish_forecast_run
@@ -315,6 +319,46 @@ class PerRunOutputTests(ThresholdProductTestCase):
         sources = DerivationLink.objects.filter(derived_item=first).values_list("source_item__time", flat=True)
         self.assertEqual(sorted(sources), [RUN_TIME + timedelta(hours=h) for h in (6, 12, 18, 24)])
 
+    def reopened(self):
+        """The run, reopened as a late file reopens it."""
+        self.run.refresh_from_db()
+        self.run._reopen()
+        self.run.save()
+
+    def test_publishing_while_a_run_is_reopened_keeps_that_runs_outputs(self):
+        made = [item.pk for item in self.outputs()]
+        self.reopened()
+        products.edit(self.product, arguments={**self.product.arguments, "levels": [40]})
+
+        self.assertEqual(products.plan(self.product).retract, [])
+        self.start()
+
+        self.assertEqual([item.pk for item in self.outputs()], made)
+        self.run.close(RunIngestion.Closer.MANUAL)
+        products.run_units(self.product, dispatch=False)
+        _, document = self.document(self.outputs()[0])
+        self.assertEqual([f["properties"]["level"] for f in document["features"]], [40])
+
+    def test_a_day_no_longer_made_is_withdrawn_of_a_reopened_run_too(self):
+        first, second = self.outputs()
+        self.reopened()
+        products.edit(self.product, arguments={**self.product.arguments, "days": 1})
+
+        self.assertEqual([unit["window"][1] for unit in products.plan(self.product).retract], ["2026-03-03T00:00:00Z"])
+        self.start()
+
+        self.assertEqual([item.pk for item in self.outputs()], [first.pk])
+
+    def test_a_task_queued_for_a_day_no_longer_made_makes_nothing(self):
+        first, second = self.outputs()
+        queued = products.units(self.product)[1]
+        products.edit(self.product, arguments={**self.product.arguments, "days": 1})
+        self.start()
+
+        run_queued_unit(engine_type=self.product.engine_type, unit=queued)
+
+        self.assertEqual([item.pk for item in self.outputs()], [first.pk])
+
     def test_pruning_the_run_retracts_its_areas_and_their_files(self):
         from georiva.core import retention
 
@@ -342,6 +386,111 @@ class ClipTests(ThresholdProductTestCase):
         _, document = self.document(self.outputs()[0])
         for feature in document["features"]:
             self.assertLessEqual(shape(feature["geometry"]).bounds[2], 30.5 + 1e-9)
+
+
+class PreviewClipTests(ThresholdProductTestCase):
+    """A preview's areas are clipped as the published ones are: to the boundary of the catalog written to."""
+
+    def setUp(self):
+        from adminboundarymanager.models import AdminBoundary
+        from django.contrib.gis.geos import GEOSGeometry, MultiPolygon
+
+        from .test_product_previews import use_previews_bucket
+
+        super().setUp()
+        use_previews_bucket(self)
+        self.run.close(RunIngestion.Closer.MANUAL)
+        # A triangle over the west: its bounding box reaches farther than it does.
+        west = GEOSGeometry("POLYGON((30 0, 30.6 0, 30 1, 30 0))", srid=4326)
+        self.boundary = AdminBoundary.objects.create(name_0="West", gid_0="WST", level=0, geom=MultiPolygon(west))
+        self.unit = products.units(self.product)[0]
+
+    def clip_to(self, boundary, clip_mode):
+        self.catalog = products.create.output_catalog(self.product)
+        self.catalog.boundary, self.catalog.clip_mode = boundary, clip_mode
+        self.catalog.save()
+        self.product = DerivedProduct.objects.get(pk=self.product.pk)
+
+    def preview(self, step=None):
+        from .test_product_previews import made
+
+        return made(self.product, self.unit, step)
+
+    def previewed(self):
+        from georiva.processing import previews
+
+        found = self.preview()
+        self.assertEqual(found.state, previews.DONE, found.facts.get("error"))
+        return found, json.loads(previews.read_areas(found))
+
+    def assertPreviewedAsPublished(self, clip_mode):
+        whole, _ = self.previewed()
+        self.clip_to(self.boundary, clip_mode)
+        found, document = self.previewed()
+        self.assertFalse(Item.objects.filter(collection__derived_by=self.product.engine_type).exists())
+        self.start()
+        _, published = self.document(self.outputs()[0])
+        self.assertEqual(document, published)
+        lowest = published["features"][0]["properties"]["area_km2"]
+        self.assertEqual(found.facts["areas"]["levels"][0]["area_km2"], lowest)
+        self.assertLess(lowest, whole.facts["areas"]["levels"][0]["area_km2"])
+
+    def test_its_areas_are_the_published_ones_cut_to_the_boundary(self):
+        self.assertPreviewedAsPublished("mask")
+
+    def test_its_areas_are_the_published_ones_cut_to_the_bounding_box(self):
+        self.assertPreviewedAsPublished("bbox")
+
+    def test_its_areas_are_the_published_ones_in_a_catalog_not_clipped(self):
+        """Its clean-up still clips them to the catalog's boundary, as "Clip to the catalog's boundary" says."""
+        self.assertPreviewedAsPublished("none")
+
+    def test_whole_cells_are_previewed_as_published(self):
+        smooth, _ = self.previewed()
+        graph = copy.deepcopy(self.product.graph)
+        nodes = graph["process_graph"]
+        step = next(node for node in nodes.values() if node["process_id"] == "contour_areas")
+        step["arguments"]["outline"] = "cells"
+        self.product.graph = graph
+        self.product.save()
+        found, document = self.previewed()
+        self.assertNotEqual(found.key, smooth.key)
+        self.start()
+        _, published = self.document(self.outputs()[0])
+        self.assertEqual(document, published)
+        self.assertNotEqual(
+            published["features"][0]["properties"]["area_km2"], smooth.facts["areas"]["levels"][0]["area_km2"]
+        )
+
+    def test_a_step_drawing_areas_before_their_clean_up_is_cut_too(self):
+        self.clip_to(self.boundary, "mask")
+        nodes = self.product.graph["process_graph"]
+        step = next(name for name, node in nodes.items() if node["process_id"] == "contour_areas")
+        found = self.preview(step)
+        self.assertEqual(found.state, "done", found.facts.get("error"))
+        from georiva.processing import previews
+
+        document = json.loads(previews.read_areas(found))
+        self.assertLessEqual(shape(document["features"][0]["geometry"]).bounds[2], 30.6 + 1e-9)
+
+    def test_another_boundary_or_way_of_clipping_is_another_preview(self):
+        from georiva.processing import previews
+
+        keys = {previews.preview_key(self.product, self.unit)}
+        for boundary, clip_mode in ((self.boundary, "mask"), (self.boundary, "bbox"), (self.boundary, "none")):
+            self.clip_to(boundary, clip_mode)
+            keys.add(previews.preview_key(self.product, self.unit))
+        self.assertEqual(len(keys), 4)
+
+    def test_a_catalog_whose_boundary_was_deleted_is_said_not_drawn_whole(self):
+        from georiva.processing import previews
+
+        self.clip_to(self.boundary, "mask")
+        self.boundary.delete()
+        self.product = DerivedProduct.objects.get(pk=self.product.pk)
+        found = self.preview()
+        self.assertEqual(found.state, previews.FAILED)
+        self.assertIn("no longer loaded", found.facts["error"])
 
 
 class RunCloseTests(ThresholdProductTestCase):
@@ -440,6 +589,254 @@ class StoreHarvestedForecastTests(PublishedForecastRainfall):
         self.assertFalse(wet.is_empty)
         west, south, east, north = wet.bounds
         self.assertTrue(20 <= west < 30 and 50 < east <= 60 and -10 <= south < 0 and 0 < north <= 10)
+
+    def test_a_run_that_leaves_the_feeds_rolling_window_leaves_its_outputs(self):
+        """#1078: they go when they age out of their own collection, not before."""
+        with inline_unit_tasks(), ensure_context(actor="test", organisation_id=self.organisation.pk):
+            products.start(self.store_product)
+        self.store_product.refresh_from_db()
+        output = self.store_product.output_collection
+        type(output).objects.filter(pk=output.pk).update(retain_past_forecasts=True)
+        HarvestFeed.objects.filter(collection_links__collection=self.collection_harvested).update(rolling_window_days=1)
+
+        with inline_unit_tasks(), self.captureOnCommitCallbacks(execute=True):
+            Item.objects.filter(collection=self.collection_harvested).delete()
+
+        self.assertEqual(Item.objects.filter(collection=output).count(), 2)
+
+    def harvested_with(self, **settings):
+        """Its days made and kept, then a real harvest of the same store under ``settings``, a newer run beside it."""
+        from georiva.harvest.testing import FakeUpstream
+
+        with inline_unit_tasks(), ensure_context(actor="test", organisation_id=self.organisation.pk):
+            products.start(self.store_product)
+        self.store_product.refresh_from_db()
+        self.output = self.store_product.output_collection
+        type(self.output).objects.filter(pk=self.output.pk).update(retain_past_forecasts=True)
+        self.feed = HarvestFeed.objects.get(collection_links__collection=self.collection_harvested)
+        self.upstream = FakeUpstream(self.feed.upstream_collection_id)
+        self.upstream.become_store(
+            self.feed.store_href,
+            {"init_time": None, "lead_time": 9, "latitude": 4, "longitude": 8},
+            {"total_precipitation": (("init_time", "lead_time", "latitude", "longitude"), (1, 1, 4, 8))},
+        )
+        self.upstream.steps_per_run, self.upstream.lead_interval = 9, timedelta(hours=6)
+        self.newer = RUN_TIME + timedelta(hours=12)
+        for run in (RUN_TIME, self.newer):
+            for hours in range(0, 54, 6):
+                self.upstream.hold("total_precipitation", run + timedelta(hours=hours), run=run)
+        self.settle(**settings)
+        self.harvest_and_sweep()
+
+    def settle(self, *, past=True, latest_only=False):
+        type(self.output).objects.filter(pk=self.collection_harvested.pk).update(
+            retain_past_forecasts=past, retain_latest_run_only=latest_only
+        )
+
+    def harvest_and_sweep(self, **kwargs):
+        from georiva.harvest.harvester import harvest
+
+        with inline_unit_tasks(), self.captureOnCommitCallbacks(execute=True):
+            result = harvest(self.feed, upstream=self.upstream, **kwargs)
+        self.assertEqual(result.errors, [])
+        self.sweep()
+
+    def sweep(self):
+        from georiva.processing.tasks import sweep_derivations
+
+        with inline_unit_tasks(), self.captureOnCommitCallbacks(execute=True):
+            sweep_derivations.apply()
+
+    def held(self, run=RUN_TIME):
+        return Item.objects.filter(collection=self.collection_harvested, reference_time=run).count()
+
+    def made(self):
+        return Item.objects.filter(collection=self.output, reference_time=RUN_TIME).count()
+
+    def test_a_run_its_harvest_drops_for_a_newer_one_leaves_its_outputs(self):
+        """#817: *Keep the latest run only* on the harvested forecast is not the product's: its outputs stay."""
+        self.harvested_with(latest_only=True)
+
+        self.assertEqual((self.held(), self.held(self.newer) > 0), (0, True))
+        self.assertFalse(RunIngestion.objects.filter(reference_time=RUN_TIME, collection=self.collection_harvested))
+        self.assertEqual(self.made(), 2)
+        self.assertEqual(products.plan(self.store_product).retract, [])
+
+    def test_unticking_latest_run_only_withdraws_nothing_the_harvest_dropped(self):
+        self.unticking(latest_only=True)
+
+    def test_ticking_past_forecasts_again_withdraws_nothing_the_harvest_dropped(self):
+        self.unticking(past=False)
+
+    def unticking(self, **settings):
+        self.harvested_with(**settings)
+        self.assertEqual(self.held(), 0)
+        self.settle()
+
+        self.sweep()
+        self.assertEqual((self.made(), products.plan(self.store_product).retract), (2, []))
+
+        # The store has let go of the run since: it is never back, and the outputs are all there is.
+        for hours in range(0, 54, 6):
+            self.upstream.release("total_precipitation", RUN_TIME + timedelta(hours=hours), run=RUN_TIME)
+        self.harvest_and_sweep()
+        self.assertEqual((self.held(), self.made()), (0, 2))
+        self.assertEqual(products.plan(self.store_product).retract, [])
+
+    def test_widening_the_window_withdraws_nothing_of_a_run_it_had_left(self):
+        self.harvested_with()
+        HarvestFeed.objects.filter(pk=self.feed.pk).update(rolling_window_days=1)
+        self.feed.refresh_from_db()
+        self.harvest_and_sweep()
+        self.assertEqual((self.held(), self.made()), (0, 2))
+        HarvestFeed.objects.filter(pk=self.feed.pk).update(rolling_window_days=366)
+
+        self.sweep()
+
+        self.assertEqual((self.made(), products.plan(self.store_product).retract), (2, []))
+
+    def test_a_feed_gone_withdraws_nothing_its_harvest_dropped(self):
+        self.harvested_with(latest_only=True)
+        self.settle()
+        HarvestFeed.objects.filter(pk=self.feed.pk).update(catalog=None)
+        HarvestFeed.objects.get(pk=self.feed.pk).delete()
+
+        prune_forecast_items()
+        self.sweep()
+
+        self.assertEqual((self.made(), products.plan(self.store_product).retract), (2, []))
+
+    def test_an_input_back_and_then_truly_gone_withdraws_them(self):
+        self.harvested_with(latest_only=True)
+        self.settle()
+        self.harvest_and_sweep()
+        self.assertEqual((self.held() > 0, self.made()), (True, 2))
+        for hours in range(0, 54, 6):
+            self.upstream.release("total_precipitation", RUN_TIME + timedelta(hours=hours), run=RUN_TIME)
+
+        self.harvest_and_sweep(recheck=True)
+
+        self.assertEqual((self.held(), self.made()), (0, 0))
+
+    def test_one_an_admin_deletes_after_some_steps_went_for_their_age_withdraws_them(self):
+        from georiva.core.item_deletion import delete
+        from georiva.harvest.models import HarvestDrop
+
+        self.harvested_with()
+        self.variable = self.collection_harvested.variables.get()
+        run = {"collection": self.collection_harvested, "reference_time": RUN_TIME}
+        HarvestDrop.objects.create(feed=self.feed, steps={str(self.variable.pk): [21600]}, **run)
+
+        with inline_unit_tasks(), self.captureOnCommitCallbacks(execute=True):
+            delete(self.collection_harvested, Item.objects.filter(**run))
+
+        self.assertEqual(self.made(), 0)
+
+    def aged_out(self):
+        """Its days made, then their run out of the feed's Rolling window, its record with it."""
+        from georiva.harvest.runs import forget_aged_out
+
+        self.test_a_run_that_leaves_the_feeds_rolling_window_leaves_its_outputs()
+        forget_aged_out(self.collection_harvested, RUN_TIME + timedelta(days=1))
+        self.assertFalse(RunIngestion.objects.filter(collection=self.collection_harvested).exists())
+
+    def republish(self, **changes):
+        products.edit(self.store_product, **changes)
+        planned = products.plan(self.store_product)
+        with inline_unit_tasks(), ensure_context(actor="test", organisation_id=self.organisation.pk):
+            products.start(self.store_product)
+        self.store_product.refresh_from_db()
+        found = Item.objects.filter(collection=self.store_product.output_collection).order_by("time")
+        return planned, [(item.time - RUN_TIME) // timedelta(days=1) for item in found]
+
+    def test_publishing_a_change_keeps_the_outputs_of_a_run_that_aged_out(self):
+        """#1078: the run's record went with it, but they go when they age out of their own collection."""
+        from georiva.processing.tasks import sweep_derivations
+
+        self.aged_out()
+        planned, days = self.republish(arguments={**self.store_product.arguments, "levels": [40]})
+
+        self.assertEqual((planned.retract, days), ([], [1, 2]))
+        with inline_unit_tasks():
+            sweep_derivations.apply()
+        self.assertEqual(Item.objects.filter(collection=self.store_product.output_collection).count(), 2)
+
+    def test_a_day_no_longer_made_of_a_run_that_aged_out_is_withdrawn(self):
+        self.aged_out()
+        planned, days = self.republish(arguments={**self.store_product.arguments, "days": 1})
+
+        self.assertEqual((len(planned.retract), days), (1, [1]))
+
+    def test_a_variant_no_longer_made_of_a_run_that_aged_out_is_withdrawn(self):
+        from georiva.harvest.runs import forget_aged_out
+
+        both = {**self.store_product.arguments, "direction": ["above", "below"]}
+        products.edit(self.store_product, arguments=both, variants={"direction": products.VARIANT_COLLECTIONS})
+        with inline_unit_tasks(), ensure_context(actor="test", organisation_id=self.organisation.pk):
+            products.start(self.store_product)
+        written = products.output_collections(self.store_product)
+        made = {c.slug: c.items.count() for c in written}
+        self.assertEqual(made, {"store-rain-areas-above": 2, "store-rain-areas-below": 2})
+        type(written[0]).objects.filter(pk__in=[c.pk for c in written]).update(retain_past_forecasts=True)
+        HarvestFeed.objects.filter(collection_links__collection=self.collection_harvested).update(rolling_window_days=1)
+        with inline_unit_tasks(), self.captureOnCommitCallbacks(execute=True):
+            Item.objects.filter(collection=self.collection_harvested).delete()
+        forget_aged_out(self.collection_harvested, RUN_TIME + timedelta(days=1))
+
+        products.edit(self.store_product, arguments={**both, "direction": ["above"]})
+        planned = products.plan(self.store_product)
+        products.publish(self.store_product)
+
+        self.assertEqual([unit["direction"] for unit in planned.retract], ["below", "below"])
+        left = Item.objects.filter(collection__derived_by=self.store_product.engine_type)
+        self.assertEqual([item.collection.slug for item in left], ["store-rain-areas-above"] * 2)
+
+    def test_outputs_of_a_forecast_it_reads_no_more_are_withdrawn(self):
+        self.aged_out()
+        RunIngestion.objects.filter(collection=self.forecast).delete()
+        planned, days = self.republish(
+            graph=products.read_variable(self.store_product.graph, "load", self.organisation, self.tp)
+        )
+
+        self.assertEqual((len(planned.retract), days), (2, []))
+
+    def test_a_product_of_the_product_keeps_its_outputs_too(self):
+        """Its input is what another product makes, whose own outputs of the run have gone as well."""
+        from .test_run_chains import window_graph
+
+        def make(slug, graph):
+            made = products.new_product(
+                organisation=self.organisation,
+                name=slug,
+                slug=slug,
+                graph=graph,
+                arguments={"days": 2},
+                run_mode=DerivedProduct.RunMode.PER_RUN,
+                output_catalog=self.ecmwf,
+                output_variable="tp",
+            )
+            with ensure_context(actor="test", organisation_id=self.organisation.pk):
+                products.start(made)
+            made.refresh_from_db()
+            return made
+
+        catalog = self.collection_harvested.catalog
+        source = f"{catalog.slug}/{self.collection_harvested.slug}"
+        with inline_unit_tasks():
+            first = make("day-total", window_graph(source, "tp", undo=True))
+            second = make("day-peak", window_graph("ecmwf/day-total", "tp", statistic="max"))
+        output = second.output_collection
+        type(output).objects.filter(pk=output.pk).update(retain_past_forecasts=True)
+        self.aged_out()
+        with inline_unit_tasks(), self.captureOnCommitCallbacks(execute=True):
+            Item.objects.filter(collection=first.output_collection).delete()
+        self.assertEqual(Item.objects.filter(collection=output).count(), 2)
+
+        products.edit(second, graph=window_graph("ecmwf/day-total", "tp", statistic="min"))
+        with inline_unit_tasks(), ensure_context(actor="test", organisation_id=self.organisation.pk):
+            products.start(second)
+
+        self.assertEqual(Item.objects.filter(collection=output).count(), 2)
 
     def test_a_variable_its_store_declares_a_running_total_is_said_to_be_declared_otherwise(self):
         """The dev stack's AIFS total precipitation: its store says a sum since the run's start, its

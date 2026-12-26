@@ -38,6 +38,7 @@
                 <div class="uwiz-review-coll">
                     <strong>{{ coll.name }}</strong>
                     <code class="uwiz-review-slug">/ {{ coll.slug }}</code>
+                    <span class="uwiz-review-muted">— {% if coll.time_resolution %}{{ coll.time_resolution }}{% else %}{% trans "time resolution not set" %}{% endif %}</span>
                     <ul class="uwiz-review-vars">
                         {% for a in coll.variables %}
                         <li>
@@ -61,7 +62,7 @@
     {% csrf_token %}
     <div class="uwiz-actions">
         <button type="submit" class="button bicolor button--icon">
-            {% icon name="tick" wrapped=1 %}
+            {% icon name="check" wrapped=1 %}
             {% trans "Create push feed" %}
         </button>
         <a href="{% url 'upload_wizard_step4' %}" class="button button-secondary">{% trans "Back" %}</a>

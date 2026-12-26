@@ -51,7 +51,7 @@ from georiva.core.machine_plane.palette_cache import (
     variable_cache_key,
     warm_all,
 )
-from georiva.core.models import Asset, Item, Variable
+from georiva.core.models import Asset, Collection, Item, Variable
 from georiva.core.testing import ANALYST_STOPS, make_style
 from georiva.organisations.testing import (
     SHARED_TREE_SLUG as SHARED_SLUG,
@@ -148,7 +148,7 @@ class MachinePlaneAddressTests(TestCase):
     def test_a_vector_url_is_scoped_to_its_collection_by_the_gate(self):
         item, u, v = self._wind_pair()
         scope = scope_of(titiler_vector_preview_url(item, u, v))
-        self.assertEqual(tuple(scope), ("kenya", SHARED_SLUG, SHARED_SLUG))
+        self.assertEqual(tuple(scope), ("kenya", SHARED_SLUG, SHARED_SLUG, (u.slug, v.slug)))
 
     def test_a_vector_url_changes_when_either_range_changes(self):
         item, u, v = self._wind_pair()
@@ -158,10 +158,6 @@ class MachinePlaneAddressTests(TestCase):
         v.value_max -= 1
         u.value_min -= 1
         self.assertNotEqual(before, titiler_vector_preview_url(item, u, v))
-
-    def test_a_vector_url_token_is_not_the_single_band_token(self):
-        item, u, v = self._wind_pair()
-        self.assertNotIn(f"v={render_config_token(u)}", titiler_vector_preview_url(item, u, v))
 
     def test_a_pair_from_two_collections_has_no_address(self):
         item, u, _ = self._wind_pair()
@@ -425,7 +421,7 @@ class WmtsRestTileTemplateTests(TestCase):
         )
         self.assertEqual(
             scope_of(filled),
-            MachineScope("kenya", SHARED_SLUG, SHARED_SLUG),
+            MachineScope("kenya", SHARED_SLUG, SHARED_SLUG, (SHARED_SLUG,)),
         )
 
     def test_a_layer_identifier_is_the_triple_a_kvp_layer_param_carries(self):
@@ -437,7 +433,7 @@ class WmtsRestTileTemplateTests(TestCase):
         self.assertEqual(identifier, f"{SHARED_SLUG}:{SHARED_SLUG}:{SHARED_SLUG}")
         self.assertEqual(
             scope_of(f"/titiler/kenya/wmts?REQUEST=GetTile&LAYER={identifier}"),
-            MachineScope("kenya", SHARED_SLUG, SHARED_SLUG),
+            MachineScope("kenya", SHARED_SLUG, SHARED_SLUG, (SHARED_SLUG,)),
         )
 
     def test_a_filled_template_scopes_back_to_its_own_collection(self):
@@ -458,7 +454,7 @@ class WmtsRestTileTemplateTests(TestCase):
         )
         self.assertEqual(
             scope_of(uri),
-            MachineScope("uganda", SHARED_SLUG, SHARED_SLUG),
+            MachineScope("uganda", SHARED_SLUG, SHARED_SLUG, (SHARED_SLUG,)),
         )
 
 
@@ -564,6 +560,9 @@ class StyledPayloadTests(TestCase):
             "scale": 1.0,
             "offset": 0.0,
             "unit": self.variable.unit.symbol,
+            # What a picture's ``v=`` is checked against (#1080).
+            "texture_version": render_config_token(self.variable),
+            "style_version": style_version_token(self.variable, self.variable.default_style),
             "colormap": as_colormap(
                 table_from_stops(
                     [[0.0, [0, 0, 0]], [50.0, [255, 0, 0]]],
@@ -589,6 +588,8 @@ class StyledPayloadTests(TestCase):
                 "scale": 1.0,
                 "offset": 0.0,
                 "unit": self.variable.unit.symbol,
+                "texture_version": render_config_token(self.variable),
+                "style_version": style_version_token(self.variable),
             },
         )
 
@@ -636,15 +637,22 @@ class StyleSignalTests(TestCase):
         )
 
     def test_saving_a_style_warms_its_variables_key(self):
-        style = self._make_style()
+        with self.captureOnCommitCallbacks(execute=True):
+            style = self._make_style()
         self.assertIn("colormap", self._payload())
 
-        style.stops = [{"value": 0.0, "color": "#0000ff"}, {"value": 50.0, "color": "#00ff00"}]
-        style.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            style.stops = [{"value": 0.0, "color": "#0000ff"}, {"value": 50.0, "color": "#00ff00"}]
+            style.save()
         self.assertEqual(self._payload()["colormap"]["0"], [0, 0, 255, 255])
 
     def test_deleting_a_style_rewarms_the_key_without_it(self):
-        self._make_style().delete()
+        with self.captureOnCommitCallbacks(execute=True):
+            style = self._make_style()
+        self.assertIn("colormap", self._payload())
+
+        with self.captureOnCommitCallbacks(execute=True):
+            style.delete()
         payload = self._payload()
         self.assertIsNotNone(payload)
         self.assertNotIn("colormap", payload)
@@ -653,7 +661,8 @@ class StyleSignalTests(TestCase):
         warm_all()
         key = variable_cache_key(self.variable)
         self.assertTrue(self.redis.exists(key))
-        Variable.objects.get(pk=self.variable.pk).delete()
+        with self.captureOnCommitCallbacks(execute=True):
+            Variable.objects.get(pk=self.variable.pk).delete()
         self.assertFalse(self.redis.exists(key))
 
 
@@ -671,7 +680,7 @@ class TileConfigOrgSegmentTests(TestCase):
     def setUpTestData(cls):
         cls.kenya = make_organisation("kenya")
         cls.uganda = make_organisation("uganda")
-        build_tree(cls.kenya, variable_name="Kenya Forecast")
+        cls.kenya_tree = build_tree(cls.kenya, variable_name="Kenya Forecast")
         build_tree(cls.uganda, variable_name="Uganda Forecast")
 
     def _url(self, org_slug):
@@ -714,6 +723,17 @@ class TileConfigOrgSegmentTests(TestCase):
     # `/api/` is publicly proxied, so this URL is reachable by anyone. The path
     # segment is trusted only where the reason for trusting it holds — no
     # organisation answers the host. On a tenant's host the Host wins.
+
+    def test_a_switched_off_collections_config_is_not_found_until_it_is_on_again(self):
+        """Nor is a switched-off catalog's: it would name where the data is (#1080)."""
+        for name in ("collection", "catalog"):
+            with self.subTest(name):
+                row = self.kenya_tree[name]
+                for is_active, status in ((False, 404), (True, 200)):
+                    row.is_active = is_active
+                    row.save()
+                    response = self.client.get(self._url("kenya"), HTTP_HOST="georiva:8000")
+                    self.assertEqual(response.status_code, status)
 
     def test_a_portals_own_host_still_reads_its_own_config(self):
         response = self.client.get(self._url("kenya"), HTTP_HOST=self.kenya.hostname)
@@ -878,13 +898,14 @@ class StyleSelectorAddressTests(TestCase):
         )
 
 
+@override_settings(ALLOWED_HOSTS=["*"])
 class StyleMultiplicityCacheTests(TestCase):
     """Every style is warm, and the styleless key is the default's alias.
 
     Titiler resolves ``?style=analyst`` into the segmented key and a styleless
     request into the alias, so both must always exist and the alias must always
-    mirror whichever style is currently default — including in the same
-    request that flipped it. An alias that diverges is a bug in the
+    mirror whichever style is currently default — as soon as the change that
+    flipped it commits. An alias that diverges is a bug in the
     default-flip signal, not a feature (ADR 0023).
     """
 
@@ -912,37 +933,101 @@ class StyleMultiplicityCacheTests(TestCase):
         return json.loads(raw) if raw else None
 
     def test_saving_a_style_warms_its_own_segmented_key(self):
-        analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
+        with self.captureOnCommitCallbacks(execute=True):
+            analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
         self.assertEqual(self._payload(analyst)["colormap"]["0"], [0, 0, 255, 255])
 
     def test_the_styleless_key_is_the_defaults_alias(self):
-        official = make_style(self.variable, "official")
-        make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
+        with self.captureOnCommitCallbacks(execute=True):
+            official = make_style(self.variable, "official")
+            make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
         self.assertEqual(self._payload(), self._payload(official))
         self.assertEqual(self._payload()["colormap"]["0"], [0, 0, 0, 255])
 
-    def test_a_default_flip_rewrites_the_alias_immediately(self):
-        make_style(self.variable, "official")
-        analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
-        analyst.promote_to_default()
+    def test_a_default_flip_rewrites_the_alias(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            make_style(self.variable, "official")
+            analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
+        with self.captureOnCommitCallbacks(execute=True):
+            analyst.promote_to_default()
         self.assertEqual(self._payload()["colormap"]["0"], [0, 0, 255, 255])
 
     def test_deleting_a_style_prunes_its_key(self):
-        make_style(self.variable, "official")
-        analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
+        with self.captureOnCommitCallbacks(execute=True):
+            make_style(self.variable, "official")
+            analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
         key = variable_cache_key(self.variable, analyst)
         self.assertTrue(self.redis.exists(key))
-        analyst.delete()
+        with self.captureOnCommitCallbacks(execute=True):
+            analyst.delete()
         self.assertFalse(self.redis.exists(key))
         # The alias still mirrors the surviving default.
         self.assertEqual(self._payload()["colormap"]["0"], [0, 0, 0, 255])
 
     def test_deleting_the_variable_prunes_its_style_keys_too(self):
-        analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
+        with self.captureOnCommitCallbacks(execute=True):
+            analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
         key = variable_cache_key(self.variable, analyst)
         self.assertTrue(self.redis.exists(key))
-        Variable.objects.get(pk=self.variable.pk).delete()
+        with self.captureOnCommitCallbacks(execute=True):
+            Variable.objects.get(pk=self.variable.pk).delete()
         self.assertFalse(self.redis.exists(key))
+
+    def test_switching_the_variable_off_stops_its_tiles_at_once(self):
+        """No key and no answer from Django: Titiler has nothing left to draw with (#1080)."""
+        with self.captureOnCommitCallbacks(execute=True):
+            analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
+        self.assertIsNotNone(self._payload(analyst))
+
+        self._switch(on=False)
+
+        self.assertIsNone(self._payload())
+        self.assertIsNone(self._payload(analyst))
+        self.assertTrue(Collection.objects.public().filter(pk=self.tree["collection"].pk).exists())
+        address = reverse("tile_config", args=["kenya", SHARED_SLUG, SHARED_SLUG, SHARED_SLUG])
+        self.assertEqual(self.client.get(address, HTTP_HOST="georiva:8000").status_code, 404)
+
+    def test_nothing_saved_under_a_switched_off_variable_warms_it(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
+        self._switch(on=False)
+
+        with self.captureOnCommitCallbacks(execute=True):
+            analyst.save()
+            make_style(self.variable, "official")
+            self.tree["catalog"].save()
+
+        self.assertEqual(list(self.redis.scan_iter(match="georiva:palette:*")), [])
+
+    def test_switching_the_variable_back_on_restores_every_key(self):
+        with self.captureOnCommitCallbacks(execute=True):
+            analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
+        before = self._payload(), self._payload(analyst)
+        self._switch(on=False)
+
+        self._switch(on=True)
+
+        self.assertEqual((self._payload(), self._payload(analyst)), before)
+
+    def test_a_collection_switched_off_keeps_its_keys_for_when_it_is_on_again(self):
+        """The gate refuses its tiles; a private one could not draw without the keys (#1080)."""
+        with self.captureOnCommitCallbacks(execute=True):
+            analyst = make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
+            for row in (self.tree["collection"], self.tree["catalog"]):
+                row.is_active = False
+                row.save()
+        with self.captureOnCommitCallbacks(execute=True):
+            analyst.stops = [{"value": 0.0, "color": "#00ff00"}, {"value": 50.0, "color": "#ff0000"}]
+            analyst.save()
+
+        self.assertIsNotNone(self._payload())
+        self.assertEqual(self._payload(analyst)["colormap"]["0"], [0, 255, 0, 255])
+
+    def _switch(self, *, on):
+        with self.captureOnCommitCallbacks(execute=True):
+            variable = Variable.objects.get(pk=self.variable.pk)
+            variable.is_active = on
+            variable.save()
 
     def test_the_sweep_iterates_styles_not_just_variables(self):
         make_style(self.variable, "analyst", is_default=False, stops=ANALYST_STOPS)
@@ -960,7 +1045,8 @@ class StyleMultiplicityCacheTests(TestCase):
         neighbour_key = variable_cache_key(self.variable) + "2"
         self.redis.set(neighbour_key, "{}")
         self.addCleanup(self.redis.delete, neighbour_key)
-        Variable.objects.get(pk=self.variable.pk).delete()
+        with self.captureOnCommitCallbacks(execute=True):
+            Variable.objects.get(pk=self.variable.pk).delete()
         self.assertTrue(self.redis.exists(neighbour_key))
 
 

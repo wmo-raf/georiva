@@ -163,6 +163,50 @@ class ReadStoreCodecsTests(SimpleTestCase):
             "a sharded array is read a piece of its shard at a time",
         )
 
+    def test_whether_every_place_on_an_arrays_map_can_be_read_is_asked_of_its_own_grid(self):
+        def misplaced(longitudes, *, latitudes=(15.0, 5.0, -5.0, -15.0), group="g"):
+            def build(store):
+                size = (len(latitudes), len(longitudes))
+                for name, values in (("latitude", latitudes), ("longitude", longitudes)):
+                    held = zarr.create_array(
+                        store, name=f"{group}/{name}", shape=(len(values),), dtype="f8", overwrite=True
+                    )
+                    held[:] = values
+                names = ("time", "latitude", "longitude")
+                options = {"chunks": (1, *size), "dtype": "f4", "dimension_names": names, "overwrite": True}
+                zarr.create_array(store, name=f"{group}/t", shape=(2, *size), **options)
+
+            self.commit(build)
+            return read_store_arrays(self.storage)["g/t"].why_misplaced
+
+        self.assertEqual(misplaced([-15.0, -5.0, 5.0, 15.0]), "")
+        self.assertEqual(misplaced(list(range(0, 360, 10))), "")
+        self.assertEqual(misplaced(list(range(0, 361, 10))), "")
+        self.assertIn("180°", misplaced([160.0, 170.0, 180.0, 190.0]))
+        self.assertIn("evenly spaced", misplaced([0.0, 10.0, 40.0, 50.0]))
+        self.assertIn("evenly spaced", misplaced([15.0, 5.0, -5.0, -15.0]))
+        self.assertIn("evenly spaced", misplaced([0.0, 10.0, 20.0], latitudes=(80.0, 60.0, 30.0, 0.0)))
+
+    def test_an_array_whose_grid_cannot_be_read_yet_is_not_judged_by_it(self):
+        names = ("time", "latitude", "longitude")
+        array = {"name": "t", "shape": (2, 4, 8), "dtype": "f4", "dimension_names": names}
+        self.commit(lambda store: zarr.create_array(store, **array))
+
+        self.assertEqual(read_store_arrays(self.storage)["t"].why_misplaced, "")
+
+    def test_how_many_steps_a_sharded_arrays_files_span_is_read_too(self):
+        def build(store):
+            for name, options in (("sharded", {"shards": (1, 4, 4, 8)}), ("plain", {})):
+                zarr.create_array(store, name=name, shape=(2, 8, 4, 8), chunks=(1, 1, 4, 8), dtype="f4", **options)
+
+        self.commit(build)
+
+        arrays = read_store_arrays(self.storage)
+
+        self.assertEqual(arrays["sharded"].chunking.chunks, (1, 1, 4, 8))
+        self.assertEqual(arrays["sharded"].chunking.shards, (1, 4, 4, 8))
+        self.assertEqual(arrays["plain"].chunking.shards, ())
+
     def test_an_array_naming_a_codec_nobody_installed_is_read_all_the_same(self):
         # Opening such an array raises; what it names is learnt without opening it.
         def build(store):

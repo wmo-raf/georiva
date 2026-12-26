@@ -23,7 +23,8 @@ on one tenant's host could read another's rendering config and learn from the
 organisation, the segment must name that same one.
 
 Both of which are also why this endpoint serves ``public`` collections and
-nothing else. Every other Django plane widened to the ``private`` tier in #273
+nothing else — ``Collection.objects.public()``, so not one that is switched off,
+nor one whose catalog is (#1080). Every other Django plane widened to the ``private`` tier in #273
 by asking who is calling; this one cannot, because on the call it exists for
 there is nobody to ask — Titiler forwards no credential and holds no session.
 Answering for a private collection would therefore mean answering for anyone,
@@ -41,8 +42,10 @@ asked for.
 
 ``?style=<slug>`` selects one of the variable's named styles; omission means
 the default (ADR 0023). An unknown slug is a 404 and never a fallback —
-silently serving the wrong style would be worse than failing — and 404 rather
-than anything more talkative for the same reason the org mismatch above is:
+silently serving the wrong style would be worse than failing. ``default`` is the
+one name that is never unknown: a variable with no style of that slug answers it
+with its default style (#1080). An unknown one is 404 rather than anything more
+talkative for the same reason the org mismatch above is:
 which styles a variable carries is nobody's business but a caller who can
 already see it.
 
@@ -84,7 +87,7 @@ from rest_framework import status
 from rest_framework.response import Response
 from rest_framework.views import APIView
 
-from georiva.core.machine_plane.palette_cache import build_variable_payload
+from georiva.core.machine_plane.palette_cache import DEFAULT_STYLE_NAME, build_variable_payload
 from georiva.core.machine_plane.remote_assets import remote_source
 from georiva.core.models import Collection, Variable
 
@@ -113,7 +116,7 @@ class TileConfigView(APIView):
                     collection__slug=collection_slug,
                     slug=variable_slug,
                     is_active=True,
-                    collection__visibility=Collection.Visibility.PUBLIC,
+                    collection__in=Collection.objects.public(),
                 )
             )
         except Variable.DoesNotExist:
@@ -128,7 +131,7 @@ class TileConfigView(APIView):
                 (s for s in variable.styles.all() if s.slug == style_slug),
                 None,
             )
-            if style is None:
+            if style is None and style_slug != DEFAULT_STYLE_NAME:
                 return Response(status=status.HTTP_404_NOT_FOUND)
 
         try:

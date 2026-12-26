@@ -115,11 +115,21 @@ class WizardMixin:
     def pick_collection(self, collection_id="rainfall_chirps_monthly"):
         return self.client.post(step(2), {"collection_id": collection_id})
 
+    def open_page(self, n) -> dict:
+        """What the form of step `n`, opened now, says of itself when it is sent; nothing when the step has no form."""
+        page = self.client.get(step(n))
+        return dict(re.findall(r'<input type="hidden" name="(wizard_\w+)" value="([^"]*)">', page.content.decode()))
+
+    def post_page(self, n, data, url=None):
+        """Send step `n`'s form, as opened just now unless `data` says which page it was."""
+        shown = {} if "wizard_page" in data else self.open_page(n)
+        return self.client.post(url or step(n), {**shown, **data})
+
     def choose_images(self, **changes):
         data = {"use_0": "on", "name_0": "Rainfall", "unit_0": self.mm.pk, "low_0": "0", "high_0": "300"}
         data["allow_0"] = "on"
         data.update(changes)
-        return self.client.post(step(4), {name: value for name, value in data.items() if value is not None})
+        return self.post_page(4, {name: value for name, value in data.items() if value is not None})
 
     def save(self, **changes):
         data = {
@@ -133,7 +143,7 @@ class WizardMixin:
         }
         data.update(changes)
         with self.captureOnCommitCallbacks(execute=True):
-            return self.client.post(step(5), data)
+            return self.post_page(5, data)
 
     def reach_step(self, n):
         """Take every step before step `n`."""
@@ -987,6 +997,24 @@ class WizardConfirmsWhereFilesAreTests(WizardMixin, TestCase):
         self.reach_step(4)
 
         self.assertContains(self.client.get(step(4)), "This one cannot be shown")
+
+    def test_an_image_whose_grid_cannot_be_read_whole_says_so_and_not_that_its_file_could_not_be_read(self):
+        self.upstream.items = []
+        self.upstream.add_item(
+            month(1),
+            {
+                "rainfall": UpstreamAsset(href=f"s3://{BUCKET}/1.tif", media_type=COG, unit="mm"),
+                "pacific": UpstreamAsset(href=f"s3://{BUCKET}/1-pacific.tif", media_type=COG, unit="mm"),
+            },
+        )
+        pacific = f"https://{BUCKET_HOST}/1-pacific.tif"
+        self.upstream.probes[pacific] = AssetProbe(readable=True, why_misplaced="its map crosses the 180° line")
+        self.reach_step(4)
+
+        page = self.client.get(step(4))
+
+        self.assertContains(page, "This one cannot be shown: its map crosses the 180° line.")
+        self.assertNotContains(page, "its file could not be read")
         self.choose_images(use_1="on", name_1="Anomaly", unit_1=self.mm.pk, low_1="-1", high_1="1")
         self.save()
 

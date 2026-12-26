@@ -116,6 +116,14 @@ class BaseUrlTests(SettingsFromEnvTests):
         )
 
 
+class BaseDomainTests(SettingsFromEnvTests):
+    def test_it_is_a_hostname_as_browsers_send_it(self):
+        self.assertEqual(
+            self.settings("GEORIVA_BASE_DOMAIN", "SESSION_COOKIE_DOMAIN", GEORIVA_BASE_DOMAIN="KMD.Example.org."),
+            {"GEORIVA_BASE_DOMAIN": "kmd.example.org", "SESSION_COOKIE_DOMAIN": ".kmd.example.org"},
+        )
+
+
 class EmailTests(SettingsFromEnvTests):
     server = ("EMAIL_HOST", "EMAIL_PORT", "EMAIL_USE_TLS", "EMAIL_USE_SSL", "EMAIL_HOST_USER", "EMAIL_HOST_PASSWORD")
     blank = dict.fromkeys(

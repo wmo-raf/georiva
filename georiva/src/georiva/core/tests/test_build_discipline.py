@@ -31,6 +31,8 @@ from georiva.core.build_discipline import (
     BuildBlocked,
     BuildDisciplinedModel,
     BuildFacts,
+    BuildNoData,
+    BuildSuperseded,
     build_attempt,
     dispatch_build,
     hooks,
@@ -993,6 +995,225 @@ class BackoffTests(BuildDisciplineTestCase):
         self.assertEqual(record.attempts, 0)
         self.assertIsNone(record.retry_after)
         self.assertTrue(dispatch_build(Buildable, record.pk, MagicMock(), claimed_by="signal"))
+
+
+class ArrivalDuringBuildTests(BuildDisciplineTestCase):
+    """Inputs that arrive while a build runs (#1081): the build may have read the
+    old ones already, so the record is built again however that build ends."""
+
+    def build(self, record=None):
+        """A build that has started: claimed, then taken over by its worker."""
+        record = record or self.make()
+        self.assertTrue(Buildable.claim_for_build(record.pk, "sweep-1"))
+        record = self.reread(record)
+        record.refresh_build_lock("celery-1")
+        return record
+
+    def arrive(self, record):
+        """A run closes: its receiver marks the record stale, through an instance of its own."""
+        self.reread(record).mark_stale()
+
+    def assertBuiltAgain(self, record):
+        self.assertEqual(sweep_builds(Buildable, MagicMock()).dispatched, 1)
+
+    def test_a_build_finishing_after_an_arrival_leaves_the_record_stale(self):
+        record = self.build()
+        self.arrive(record)
+
+        record.mark_ready(input_fingerprint="revision 1")
+
+        settled = self.reread(record)
+        self.assertEqual(settled.status, Buildable.Status.STALE)
+        self.assertEqual(settled.input_fingerprint, "revision 1")
+        self.assertIsNotNone(settled.built_at)
+        self.assertEqual(settled.locked_by, "")
+        self.assertBuiltAgain(record)
+
+    def test_a_build_finding_no_data_after_an_arrival_leaves_the_record_stale(self):
+        record = self.build()
+
+        with build_attempt(BuildableLog, record):
+            self.arrive(record)
+            raise BuildNoData("no closed run")
+
+        self.assertEqual(self.reread(record).status, Buildable.Status.STALE)
+        self.assertBuiltAgain(record)
+
+    def test_a_build_failing_after_an_arrival_is_retried_by_the_next_sweep(self):
+        """As inputs arriving just after the failure reset its backoff."""
+        record = self.make()
+        record.mark_failed("boom")
+        Buildable.objects.filter(pk=record.pk).update(retry_after=timezone.now() - timedelta(seconds=1))
+        record = self.build(record)
+        self.arrive(record)
+
+        record.mark_failed("boom")
+
+        settled = self.reread(record)
+        self.assertEqual((settled.status, settled.attempts), (Buildable.Status.FAILED, 0))
+        self.assertBuiltAgain(record)
+
+    def test_an_arrival_is_not_forgotten_when_the_configuration_is_saved_during_the_build(self):
+        record = self.build()
+        self.arrive(record)
+        self.reread(record).reset_backoff()
+
+        record.mark_ready()
+
+        self.assertEqual(self.reread(record).status, Buildable.Status.STALE)
+
+    def test_an_arrival_is_answered_by_one_more_build(self):
+        record = self.build()
+        self.arrive(record)
+        record.mark_ready()
+
+        record = self.build(record)
+        record.mark_ready()
+
+        self.assertEqual(self.reread(record).status, Buildable.Status.READY)
+
+    def test_an_arrival_during_a_build_lost_with_its_worker_is_answered_by_the_replacement(self):
+        record = self.build()
+        self.arrive(record)
+        Buildable.objects.filter(pk=record.pk).update(locked_at=timezone.now() - timedelta(minutes=5))
+        self.assertEqual(Buildable.reset_stale_locks(), 1)
+
+        record = self.build(record)
+        record.mark_ready()
+
+        self.assertEqual(self.reread(record).status, Buildable.Status.READY)
+
+    def test_an_arrival_the_starting_build_already_knew_of_needs_no_second_build(self):
+        """Inputs that arrived while the build was queued are read by it."""
+        record = self.make()
+        Buildable.claim_for_build(record.pk, "sweep-1")
+        self.arrive(record)
+        record = self.reread(record)
+        record.refresh_build_lock("celery-1")
+
+        record.mark_ready()
+
+        self.assertEqual(self.reread(record).status, Buildable.Status.READY)
+
+    def test_an_arrival_between_loading_the_record_and_starting_the_build_is_kept(self):
+        record = self.make()
+        Buildable.claim_for_build(record.pk, "sweep-1")
+        record = self.reread(record)
+        self.arrive(record)
+        record.refresh_build_lock("celery-1")
+
+        record.mark_ready()
+
+        self.assertEqual(self.reread(record).status, Buildable.Status.STALE)
+
+    def test_the_backoff_of_an_earlier_failure_is_not_taken_for_an_arrival(self):
+        for claimed in (True, False):
+            with self.subTest(claimed=claimed):
+                record = self.make()
+                record.mark_failed("boom")
+                if claimed:
+                    Buildable.claim_for_build(record.pk, "admin-1", force=True)
+                record.refresh_build_lock("celery-1")
+
+                record.mark_ready()
+
+                self.assertEqual(self.reread(record).status, Buildable.Status.READY)
+
+
+class LostClaimTests(BuildDisciplineTestCase):
+    """A build that went quiet long enough to lose its claim, but is alive (#1081):
+    its replacement holds the record now, and what it settles is nobody's."""
+
+    #: The transitions a build ends by, each as a caller makes it.
+    SETTLE = {
+        "ready": lambda record: record.mark_ready(input_fingerprint="old"),
+        "failed": lambda record: record.mark_failed("boom"),
+        "blocked": lambda record: record.mark_blocked("no slots configured"),
+        "no_data": lambda record: record.mark_no_data(),
+    }
+
+    def started(self):
+        record = self.make(Buildable.Status.BUILDING, locked_at=timezone.now(), locked_by="sweep-1")
+        record.refresh_build_lock("celery-1")
+        return record
+
+    def lose_claim(self, record):
+        """The sweep takes the claim back and a replacement starts under its own."""
+        Buildable.objects.filter(pk=record.pk).update(locked_at=timezone.now() - timedelta(minutes=5))
+        Buildable.reset_stale_locks()
+        Buildable.claim_for_build(record.pk, "sweep-2")
+        self.reread(record).refresh_build_lock("celery-2")
+
+    def row(self, record):
+        return Buildable.objects.filter(pk=record.pk).values().get()
+
+    def test_a_build_that_lost_its_claim_settles_nothing_and_is_told(self):
+        for name, settle in self.SETTLE.items():
+            with self.subTest(settle=name):
+                record = self.started()
+                self.lose_claim(record)
+                before = self.row(record)
+
+                self.assertIs(settle(record), False)
+
+                self.assertEqual(self.row(record), before)
+                self.assertEqual(before["locked_by"], "celery-2")
+
+    def test_a_build_holding_its_claim_settles_the_record_and_is_told(self):
+        for name, settle in self.SETTLE.items():
+            with self.subTest(settle=name):
+                record = self.started()
+
+                self.assertIs(settle(record), True)
+
+                self.assertEqual(self.reread(record).status, name)
+                self.assertEqual(self.reread(record).locked_by, "")
+
+    def test_a_caller_holding_no_started_claim_settles_the_record(self):
+        for name, settle in self.SETTLE.items():
+            with self.subTest(settle=name):
+                record = self.make(Buildable.Status.STALE)
+
+                self.assertIs(settle(record), True)
+
+                self.assertEqual(self.reread(record).status, name)
+
+    def test_a_build_may_fail_after_it_marked_the_record_ready(self):
+        """What a publish does after its markers — refreshing a config, say — can still raise."""
+        record = self.started()
+        record.mark_ready()
+
+        self.assertIs(record.mark_failed("the config would not write"), True)
+
+        self.assertEqual(self.reread(record).status, Buildable.Status.FAILED)
+
+    def test_a_build_that_lost_its_claim_is_stopped_where_it_asks_or_saves(self):
+        record = self.started()
+        self.lose_claim(record)
+        with self.assertRaises(BuildSuperseded):
+            record.require_claim()
+        with self.assertRaises(BuildSuperseded):
+            record.save_build(label="old")
+        self.assertEqual((record.label, self.reread(record).label), ("", ""))
+
+    def test_one_holding_its_claim_or_none_saves(self):
+        held, unclaimed = self.make(Buildable.Status.PENDING), self.make(Buildable.Status.READY)
+        held.refresh_build_lock("celery-1")
+        for record in (held, unclaimed):
+            record.require_claim()
+            record.save_build(label="new")
+            self.assertEqual((record.label, self.reread(record).label), ("new", "new"))
+
+    def test_a_refusal_after_the_claim_was_lost_is_not_announced(self):
+        entered_blocked.clear()
+        record = self.started()
+
+        with build_attempt(BuildableLog, record):
+            self.lose_claim(record)
+            raise BuildBlocked("no slots configured")
+
+        self.assertEqual(self.reread(record).locked_by, "celery-2")
+        self.assertEqual(entered_blocked, [])
 
 
 class AbandonedClaimTests(BuildDisciplineTestCase):

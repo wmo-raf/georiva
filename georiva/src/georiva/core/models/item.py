@@ -15,7 +15,8 @@ from wagtail.models import Orderable
 
 from georiva.core import raster_crs
 from georiva.core.grids import Grid, extent_of
-from georiva.core.utils import iso_utc_z
+from georiva.core.lead_times import lead_label
+from georiva.core.utils import iso_utc_z, utc_label
 
 from .base import AbstractAsset, AbstractSpatialItem, HarvestProvenance
 
@@ -85,7 +86,7 @@ class ItemManager(models.Manager.from_queryset(ItemQuerySet)):
             .distinct()[:limit]
         )
 
-    def valid_times_by_run(self, collection, reference_times, variable=None):
+    def valid_times_by_run(self, collection, reference_times):
         """Each named run's valid times as ISO strings, oldest first, keyed by run.
 
         One query for a caller that has already decided which runs it will
@@ -93,22 +94,43 @@ class ItemManager(models.Manager.from_queryset(ItemQuerySet)):
         valid times are the same question asked of two routes (issue #600). A
         run whose items have not arrived yet maps to an empty list rather than
         going missing, so a caller can serve every key it promised.
-
-        With ``variable``, only the steps that hold an asset Titiler can draw
-        for it — the steps a map of that variable can show (#896). A run-total
-        accumulation has no step 0, so its run starts a step later than the
-        run's items do.
         """
         times = {reference_time: [] for reference_time in reference_times}
         if not reference_times:
             return times
-        items = self.filter(collection=collection, reference_time__in=reference_times)
-        if variable is not None:
-            items = items.drawable_for(variable)
-        rows = items.order_by("reference_time", "time").values_list("reference_time", "time")
+        rows = (
+            self.filter(collection=collection, reference_time__in=reference_times)
+            .order_by("reference_time", "time")
+            .values_list("reference_time", "time")
+        )
         for reference_time, time in rows:
             times.setdefault(reference_time, []).append(time.isoformat())
         return times
+
+    def drawn_steps_by_run(self, variable, reference_times) -> dict:
+        """Each named run's steps that a map of ``variable`` can show, oldest first,
+        keyed by run: valid time as an ISO string → data version (#896, #1080).
+
+        Fewer than :meth:`valid_times_by_run` may give: a run-total accumulation
+        has no step 0. The version is the second half of a texture's ``v=``, of
+        the asset ``addresses.py`` writes it from and Titiler is told of. One
+        query, as there.
+        """
+        from georiva.core.machine_plane.addresses import data_version_token
+
+        steps = {reference_time: {} for reference_time in reference_times}
+        if not reference_times:
+            return steps
+        rows = (
+            self.filter(reference_time__in=reference_times)
+            .drawable_for(variable)
+            .order_by("reference_time", "time", "assets__sort_order")
+            .values_list("reference_time", "time", "assets__modified", "assets__checksum")
+        )
+        for reference_time, time, modified, checksum in rows:
+            # The first of a step's assets, as `addresses.py` takes it.
+            steps[reference_time].setdefault(time.isoformat(), data_version_token(modified, checksum))
+        return steps
 
     def latest_for_variable(self, variable):
         """The item a preview of ``variable`` should show: newest run, earliest
@@ -146,9 +168,25 @@ class ItemManager(models.Manager.from_queryset(ItemQuerySet)):
         repeat times and jump between forecasts. A feed with no reference times
         is one long run in time order.
         """
+        return self._neighbour(self.drawable_for(variable), item, direction)
+
+    def neighbour_shown(self, item, direction):
+        """The item before or after ``item`` on its public page, or None: by the
+        rule of :meth:`neighbour_for_variable`, among the collection's items with
+        an asset of any active variable to show, as that page switches variable in
+        place.
+        """
+        from georiva.core.storage.asset_location import showable_q
+
+        shown = Asset.objects.filter(showable_q(), item=models.OuterRef("pk"), variable__is_active=True)
+        candidates = self.filter(models.Exists(shown), collection_id=item.collection_id)
+        return self._neighbour(candidates, item, direction)
+
+    @staticmethod
+    def _neighbour(candidates, item, direction):
+        """The one of ``candidates`` before or after ``item`` in its run."""
         if direction not in ("prev", "next"):
             raise ValueError(f"direction must be 'prev' or 'next', not {direction!r}")
-        candidates = self.drawable_for(variable)
         if item.reference_time is not None:
             candidates = candidates.filter(reference_time=item.reference_time)
         else:
@@ -248,6 +286,8 @@ class Item(AbstractSpatialItem, HarvestProvenance, TimeStampedModel, Clusterable
             # Also serves ``collection = …`` alone, and ``-time`` by a backward scan.
             models.Index(fields=["collection", "time"]),
             models.Index(fields=["collection", "reference_time", "time"]),
+            # A STAC search over several collections pages newest first, by a backward scan (#1082).
+            models.Index(fields=["time", "id"], name="item_time_id"),
         ]
 
     def __str__(self):
@@ -265,16 +305,22 @@ class Item(AbstractSpatialItem, HarvestProvenance, TimeStampedModel, Clusterable
     @property
     def horizon(self):
         """Forecast horizon as timedelta."""
-        if self.reference_time:
+        if self.reference_time is not None:
             return self.time - self.reference_time
         return None
 
     @property
     def horizon_hours(self):
-        """Forecast horizon in hours."""
-        if self.horizon:
+        """Forecast horizon in hours: 0.0 at the run's first step, a fraction where steps are
+        minutes apart, None for an item of no run. To show it, use ``lead_label``."""
+        if self.horizon is not None:
             return self.horizon.total_seconds() / 3600
         return None
+
+    @property
+    def lead_label(self) -> str:
+        """The horizon as people read it ("+6h", "+30min"), or "" for an item of no run."""
+        return lead_label(self.horizon) if self.horizon is not None else ""
 
     @property
     def is_forecast(self):
@@ -376,9 +422,9 @@ class Item(AbstractSpatialItem, HarvestProvenance, TimeStampedModel, Clusterable
 
     @property
     def time_label(self) -> str:
-        """Its time as the admin's tables show it, ``2026-03-01 06:00``; a calendar slot's Item as its slot over
+        """Its time as the admin's tables show it, ``2026-03-01 06:00 UTC``; a calendar slot's Item as its slot over
         its baseline, which is what it is of."""
-        return self._slot_label() or self.time.strftime("%Y-%m-%d %H:%M")
+        return self._slot_label() or utc_label(self.time)
 
     @property
     def display_reference_time_utc(self) -> str | None:

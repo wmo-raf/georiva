@@ -38,11 +38,9 @@ class BucketBackendKindTests(SimpleTestCase):
         bucket = _bucket_on(S3Storage(bucket_name="georiva-assets"))
 
         with (
-            patch("rasterio.open") as rasterio_open,
+            patch("georiva.core.storage.raster_opener.open_raster_with") as open_with,
             patch("georiva.core.storage.manager.storage.get_zarr_fs") as get_fs,
         ):
             bucket.open_raster("org/cat/col/var/2026/11/16/a.tif")
 
-        rasterio_open.assert_called_once_with(
-            "georiva-assets/org/cat/col/var/2026/11/16/a.tif", opener=get_fs.return_value
-        )
+        open_with.assert_called_once_with(get_fs.return_value, "georiva-assets/org/cat/col/var/2026/11/16/a.tif")

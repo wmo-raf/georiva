@@ -8,6 +8,7 @@ Variable keeps the positive affine conversion between them as ``scale`` and
 import importlib
 from datetime import UTC, datetime
 
+import pint
 from django.apps import apps
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
@@ -16,13 +17,36 @@ from django.test import SimpleTestCase, TestCase
 from django.urls import reverse
 
 from georiva.core.models import Asset, Catalog, Collection, Item, SourceUnitCorrected, Unit, Variable, VariableStyle
-from georiva.core.unit_utils import Conversion, ureg
+from georiva.core.provisioning import resolve_unit
+from georiva.core.unit_utils import (
+    Conversion,
+    ConversionRefused,
+    StatedUnit,
+    difference_unit,
+    same_quantity_conversion,
+    same_unit,
+    ureg,
+    validate_unit,
+)
 from georiva.organisations.models import OrganisationMembership
 from georiva.organisations.testing import dial_org, make_organisation
 from georiva.organisations.tests.factories import PASSWORD, grant_everything, make_user
 
 User = get_user_model()
 migration = importlib.import_module("georiva.core.migrations.0023_variable_source_unit_scale_offset_water")
+
+
+class AnotherUnitRegistryTests(SimpleTestCase):
+    def test_a_library_setting_pints_registry_leaves_our_conversions_as_they_were(self):
+        """xclim sets its own as it is imported, which takes seconds: another thread converts meanwhile (#1077)."""
+        ours = pint.get_application_registry().get()
+        self.addCleanup(pint.set_application_registry, ours)
+        pint.set_application_registry(pint.UnitRegistry())
+
+        self.assertAlmostEqual(Conversion.between("kg/m**2/s", "mm/h", water=True).scale, 3600.0)
+        self.assertAlmostEqual(Conversion.between("m**2/s**2", "gpdam").scale, 1 / 98.0665)
+        with self.assertRaises(ConversionRefused):
+            Conversion.between("K", "m")
 
 
 def unit(symbol):
@@ -371,3 +395,104 @@ class ConversionArithmeticTests(SimpleTestCase):
         import numpy as np
 
         np.testing.assert_allclose(Conversion.between("Pa", "hPa").apply(np.array([101325.0])), [1013.25])
+
+
+class UnitWithAFactorTests(SimpleTestCase):
+    """A unit may carry a factor — CF and UDUNITS allow "0.1 mm" — which every conversion counts (#1079, bug 7)."""
+
+    def between(self, source, served, **fields):
+        conversion = Conversion.between(source, served, **fields)
+        return conversion.scale, conversion.offset
+
+    def test_the_factor_of_the_source_unit_counts(self):
+        self.assertEqual(self.between("0.1 mm", "mm"), (0.1, 0.0))
+        self.assertEqual(self.between("1e-3 m", "mm"), (1.0, 0.0))
+        self.assertEqual(self.between("1000 Pa", "hPa"), (10.0, 0.0))
+        self.assertEqual(self.between("10^-6 kg m-2", "mg m-2"), (1.0, 0.0))
+
+    def test_the_factor_of_the_served_unit_counts(self):
+        self.assertEqual(self.between("mm", "0.1 mm"), (10.0, 0.0))
+        self.assertEqual(self.between("K", "0.1 degC"), (10.0, -2731.5))
+
+    def test_a_number_alone_is_a_unit_with_a_factor(self):
+        self.assertEqual(self.between("1e-3", "1"), (0.001, 0.0))
+        self.assertEqual(self.between("0.01", "%"), (1.0, 0.0))
+
+    def test_a_temperature_is_scaled_before_it_is_offset(self):
+        # A raw 215 in tenths of a degree Celsius is 21.5 °C, 294.65 K.
+        self.assertEqual(self.between("0.1 degC", "degC"), (0.1, 0.0))
+        self.assertEqual(self.between("0.1 °C", "K"), (0.1, 273.15))
+
+    def test_a_temperature_per_length_is_a_difference(self):
+        self.assertEqual(self.between("degC/km", "K/km"), (1.0, 0.0))
+        self.assertEqual(self.between("0.1 degC/km", "K/km"), (0.1, 0.0))
+
+    def test_a_factor_counts_beside_waters_own(self):
+        self.assertEqual(self.between("0.1 kg m-2", "mm", water=True), (0.1, 0.0))
+        with self.assertRaisesRegex(ConversionRefused, "only for water"):
+            Conversion.between("0.1 kg m-2", "mm")
+
+    def test_a_templates_unit_with_a_factor_is_converted_too(self):
+        self.assertEqual(same_quantity_conversion("0.1 mm", "mm").scale, 0.1)
+
+    def test_a_factor_that_is_no_positive_number_is_refused(self):
+        for symbol in ("-1 m", "0 m", "nan"):
+            with self.subTest(symbol), self.assertRaises(ConversionRefused):
+                Conversion.between(symbol, "m")
+            with self.subTest(symbol), self.assertRaises(ValidationError):
+                validate_unit(symbol)
+
+    def test_a_symbol_that_is_no_unit_is_refused_as_one(self):
+        for symbol in ("no_such_unit", "10-6 kg m-2", "mm/", "K @ 273.15", "mm ("):
+            with self.subTest(symbol), self.assertRaises(ValidationError):
+                validate_unit(symbol)
+
+    def test_gribs_zero_to_one_is_a_fraction_and_not_minus_one(self):
+        self.assertEqual(self.between("(0 - 1)", "%"), (100.0, 0.0))
+        self.assertEqual(self.between("0-1", "dimensionless"), (1.0, 0.0))
+
+    def test_units_are_the_same_only_with_the_same_factor(self):
+        self.assertTrue(same_unit("kelvin", "K"))
+        self.assertTrue(same_unit("0.1 mm", "1e-1 millimeter"))
+        self.assertFalse(same_unit("0.1 mm", "mm"))
+        self.assertFalse(same_unit("1e-3 m", "m"))
+
+    def test_a_difference_keeps_the_factor_and_loses_the_offset(self):
+        difference = difference_unit("0.1 degC")
+        self.assertEqual(self.between(difference, "delta_degC"), (0.1, 0.0))
+        self.assertEqual(difference_unit("0.1 mm"), "0.1 mm")
+        self.assertEqual(difference_unit("degC"), "delta_degC")
+
+    def test_the_units_page_says_the_factor(self):
+        self.assertEqual(Unit(symbol="0.1 mm").get_registry_unit(), "0.1 millimeter")
+        self.assertEqual(Unit(symbol="mm").get_registry_unit(), "millimeter")
+
+
+class ServedThroughAFactorTests(VariableUnitsFixture, TestCase):
+    def test_a_raw_value_is_served_in_the_right_size(self):
+        variable = self.saved("0.1 mm", "mm")
+
+        self.assertEqual(variable.served(50), 5.0)
+
+
+class ShippedUnitsTests(TestCase):
+    def test_every_unit_we_ship_is_one_and_carries_no_factor(self):
+        shipped = list(Unit.objects.values_list("symbol", flat=True))
+
+        self.assertIn("gpdam", shipped)
+        self.assertEqual([symbol for symbol in shipped if StatedUnit.of(symbol).factor != 1], [])
+
+
+class UnitNamedByASymbolTests(TestCase):
+    """A unit is found whatever the case its symbol is written in, unless the case is its size."""
+
+    def test_another_case_of_a_symbol_is_the_same_unit(self):
+        self.assertEqual(resolve_unit("Dimensionless"), unit("dimensionless"))
+        self.assertEqual(resolve_unit("KM/H"), unit("km/h"))
+
+    def test_a_megametre_is_not_a_millimetre(self):
+        millimetre = unit("mm")
+
+        self.assertNotEqual(resolve_unit("Mm"), millimetre)
+        self.assertEqual(resolve_unit("Mm").symbol, "Mm")
+        self.assertEqual(resolve_unit("mm"), millimetre)

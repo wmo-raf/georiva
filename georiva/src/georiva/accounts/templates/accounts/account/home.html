@@ -35,7 +35,7 @@
                             <th>{% trans "Organisation" %}</th>
                             <th>{% trans "Dataset" %}</th>
                             <th>{% trans "Covers" %}</th>
-                            <th>{% trans "Ends" %}</th>
+                            <th>{% trans "Ends after" %}</th>
                             <th>{% trans "Valid times" %}</th>
                             <th>{% trans "Through" %}</th>
                         </tr>
@@ -60,7 +60,7 @@
                                 </td>
                                 <td>
                                     {% if grant.ends_at %}
-                                        {{ grant.ends_at|date:"Y-m-d H:i" }}
+                                        {% if grant.last_day %}{{ grant.last_day|date:"Y-m-d" }}{% else %}{{ grant.ends_at|date:"Y-m-d H:i e" }}{% endif %}
                                         {% if grant.ended %}<span class="tag is-light">{% trans "Ended" %}</span>{% endif %}
                                     {% else %}
                                         <span class="gr-account-muted">{% trans "No end date" %}</span>

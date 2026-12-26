@@ -5,13 +5,15 @@ from __future__ import annotations
 from datetime import date, datetime
 
 from django.core.exceptions import ValidationError
+from django.utils import timezone
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy, ngettext
 
+from georiva.core import retention
 from georiva.geoprocessing import periods as calendar_periods
 
 from ..workflows import load
-from . import arrivals, checks, create, unit_list
+from . import arrivals, checks, create, forecast_runs, forecast_windows, reading, unit_list
 from .constants import DAYS, DEFAULT_DAYS, PERIOD, RANGE, RUN, WINDOW
 
 
@@ -91,6 +93,10 @@ class RunModeRules:
         """Whether ``unit`` may run, every required input present."""
         return True
 
+    def outlives_inputs(self, product, unit: dict, resolved: dict, item, *, run_loads) -> bool:
+        """Whether ``item``, which ``unit`` made, stays as it is because retention deleted some of its inputs."""
+        return False
+
     def cadence(self, product, _seen=()) -> str:
         """How often its output has a period (a ``Collection.time_resolution``); empty: none said."""
         return ""
@@ -134,38 +140,63 @@ class PerRun(RunModeRules):
 
     def units(self, product, combinations, *, runs=None):
         if runs is None:
-            runs = unit_list.closed_runs(product)
+            runs = forecast_runs.closed_runs(product)
         windows = [window for run in sorted(runs) for window in unit_list.run_windows(product, run)]
         return [{**unit, **window} for unit in combinations for window in windows]
 
     def waiting_for(self, product) -> str:
-        if not unit_list.closed_runs(product):
-            return "No run of its forecast has closed yet: it has nothing to make until one does."
-        return ""
+        if forecast_runs.closed_runs(product):
+            return ""
+        makers = [entry.maker for entry in reading.inputs(product) if entry.node_id in self.run_loads(product)]
+        names = list(dict.fromkeys(found.name for found in makers if found is not None and found != product))
+        if names:
+            return f"It has nothing to make until {' and '.join(names)} has made a run of its forecast."
+        return "No run of its forecast has closed yet: it has nothing to make until one does."
 
     def run_loads(self, product):
-        return set(checks._run_loads(product.graph))
+        return set(checks.run_loads(product.graph))
 
     def closed_run_units(self, product, closed):
-        if closed.get("collection") not in {c.pk for c in unit_list.run_collections(product)}:
+        if closed.get("collection") not in {c.pk for c in forecast_runs.run_collections(product)}:
             return []
         reference_time = load._instant(closed["reference_time"])
-        if reference_time not in unit_list.closed_runs(product):
+        return unit_list.units(product, runs=forecast_runs.closed_runs(product, among=[reference_time]))
+
+    def arrival_units(self, product, collection, items):
+        """Of a forecast another product makes, the units never queued of each run it has now ended: its last
+        output of a run stands for the run closing. What was made from an output made again is found by its
+        lineage. A file ingested starts nothing before its run closes."""
+        if forecast_runs.maker(collection) is None or collection not in forecast_runs.run_collections(product):
             return []
-        return unit_list.units(product, runs=[reference_time])
+        reached = {item.reference_time for item in items if item.reference_time is not None}
+        return arrivals.never_queued(product, runs=forecast_runs.closed_runs(product, among=reached))
 
     def ready(self, product, unit, resolved, *, run_loads, period_loads):
-        """A window of a run is covered: the run holds its end, and its start (unless the start is the
-        run's own, when nothing has fallen yet)."""
+        """The run holds the whole window, from its first step to its end (:mod:`.forecast_windows`)."""
         if WINDOW not in unit:
             return True
         begins, ends = (load._instant(end) for end in unit[WINDOW])
         run_start = load._instant(unit[RUN])
-        for node_id in run_loads:
-            times = {item.time for item in resolved[node_id].items}
-            if ends not in times or (begins != run_start and begins not in times):
-                return False
-        return True
+        return all(forecast_windows.is_whole(resolved[node_id], begins, ends, run_start) for node_id in run_loads)
+
+    def outlives_inputs(self, product, unit, resolved, item, *, run_loads):
+        """While its window's first steps age out of its input, until it ages out of its own collection: then
+        it is withdrawn as any output whose inputs are gone (ADR 0041). An input lost any other way
+        withdraws it too."""
+        if WINDOW not in unit or any(
+            ri.required and not ri.present for node_id, ri in resolved.items() if node_id not in run_loads
+        ):
+            return False
+        now = timezone.now()
+        begins, ends = (load._instant(end) for end in unit[WINDOW])
+        run_start = load._instant(unit[RUN])
+        if not any(
+            forecast_windows.lost_to_retention(resolved[node_id], begins, ends, run_start, now) for node_id in run_loads
+        ):
+            return False
+        return not retention.releases(
+            item.collection, time=item.time, reference_time=item.reference_time, now=now, is_held=True
+        )
 
     def when(self, product) -> str:
         days = (product.arguments or {}).get(DAYS) or DEFAULT_DAYS
@@ -208,6 +239,9 @@ class PerArrival(RunModeRules):
         return arrivals.units_for_periods(product, unit_list.arrived(product))
 
     def waiting_for(self, product) -> str:
+        collection, _variable = unit_list.arrival_collection(product)
+        if collection is not None and collection.has_runs():
+            return checks._run_not_named(checks.period_loads(product.graph)[0], collection, product.graph)
         if not unit_list.arrived(product):
             return "No period of its data has arrived yet: it has nothing to make until one does."
         return ""

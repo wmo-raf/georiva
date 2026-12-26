@@ -1,6 +1,5 @@
 {% load georiva_tags i18n %}
 
-{# Pre-render stats from Django ORM — JS will update live values from STAC API #}
 {% get_landing_stats as stats %}
 
 <div class="gr-stats-bar">
@@ -18,7 +17,7 @@
 
             {% if page.stats_show_collection_count %}
                 <div class="gr-stat-item gr-animate gr-animate-2">
-                    <span class="gr-stat-value" id="stat-collections">{{ stats.collection_count|default:"—" }}</span>
+                    <span class="gr-stat-value">{{ stats.collection_count|default:"—" }}</span>
                     <span class="gr-stat-label">
                         {% trans "Collections" %}
                     </span>

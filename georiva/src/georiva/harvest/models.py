@@ -9,18 +9,22 @@ ingestion queue, which fetches those files (ADR 0042 §8).
 """
 
 from datetime import timedelta
+from functools import partial
 from urllib.parse import urlsplit
 
 from django.contrib.postgres.fields import ArrayField
 from django.core.exceptions import ValidationError
 from django.core.validators import MaxValueValidator, MinValueValidator
-from django.db import models
+from django.db import models, transaction
+from django.db.models.signals import post_delete
+from django.dispatch import receiver
 from django.utils import timezone
 from django.utils.text import slugify
 from django.utils.translation import gettext_lazy as _
 from modelcluster.fields import ParentalKey
 from wagtail.admin.panels import FieldPanel, InlinePanel, MultiFieldPanel
 
+from georiva.core.storage.asset_location import store_q
 from georiva.sources.models import DataFeed, DataFeedCollectionLink
 
 from .forms import HarvestFeedForm, fixed_field_problem
@@ -110,7 +114,8 @@ class HarvestFeed(DataFeed):
         verbose_name=_("Keep runs from the last (days)"),
         help_text=_(
             "For a forecast store: only runs started in the last this many days are indexed, and older ones are "
-            "dropped as time passes. A run inside the window keeps all its steps, however far ahead they reach."
+            "dropped as time passes. A run inside the window keeps all its steps, however far ahead they reach, "
+            "unless the collection's Forecast retention keeps less."
         ),
     )
 
@@ -159,6 +164,16 @@ class HarvestFeed(DataFeed):
         help_text=_(
             "The raster asset keys the Upstream survey last saw — for an upstream store, the paths of the "
             'arrays it offered — each as {"key": …, "title": …}.'
+        ),
+    )
+    last_read_from = models.JSONField(
+        default=dict,
+        db_default={},
+        blank=True,
+        editable=False,
+        help_text=(
+            "The field each unmapped Variable was last read from, by the Variable's id. Mapped again to another, "
+            "it takes the vectors still computed from that field along (ADR 0048)."
         ),
     )
     allow_http = models.BooleanField(
@@ -256,12 +271,17 @@ class HarvestFeed(DataFeed):
         """Make its collection a forecast exactly when it harvests one. Only a
         store feed knows: an items feed's collection is left as it stands.
         Called as the feed is saved — even with no field to write — and as its
-        collection is created, the two moments either can change."""
+        collection is created, the two moments either can change. One made a
+        forecast keeps its past forecasts until somebody says otherwise (#817)."""
         collection = collection or self.collection
         if collection is None or not self.is_store or collection.is_forecast == self.harvests_a_forecast:
             return
         collection.is_forecast = self.harvests_a_forecast
-        collection.save(update_fields=["is_forecast"])
+        changed = ["is_forecast"]
+        if collection.is_forecast:
+            collection.retain_past_forecasts = True
+            changed.append("retain_past_forecasts")
+        collection.save(update_fields=changed)
 
     def save(self, *args, **kwargs):
         super().save(*args, **kwargs)
@@ -389,6 +409,10 @@ class HarvestFeed(DataFeed):
         )
         DataFeedCollectionLink.objects.get_or_create(data_feed=self, collection=collection)
         self.mark_collection(collection)
+        if collection.is_forecast and not collection.retain_past_forecasts:
+            # A forecast that was there before this feed: harvested from now on, it starts as any other (#817).
+            collection.retain_past_forecasts = True
+            collection.save(update_fields=["retain_past_forecasts"])
         return collection
 
     def fixed_fields(self) -> frozenset[str]:
@@ -405,6 +429,22 @@ class HarvestFeed(DataFeed):
         """
         mappings = self.variable_mappings.select_related("variable")
         return {m.field_key: m.variable for m in mappings if m.variable.collection_id == collection.pk}
+
+    def read_from(self) -> dict[int, dict]:
+        """What each mapped Variable is read from as the mapping is saved now, by the Variable's id."""
+        return {row.variable_id: row.read_from for row in VariableMapping.objects.filter(feed=self)}
+
+    def harvest_if_remapped(self, before: dict[int, dict]) -> None:
+        """Harvest once this is committed if a Variable is read otherwise than it was ``before``
+        (`read_from`), so what was harvested follows (#1077). One only unmapped keeps its rows as they are;
+        a vector, computed from its two parts again, does not. Where no harvest can start, another running,
+        the change stays due (`VariableMapping.recheck_due`)."""
+        from georiva.core.models import Variable
+
+        now = self.read_from()
+        unmapped = Variable.objects.filter(pk__in=before.keys() - now.keys())
+        if any(before.get(pk) != said for pk, said in now.items()) or any(v.is_vector for v in unmapped):
+            transaction.on_commit(self.run_now)
 
     # ── Runs ────────────────────────────────────────────────────────────────
 
@@ -425,6 +465,14 @@ class HarvestFeed(DataFeed):
         from .tasks import run_harvest
 
         run_harvest.delay(self.pk, resume_of_run_id=run.pk)
+
+
+def vectors_over(collection, field: str) -> list:
+    """The vector Variables of `collection` computed from `field`, a field key (ADR 0048)."""
+    from georiva.core.models.variable import VECTOR_TRANSFORMS
+
+    vectors = collection.variables.filter(transform_type__in=VECTOR_TRANSFORMS)
+    return [vector for vector in vectors if vector.vector_components and field in vector.vector_components.arrays]
 
 
 class VariableMapping(models.Model):
@@ -477,6 +525,16 @@ class VariableMapping(models.Model):
             "with the Variable's own, which decides (ADR 0051, ADR 0062)."
         ),
     )
+    harvested_as = models.JSONField(
+        default=dict,
+        db_default={},
+        blank=True,
+        editable=False,
+        help_text=(
+            "What this row said (`read_from`) when a harvest that looked at the feed's whole window last completed. "
+            "While it says otherwise now, the rows harvested before are due a re-check (ADR 0042 §6)."
+        ),
+    )
 
     class Meta:
         ordering = ["id"]
@@ -524,11 +582,65 @@ class VariableMapping(models.Model):
 
         return field_key(self.asset_key, selection_of(self.selection))
 
+    @property
+    def read_from(self) -> dict:
+        """All of this row that decides what its Variable's assets are, as `harvested_as` keeps it."""
+        return {"field": self.field_key, "fixed": self.fixed_field}
+
+    @property
+    def recheck_due(self) -> bool:
+        """Whether the feed's window has yet to be harvested whole as this row now stands. Kept as what was
+        last harvested, not as a flag to set, so a change made while a harvest runs, or by any other way
+        than the form, stays due (#1077)."""
+        return self.harvested_as != self.read_from
+
     def save(self, *args, **kwargs):
         # A form's empty field is no Selection, not a missing one.
         if self.selection is None:
             self.selection = {}
-        super().save(*args, **kwargs)
+        was = type(self).objects.filter(pk=self.pk).first() if self.pk else None
+        if was is None:
+            with transaction.atomic():
+                super().save(*args, **kwargs)
+                self._take_up_vectors()
+            return
+        if was.field_key == self.field_key:
+            super().save(*args, **kwargs)
+            return
+        # Said of the array it was read from, not of this one.
+        self.store_declared = {}
+        with transaction.atomic():
+            super().save(*args, **kwargs)
+            self._move_vectors(was.field_key)
+
+    def _take_up_vectors(self) -> None:
+        """A Variable mapped again takes along what is still computed from the field it was read from
+        before it was unmapped, unless another Variable reads that field now (#1077)."""
+        feed = HarvestFeed.objects.select_for_update(of=("self",)).filter(pk=self.feed_id).first()
+        if feed is None or (was := feed.last_read_from.pop(str(self.variable_id), None)) is None:
+            return
+        HarvestFeed.objects.filter(pk=feed.pk).update(last_read_from=feed.last_read_from)
+        if was not in {row.field_key for row in VariableMapping.objects.filter(feed=feed)}:
+            self._move_vectors(was)
+
+    def _move_vectors(self, was: str) -> None:
+        """Have each vector Variable computed from the field `was` computed from this row's field instead
+        (ADR 0048): its part is the same quantity, read from another array."""
+        from georiva.core.machine_plane.data_versions import publish_data_versions
+        from georiva.core.models import Asset
+
+        for vector in vectors_over(self.variable.collection, was):
+            sources = vector.sources.get_prep_value()
+            for source in sources:
+                if source["value"]["source_name"] == was:
+                    source["value"]["source_name"] = self.field_key
+            vector.sources = sources
+            vector.save(update_fields=["sources"])
+            # Its rows name no array, so no harvest rewrites them: whatever was computed
+            # of one before now, such as its area statistics, is out of date.
+            Asset.objects.filter(store_q(), variable=vector).update(modified=timezone.now())
+            # So is the picture of one: an update sends no signal, and the save above came before it (#1080).
+            transaction.on_commit(partial(publish_data_versions, vector), robust=True)
 
     def clean(self):
         from georiva.core.selection import SelectionInvalid, selection_of
@@ -545,3 +657,42 @@ class VariableMapping(models.Model):
         collection = self.feed.collection
         if collection is not None and self.variable.collection_id != collection.pk:
             raise ValidationError({"variable": _("This Variable does not belong to the feed's collection.")})
+
+
+class HarvestDrop(models.Model):
+    """What a feed's harvest dropped of one model run because of its collection's forecast settings or its
+    Rolling window, and nothing holds again (#817). It outlives its feed, for what was made of the run does.
+    Written and read by :mod:`georiva.harvest.drops`, which says what it is for."""
+
+    ORGANISATION_LOOKUP = "collection__catalog__organisation"
+
+    #: Null once the feed is deleted. One run may then have several: every reader reads them all.
+    feed = models.ForeignKey(HarvestFeed, null=True, blank=True, on_delete=models.SET_NULL, related_name="+")
+    collection = models.ForeignKey("georivacore.Collection", on_delete=models.CASCADE, related_name="+")
+    reference_time = models.DateTimeField()
+    #: The lead times dropped, in seconds, by Variable pk: ``{"12": [0, 10800]}``.
+    steps = models.JSONField(default=dict, blank=True)
+    #: The run it was dropped for, if one replaced it; else its steps went for their age.
+    replaced_by = models.DateTimeField(null=True, blank=True)
+    #: The valid time of its last step in the store, once that is past while past forecasts are not kept.
+    ends = models.DateTimeField(null=True, blank=True)
+
+    class Meta:
+        constraints = [
+            models.UniqueConstraint(
+                fields=["feed", "collection", "reference_time"], name="unique_drop_per_feed_and_run"
+            ),
+        ]
+
+    def __str__(self):
+        return f"{self.feed_id} @ {self.reference_time:%Y-%m-%dT%H:%MZ}"
+
+
+@receiver(post_delete, sender=VariableMapping)
+def remember_what_it_was_read_from(sender, instance, **kwargs):
+    """Keep what an unmapped Variable was read from, however its row was removed, for `_take_up_vectors`."""
+    with transaction.atomic():
+        feed = HarvestFeed.objects.select_for_update(of=("self",)).filter(pk=instance.feed_id).first()
+        if feed is not None:
+            said = {**feed.last_read_from, str(instance.variable_id): instance.field_key}
+            HarvestFeed.objects.filter(pk=feed.pk).update(last_read_from=said)

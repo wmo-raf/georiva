@@ -178,6 +178,8 @@ class ProcessEntry:
     bands: dict = field(default_factory=dict, compare=False)
     #: A choice's values in words, by parameter name then value: ``{"method": {"ML": "Maximum likelihood"}}``.
     choices: dict = field(default_factory=dict, compare=False)
+    #: What the step list says under a parameter's field, where its label is not enough to choose by, by name.
+    help_texts: dict = field(default_factory=dict, compare=False)
     #: How its result is drawn by default, by band (``""`` for a result of one field): ``{"stops": [[value,
     #: colour], …]}`` fixed, ``{"colours": […]}`` laid over the first field written, or ``{"diverging": […]}``
     #: laid about zero over it (an anomaly, a trend). A product's output
@@ -212,10 +214,25 @@ class ProcessEntry:
             return Field.HIDDEN
         return field_of_schema(parameter.get("schema", {}), optional=bool(parameter.get("optional")))
 
+    def takes_none(self, name: str) -> bool:
+        """Whether no value (``None``) given for parameter ``name`` means something of its own, as no span of
+        years is all of them; else, for a parameter with a default, it is the default, as when not given."""
+        parameter = next((p for p in self.parameters if p.get("name") == name), None)
+        if parameter is None or parameter.get("default") is None or self.field(name) == Field.YEARS:
+            return True
+        schema = parameter.get("schema", {})
+        types = [s.get("type") for s in (schema if isinstance(schema, list) else [schema]) if isinstance(s, dict)]
+        return any(kind == "null" or (isinstance(kind, list) and "null" in kind) for kind in types)
+
     @property
     def step_inputs(self) -> list[str]:
         """The parameters other steps feed, in order: the step before it first, then a second dataset's."""
         return [p["name"] for p in self.parameters if self.field(p["name"]) == Field.STEP]
+
+    def takes_number(self, name: str) -> bool:
+        """Whether parameter ``name`` may be a number, though a step may feed it: a side of an arithmetic."""
+        parameter = next((p for p in self.parameters if p.get("name") == name), {})
+        return "number" in _schema_types(parameter.get("schema", {}))
 
     def label_of(self, name: str) -> str:
         """Parameter ``name`` in words: "Min area (km²)"."""
@@ -227,13 +244,20 @@ class ProcessEntry:
         return name.replace("_", " ").capitalize()
 
 
+def _schema_types(schema) -> set:
+    """The JSON types ``schema`` (one, or a list of alternatives) allows; ``None`` for one saying none."""
+    types = set()
+    for s in schema if isinstance(schema, list) else [schema]:
+        if isinstance(s, dict):
+            kind = s.get("type")
+            types |= set(kind) if isinstance(kind, list) else {kind}
+    return types
+
+
 def field_of_schema(schema, *, optional: bool = False) -> Field:
     """The field asking a value of ``schema`` (openEO's JSON schema, or a list of alternatives)."""
     schemas = [s for s in (schema if isinstance(schema, list) else [schema]) if isinstance(s, dict)]
-    types = set()
-    for s in schemas:
-        kind = s.get("type")
-        types |= set(kind) if isinstance(kind, list) else {kind}
+    types = _schema_types(schema)
     if any(s.get("subtype") in ("datacube", "geojson") for s in schemas):
         return Field.STEP
     if any(s.get("subtype") == "process-graph" for s in schemas):
@@ -366,6 +390,7 @@ def process(
     effects: Iterable[str] = (),
     bands: dict | None = None,
     choices: dict | None = None,
+    help_texts: dict | None = None,
     display: dict | None = None,
 ):
     """Mark ``func`` as a process. It is registered where it is discovered, not here.
@@ -377,7 +402,8 @@ def process(
     ``effects`` is anything the process would do besides compute — and declaring one
     refuses it (ADR 0066 §3). ``bands`` names the fields of a result of several, along
     its ``bands`` dimension, each with its unit rule. ``choices`` says a choice's values in
-    words, by parameter name then value. ``display`` says how its result is drawn by default,
+    words, by parameter name then value; ``help_texts`` what is said under a parameter's
+    field, by name. ``display`` says how its result is drawn by default,
     by band (``""`` for one field). ``statistic`` says how its result's time statistic follows
     its input's (:class:`StatisticRule`).
     """
@@ -423,6 +449,7 @@ def process(
             labels=dict(labels or {}),
             bands=band_rules,
             choices={str(name): dict(words) for name, words in (choices or {}).items()},
+            help_texts=dict(help_texts or {}),
             display={str(band): dict(hint) for band, hint in (display or {}).items()},
         )
         return function
@@ -505,7 +532,8 @@ class ProcessRegistry:
             implementation = entry.implementation
             if entry.takes_run:
                 implementation = functools.partial(implementation, run)
-            implementation = resolving_parameters(implementation)
+            defaulted = {p["name"] for p in entry.parameters if not entry.takes_none(p["name"])}
+            implementation = resolving_parameters(implementation, defaulted)
             if entry.reducer:
                 implementation = _with_dimension(implementation)
             executable[entry.id] = Process(spec=entry.spec, implementation=implementation)
@@ -519,19 +547,22 @@ process_registry = ProcessRegistry()
 # ---- how the parser calls a process ----------------------------------------------
 
 
-def resolving_parameters(implementation: Callable) -> Callable:
+def resolving_parameters(implementation: Callable, defaulted=frozenset()) -> Callable:
     """``implementation`` as the parser calls it.
 
     The parser hands each process its arguments as given in the graph: an argument
     that names a parameter (``{"from_parameter": "data"}``) — of the enclosing
     callback, or of the graph itself — arrives as a ``ParameterReference``, and the
     parameters' values arrive as ``named_parameters``. This resolves the one against
-    the other and passes on only the arguments ``implementation`` takes.
+    the other and passes on only the arguments ``implementation`` takes — none of
+    ``defaulted`` given no value (``None``), for which its default stands.
     """
     from openeo_pg_parser_networkx.pg_schema import ParameterReference
 
     accepted = inspect.signature(implementation).parameters
     takes_any = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in accepted.values())
+
+    defaulted = {k for k in defaulted if k in accepted and accepted[k].default is not inspect.Parameter.empty}
 
     def resolve(value, named):
         if isinstance(value, ParameterReference):
@@ -545,6 +576,7 @@ def resolving_parameters(implementation: Callable) -> Callable:
         named = named_parameters or {}
         args = [resolve(a, named) for a in args]
         kwargs = {k: resolve(v, named) for k, v in kwargs.items() if takes_any or k in accepted}
+        kwargs = {k: v for k, v in kwargs.items() if v is not None or k not in defaulted}
         return implementation(*args, **kwargs)
 
     return called

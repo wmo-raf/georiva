@@ -4,8 +4,12 @@ Import GeoNames ``cities1000`` into the instance-wide town gazetteer.
 Towns are upserted on their GeoNames id, so a re-run picks up GeoNames'
 corrections without duplicating anything. A town of an imported country that
 the dump no longer lists is **deactivated, not deleted**: whatever refers to it
-still resolves, and it comes back if GeoNames lists it again. Organisations'
-own towns are never touched.
+still resolves, and it comes back if GeoNames lists it again. A town the
+instance admin switched off stays off, though its other fields are updated.
+Organisations' own towns are never touched.
+
+A dump holding no town at all of a named country is refused and nothing is
+written: it is truncated or the wrong file, not a country without towns.
 
 The dump is downloaded unless ``--file`` points at one already on disk (the
 ``.zip`` as GeoNames ships it, or the ``.txt`` inside), for instances with no
@@ -47,7 +51,8 @@ GEONAMEID, NAME, ASCIINAME, LATITUDE, LONGITUDE, FEATURE_CLASS, FEATURE_CODE, CO
 )
 COLUMN_COUNT = 19
 
-#: The fields an import owns; anything else on a row is left as it is.
+#: The fields an import copies from GeoNames. Whether a town is shown is not one
+#: of them: that is the admin's, except where an import switched the town off.
 IMPORTED_FIELDS = [
     "name",
     "ascii_name",
@@ -58,7 +63,6 @@ IMPORTED_FIELDS = [
     "longitude",
     "population",
     "rank",
-    "is_active",
 ]
 
 
@@ -123,18 +127,27 @@ class Command(BaseCommand):
                 urllib.request.urlretrieve(GEONAMES_URL, path)  # noqa: S310 - fixed https URL
                 towns = list(parse(read_lines(path), countries))
 
-        created, updated, deactivated = self._upsert(towns, countries)
+        missing = countries - {town.country_code for town in towns}
+        if missing:
+            raise CommandError(
+                f"The dump holds no towns of {', '.join(sorted(missing))}: check the country codes, and that it is "
+                "a whole cities1000 file. Nothing was imported."
+            )
+
+        created, updated, deactivated, left_off = self._upsert(towns, countries)
         self.stdout.write(
             self.style.SUCCESS(
-                f"{', '.join(sorted(countries))}: {created} created, {updated} updated, {deactivated} deactivated"
+                f"{', '.join(sorted(countries))}: {created} created, {updated} updated, "
+                f"{deactivated} deactivated, {left_off} left switched off"
             )
         )
 
     @transaction.atomic
-    def _upsert(self, towns: list[Town], countries: set[str]) -> tuple[int, int, int]:
+    def _upsert(self, towns: list[Town], countries: set[str]) -> tuple[int, int, int, int]:
         # Only rows GeoNames put there: a town the instance admin added by hand
-        # has no id, so the dump can neither update nor deactivate it.
-        baseline = Town.objects.filter(organisation__isnull=True, country_code__in=countries, geonames_id__isnull=False)
+        # has no id, so the dump can neither update nor deactivate it. Matched
+        # whatever their country, because GeoNames moves a town between countries.
+        baseline = Town.objects.filter(organisation__isnull=True, geonames_id__isnull=False)
         existing = dict(baseline.values_list("geonames_id", "pk"))
 
         to_create, to_update = [], []
@@ -150,5 +163,11 @@ class Command(BaseCommand):
         Town.objects.bulk_update(to_update, IMPORTED_FIELDS, batch_size=1000)
 
         seen = {town.geonames_id for town in towns}
-        deactivated = baseline.filter(is_active=True).exclude(geonames_id__in=seen).update(is_active=False)
-        return len(to_create), len(to_update), deactivated
+        listed = baseline.filter(geonames_id__in=seen)
+        listed.filter(deactivated_by_import=True).update(is_active=True, deactivated_by_import=False)
+        deactivated = (
+            baseline.filter(country_code__in=countries, is_active=True)
+            .exclude(geonames_id__in=seen)
+            .update(is_active=False, deactivated_by_import=True)
+        )
+        return len(to_create), len(to_update), deactivated, listed.filter(is_active=False).count()

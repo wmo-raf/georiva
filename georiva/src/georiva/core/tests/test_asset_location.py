@@ -214,7 +214,7 @@ class OrphanSweepIgnoresRemoteTests(AssetsBucketTestCase):
         manager = mock.Mock(assets=self.bucket)
         with (
             mock.patch("georiva.core.management.commands.cleanup_asset_orphans.storage", manager),
-            mock.patch.object(self.bucket, "delete", wraps=self.bucket.delete) as delete,
+            mock.patch.object(self.bucket, "delete_if_version", wraps=self.bucket.delete_if_version) as delete,
         ):
             call_command(
                 "cleanup_asset_orphans",
@@ -228,7 +228,7 @@ class OrphanSweepIgnoresRemoteTests(AssetsBucketTestCase):
         return [c.args[0] for c in delete.call_args_list]
 
     def test_a_remote_href_is_never_a_live_key_nor_an_orphan(self):
-        orphan = self.put(f"{self.prefix}/v/2026/03/01/old.tif", modified=timezone.now() - timedelta(hours=1))
+        orphan = self.put(f"{self.prefix}/v/2026/03/01/old.tif", modified=timezone.now() - timedelta(days=2))
         # An upstream URL whose path happens to spell our key is still not our key.
         add_remote_asset(self.tree, href=f"https://upstream.example/{orphan}")
 

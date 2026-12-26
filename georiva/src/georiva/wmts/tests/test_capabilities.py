@@ -205,7 +205,7 @@ class WMTSCapabilitiesTests(IsolatedCapabilitiesCache, TestCase):
         )
         self.assertEqual(
             scope_of(f"{split.path}?{split.query}"),
-            MachineScope("test-org", "forecast", "temperature"),
+            MachineScope("test-org", "forecast", "temperature", ("t2m",)),
         )
 
     def resource_urls(self, layer):
@@ -256,7 +256,7 @@ class WMTSCapabilitiesTests(IsolatedCapabilitiesCache, TestCase):
         )
         self.assertEqual(
             scope_of(f"{split.path}?{split.query}"),
-            MachineScope("test-org", "forecast", "temperature"),
+            MachineScope("test-org", "forecast", "temperature", ("t2m",)),
         )
 
     def test_a_layer_without_items_still_appears_with_a_bare_template(self):
@@ -350,7 +350,7 @@ class WMTSKVPBindingTests(CapabilitiesReader, TestCase):
         split = urlsplit(f"{href}SERVICE=WMTS&REQUEST=GetFeatureInfo&LAYER={PUBLIC_LAYER}&INFOFORMAT=application/json")
         self.assertEqual(
             scope_of(f"{split.path}?{split.query}"),
-            MachineScope("test-org", "forecast", "temperature"),
+            MachineScope("test-org", "forecast", "temperature", ("t2m",)),
         )
 
     def test_a_request_built_on_the_advertised_endpoint_scopes_to_the_org(self):
@@ -769,7 +769,7 @@ class WMTSStyleTests(IsolatedCapabilitiesCache, TestCase):
         )
         self.assertEqual(
             scope_of(f"{split.path}?{split.query}"),
-            MachineScope("test-org", "weather", "temperature"),
+            MachineScope("test-org", "weather", "temperature", ("t2m",)),
         )
 
     def test_styles_with_no_default_flagged_mark_nothing(self):

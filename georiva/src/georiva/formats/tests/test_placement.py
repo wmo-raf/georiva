@@ -212,14 +212,14 @@ class ReadersOfAProjectedGridTests(PublishedFixture):
         self.assertEqual(grid.crs, UTM)
 
     def test_stac_describes_the_raster_in_its_crs_and_its_box_in_degrees(self):
-        properties = STACItemSerializer(self.item, context={"variable": None}).get_properties(self.item)
+        properties = STACItemSerializer(self.item, context={"variable": self.asset.variable}).get_properties(self.item)
 
         self.assertEqual(properties["proj:epsg"], 32737)
         self.assertEqual(properties["proj:transform"], [20_000, 0, 200_000, 0, -20_000, 10_000_000])
         self.assertLess(self.item.bounds[2], 45)
 
     def test_a_product_refuses_it(self):
-        with self.assertRaisesRegex(ValueError, "projected CRS EPSG:32737"):
+        with self.assertRaisesRegex(ValueError, "CRS EPSG:32737"):
             load_grid(self.asset)
 
     def test_a_grid_in_degrees_ingested_over_it_replaces_all_it_said(self):
@@ -230,6 +230,36 @@ class ReadersOfAProjectedGridTests(PublishedFixture):
         self.assertIsNone(self.item.raster_bounds)
         self.assertEqual(self.item.grid_bounds, [-20.0, 9.0, -9.0, 20.0])
         self.assertEqual((self.item.width, self.item.height, self.item.resolution_x), (11, 11, 1.0))
+
+
+class ReadersOfAGridMeasuredFromParisTests(PublishedFixture):
+    """Voirol 1875 (Paris), over northern Algeria: geographic, in grads, and 2.34 degrees off (#1080)."""
+
+    plugin_class = GeoTIFFFormatPlugin
+    source_name = "band_1"
+    PARIS = "EPSG:4811"
+
+    def setUp(self):
+        super().setUp()
+        y, x = np.arange(41.95, 38.0, -0.1), np.arange(-4.95, 8.0, 0.1)
+        self.item, cog = self.ingest(write_geotiff(self.root, place_in(self.PARIS, y, x), y, x, self.PARIS))
+        assets = mock.Mock()
+        assets.open_raster.side_effect = lambda key: rasterio.open(cog)
+        self.enterContext(mock.patch("georiva.core.storage.asset_location.storage", mock.Mock(assets=assets)))
+        self.asset = self.item.assets.get()
+
+    def test_its_extent_is_in_degrees_from_greenwich(self):
+        true = transform_bounds(self.PARIS, "EPSG:4326", -5.0, 38.0, 8.0, 42.0)
+
+        np.testing.assert_allclose(self.asset.extent, true, atol=1e-6)
+
+    def test_a_point(self):
+        # Algiers.
+        self.assertAlmostEqual(values.point(self.asset, 3.05, 36.75), 36750 + 3, delta=60)
+
+    def test_a_product_refuses_it(self):
+        with self.assertRaisesRegex(ValueError, "not longitudes and latitudes"):
+            load_grid(self.asset)
 
 
 class NetCDFPlacementTests(GlobalGridTests, NarrowWindowTests, ProjectedGridTests, PublishedFixture):

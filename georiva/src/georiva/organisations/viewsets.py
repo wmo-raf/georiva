@@ -65,6 +65,20 @@ class OrganisationViewSet(ModelViewSet):
         return OrganisationEditForm if for_update else OrganisationCreateForm
 
 
+class MembershipDeleteView(generic.DeleteView):
+    """Says what the person keeps here as a data user, as the org admin's own page does."""
+
+    template_name = "organisations/membership_confirm_delete.html"
+
+    def get_context_data(self, **kwargs):
+        from georiva.downloads.granting import waiting_behind_membership
+
+        membership = self.object
+        return super().get_context_data(
+            waiting=waiting_behind_membership(membership.organisation, membership.user), **kwargs
+        )
+
+
 class OrganisationMembershipViewSet(ModelViewSet):
     """Who belongs to which organisation — including an org's first org admin.
 
@@ -81,6 +95,7 @@ class OrganisationMembershipViewSet(ModelViewSet):
     list_display = ["user", "organisation", "role"]
     list_filter = ["organisation"]
     search_fields = ["user__username", "organisation__name"]
+    delete_view_class = MembershipDeleteView
 
     @cached_property
     def permission_policy(self):

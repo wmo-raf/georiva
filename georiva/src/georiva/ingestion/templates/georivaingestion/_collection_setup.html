@@ -3,12 +3,20 @@
     The Collection Setup: the collections, and each variable put into one, with its name, units,
     water flag and range; shared by the New Push Feed Wizard's step 4 and a push feed's "Add from
     a sample file". Goes inside a form with the hidden inputs collections_json and
-    assignments_json. Context: collections_help, variables_help, new_collection_label.
+    assignments_json. Context: collections_help, variables_help, new_collection_label, and
+    time_resolutions, the choices a new collection's is made from.
     Styles in _collection_setup_css.html; behaviour is GrCollectionSetup, in _collection_setup_js.html.
 {% endcomment %}
 <div class="uwiz-section-title">{% trans "Collections" %}</div>
 <p class="w-field__help-text uwiz-section-help">{{ collections_help }}</p>
+<p class="w-field__help-text uwiz-section-help">
+    {% trans "A collection's time resolution is how far apart its data is in time, such as daily. A long archive needs it to keep a timeseries store, and it cannot be changed once it is set. If you are not sure, leave it unset: it can be set later, once, on the Timeseries tab of the collection's settings." %}
+</p>
 <div id="collections-list"></div>
+<template id="time-resolution-options">
+    <option value="">{% trans "Time resolution not set" %}</option>
+    {% for value, label in time_resolutions %}<option value="{{ value }}">{{ label }}</option>{% endfor %}
+</template>
 <button type="button" id="add-coll-btn" class="button button-secondary button-small uwiz-add-coll-btn">
     + {{ new_collection_label }}
 </button>

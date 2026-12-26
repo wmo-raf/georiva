@@ -1,5 +1,5 @@
 {% extends "core/feeds/page/base.html" %}
-{% load i18n wagtailadmin_tags %}
+{% load i18n tz wagtailadmin_tags %}
 
 
 {% block extra_css %}
@@ -120,7 +120,7 @@
         </tr>
         <tr>
             <th>{% trans "Started" %}</th>
-            <td>{{ run.started_at }} ({{ run.started_at|timesince }} {% trans "ago" %})</td>
+            <td>{{ run.started_at|utc|date:"Y-m-d H:i:s e" }} ({{ run.started_at|timesince }} {% trans "ago" %})</td>
         </tr>
         {# A harvest's counts are written when it ends: a running one has no progress to show. #}
         {% if real_feed.fetches_files %}

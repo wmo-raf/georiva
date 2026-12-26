@@ -2,7 +2,7 @@ from django.contrib.auth.models import Group
 from django.core.exceptions import ValidationError
 from django.template import Context
 from django.test import RequestFactory, TestCase, override_settings
-from wagtail.models import GroupPagePermission, Site
+from wagtail.models import GroupPagePermission, Page, Site
 
 from georiva.core.templatetags.georiva_tags import datasets_index_url
 from georiva.organisations.models import Organisation
@@ -39,6 +39,13 @@ class ProvisionOrganisationTests(TestCase):
 
         self.assertNotEqual(kenya.site.root_page_id, icpac.site.root_page_id)
         self.assertNotEqual(kenya.site.hostname, icpac.site.hostname)
+
+    @override_settings(GEORIVA_BASE_DOMAIN="Geo.Example.ORG.", ALLOWED_HOSTS=["*"])
+    def test_is_reachable_however_the_base_domain_was_typed(self):
+        organisation = provision_organisation(name="Mali Met", slug="mali")
+
+        self.assertEqual(organisation.site.hostname, "mali.geo.example.org")
+        self.assertEqual(self.client.get("/", headers={"host": "mali.geo.example.org"}).status_code, 200)
 
     def test_invalid_slug_provisions_nothing(self):
         organisations_before = Organisation.objects.count()
@@ -197,6 +204,17 @@ class SyncSitePortsTests(TestCase):
             sync_site_ports()
             self.assertEqual(sync_site_ports(), 0)
 
+    def test_page_links_take_the_new_scheme_at_once(self):
+        # Wagtail builds a page's address from the site addresses it keeps cached.
+        kenya = provision_organisation(name="Kenya Met", slug="kenya")
+        self.assertEqual(kenya.site.root_page.full_url, "http://kenya.georiva.test/")
+
+        with override_settings(GEORIVA_SITE_PORT=443):
+            sync_site_ports()
+
+        root_page = Page.objects.get(pk=kenya.site.root_page_id)
+        self.assertEqual(root_page.full_url, "https://kenya.georiva.test/")
+
     def test_leaves_sites_that_belong_to_no_organisation_alone(self):
         # A Site without an organisation is not ours to move: nothing serves it
         # under tenancy, and its port may mean something to whoever made it.
@@ -308,3 +326,99 @@ class SyncSiteDomainsTests(TestCase):
         provision_organisation(name="Kenya Met", slug="kenya")
 
         self.assertEqual(sync_site_domains("georiva.test"), [])
+
+
+@override_settings(ALLOWED_HOSTS=["*"])
+class SyncNestedDomainsTests(TestCase):
+    """Moves where one domain is under the other, so a hostname can be on both."""
+
+    PARENT = "example.org"
+    CHILD = "georiva.example.org"
+
+    def setUp(self):
+        Organisation.objects.all().delete()
+
+    def provision(self, domain, slugs=("kenya", "georiva"), central_slug="central"):
+        with override_settings(GEORIVA_BASE_DOMAIN=domain):
+            bootstrap_central_org(slug=central_slug)
+            for slug in slugs:
+                provision_organisation(name=slug, slug=slug)
+
+    def hostnames(self):
+        return dict(Organisation.objects.values_list("slug", "site__hostname"))
+
+    def move(self, old, new):
+        with override_settings(GEORIVA_BASE_DOMAIN=new):
+            return sync_site_domains(old)
+
+    # The organisation "georiva" has the child domain's own label for its slug,
+    # so its address on the parent domain is the address of the child's apex.
+    ON_PARENT = {"central": "example.org", "kenya": "kenya.example.org", "georiva": "georiva.example.org"}
+    ON_CHILD = {
+        "central": "georiva.example.org",
+        "kenya": "kenya.georiva.example.org",
+        "georiva": "georiva.georiva.example.org",
+    }
+
+    def test_a_move_to_a_child_domain_can_be_run_again(self):
+        self.provision(self.PARENT)
+
+        self.assertEqual(len(self.move(self.PARENT, self.CHILD)), 3)
+        self.assertEqual(self.hostnames(), self.ON_CHILD)
+
+        self.assertEqual(self.move(self.PARENT, self.CHILD), [])
+        self.assertEqual(self.hostnames(), self.ON_CHILD)
+
+    def test_a_move_to_a_parent_domain_can_be_run_again(self):
+        self.provision(self.CHILD)
+
+        self.assertEqual(len(self.move(self.CHILD, self.PARENT)), 3)
+        self.assertEqual(self.hostnames(), self.ON_PARENT)
+
+        self.assertEqual(self.move(self.CHILD, self.PARENT), [])
+        self.assertEqual(self.hostnames(), self.ON_PARENT)
+
+    def test_a_central_organisation_named_after_the_label_keeps_the_apex(self):
+        self.provision(self.PARENT, slugs=["kenya"], central_slug="georiva")
+
+        for _ in range(2):
+            self.move(self.PARENT, self.CHILD)
+            self.assertEqual(self.hostnames(), {"georiva": "georiva.example.org", "kenya": "kenya.georiva.example.org"})
+        for _ in range(2):
+            self.move(self.CHILD, self.PARENT)
+            self.assertEqual(self.hostnames(), {"georiva": "example.org", "kenya": "kenya.example.org"})
+
+    def test_repairs_hostnames_an_earlier_release_moved_twice(self):
+        self.provision("georiva.georiva.example.org", slugs=["kenya"])
+
+        self.move("georiva.georiva.example.org", self.CHILD)
+
+        self.assertEqual(self.hostnames(), {"central": "georiva.example.org", "kenya": "kenya.georiva.example.org"})
+
+
+@override_settings(GEORIVA_BASE_DOMAIN="geo.example.org", ALLOWED_HOSTS=["*"])
+class SyncMiscasedDomainsTests(TestCase):
+    """Hostnames an earlier release stored as the base domain was typed."""
+
+    def setUp(self):
+        self.mali = provision_organisation(name="Mali Met", slug="mali")
+        Site.objects.filter(pk=self.mali.site_id).update(hostname="mali.Geo.Example.org")
+
+    def test_repairs_them_from_the_domain_as_it_was_typed(self):
+        self.assertEqual(self.client.get("/", headers={"host": "mali.geo.example.org"}).status_code, 404)
+
+        moves = sync_site_domains("Geo.Example.org")
+
+        self.assertEqual(moves, [("mali.Geo.Example.org", "mali.geo.example.org")])
+        self.assertEqual(self.client.get("/", headers={"host": "mali.geo.example.org"}).status_code, 200)
+        self.assertEqual(sync_site_domains("Geo.Example.org"), [])
+
+    def test_two_sites_differing_only_in_capitals_move_nothing(self):
+        chad = provision_organisation(name="Chad Met", slug="chad")
+        Site.objects.filter(pk=chad.site_id).update(hostname="MALI.geo.example.org")
+
+        with self.assertRaisesMessage(ValueError, "Nothing was moved"):
+            sync_site_domains("geo.example.org")
+
+        self.mali.site.refresh_from_db()
+        self.assertEqual(self.mali.site.hostname, "mali.Geo.Example.org")

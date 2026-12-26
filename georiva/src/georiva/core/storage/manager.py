@@ -209,14 +209,17 @@ class Bucket:
         GDAL is told not to list the object's folder for sidecar files: a COG has none,
         each listing is an S3 LIST, and a listing a long-lived worker kept hid every
         object written into that folder after it (the next forecast step).
+
+        A read that storage fails is a ``RasterioIOError``, here or on reading the raster.
         """
         import fsspec
-        import rasterio
+
+        from .raster_opener import open_raster_with
 
         with raster_open_env():
             if self.is_local:
-                return rasterio.open(self.storage.path(path), opener=fsspec.filesystem("file"))
-            return rasterio.open(f"{self.bucket_name}/{path}", opener=storage.get_zarr_fs())
+                return open_raster_with(fsspec.filesystem("file"), self.storage.path(path))
+            return open_raster_with(storage.get_zarr_fs(), f"{self.bucket_name}/{path}")
 
     def delete(self, path: str) -> bool:
         """Delete a file. Returns True if it existed."""
@@ -384,6 +387,20 @@ class Bucket:
         stored = self.save(path, content)
         return stored, self.version_of(stored)
 
+    @staticmethod
+    def surely_not_put(error: Exception) -> bool:
+        """Whether ``error``, raised by ``put``, says for certain that nothing was stored: storage answered the one
+        request made, and refused it. A lost answer, a server or proxy error, or a refusal of a repeated request
+        (the first may have been stored) is no such word."""
+        from botocore.exceptions import ClientError
+
+        if not isinstance(error, ClientError):
+            return False
+        answer = error.response.get("ResponseMetadata", {})
+        status = answer.get("HTTPStatusCode", 0)
+        # 507: MinIO's disk is full.
+        return answer.get("RetryAttempts", 0) == 0 and (400 <= status < 500 or status == 507)
+
     def delete_if_written(self, path: str, receipt: str | None) -> bool:
         """Delete ``path`` only while it holds the write ``put`` gave ``receipt``
         for; True if deleted. Any other write under the key is kept.
@@ -470,13 +487,19 @@ class Bucket:
 
         return files
 
-    def list_keys(self, path: str = "", recursive: bool = True) -> list[str]:
+    def list_keys(self, path: str = "", recursive: bool = True, on_error=None) -> list[str]:
         """Key names under a path, and nothing else.
 
         ``list_files`` costs two extra API calls per object to fill in size and
         modified time. A caller that only wants to delete a prefix, or count
         what is under one, is paying three requests where it needs one — and a
         published area is thousands of small objects.
+
+        A path nothing was ever written under holds no keys. A folder that
+        cannot be listed raises: an empty answer would have a delete report
+        success and leave everything there (#1081). A caller that would rather
+        have what could be listed passes ``on_error``, called with the folder's
+        path and the exception; that folder is then left out.
         """
         keys = []
 
@@ -488,7 +511,10 @@ class Bucket:
             # an ordinary answer on a first run — not a failure worth logging.
             return keys
         except Exception as e:
+            if on_error is None:
+                raise
             logger.error("Failed to list keys in %s: %s", path, e)
+            on_error(path, e)
             return keys
 
         keys.extend(f"{path}/{name}" if path else name for name in filenames)
@@ -496,16 +522,33 @@ class Bucket:
         if recursive:
             for dir_name in dirs:
                 dir_path = f"{path}/{dir_name}" if path else dir_name
-                keys.extend(self.list_keys(dir_path, recursive=True))
+                keys.extend(self.list_keys(dir_path, recursive=True, on_error=on_error))
 
         return keys
 
-    def list_directories(self, path: str = "") -> list[str]:
+    def folder_size(self, path: str) -> int:
+        """The bytes every object under the folder ``path`` takes together.
+
+        On S3 the listing gives them, a thousand objects a request, where
+        ``list_files`` asks about each object.
+        """
+        if not self.is_s3:
+            return sum(entry.get("size") or 0 for entry in self.list_files(path, recursive=True))
+        pages = self.storage.connection.meta.client.get_paginator("list_objects_v2").paginate(
+            Bucket=self.storage.bucket_name, Prefix=f"{path.rstrip('/')}/"
+        )
+        return sum(entry["Size"] for page in pages for entry in page.get("Contents", []))
+
+    def list_directories(self, path: str = "", on_error=None) -> list[str]:
+        """The folders directly under a path. One that cannot be listed has none; ``on_error``, when given, is
+        called with its path and the exception."""
         try:
             dirs, _ = self.storage.listdir(path)
             return [f"{path}/{d}" if path else d for d in dirs]
         except Exception as e:
             logger.error("Failed to list directories in %s: %s", path, e)
+            if on_error and not isinstance(e, FileNotFoundError):
+                on_error(path, e)
             return []
 
     # ---- Presigned URLs (S3/MinIO only) -------------------------------------

@@ -54,7 +54,9 @@ or can be made to return another organisation's rows.
 
 **Ids stay bare.** (EDR's collection id is qualified by its catalog,
 `{catalog}.{collection}`, since a collection slug is unique only within one —
-[ADR-0045](0045-an-edr-collection-id-is-catalog-dot-collection.md). The
+[ADR-0045](0045-an-edr-collection-id-is-catalog-dot-collection.md); so is a
+STAC Collection's, `{catalog}/{collection}/{variable}` —
+[ADR-0072](0072-a-stac-collection-id-names-its-catalog.md). The
 organisation is still never in it.) `Catalog.slug` and `Collection.slug` go out unqualified and
 may collide across organisations — `forecast` is Kenya's on Kenya's host and
 Uganda's on Uganda's. The two roots never meet, so the collision is harmless, and
@@ -113,6 +115,12 @@ them to an organisation would buy nothing (PRD #265, story 26).
 - A STAC search naming a collection id that resolves to nothing now returns no
   items rather than every item in the root. The old fall-through answered
   "collection you may not see" with "here is everything", which reads as success.
+  Its other filters follow the same rule (#1082): item ids that name nothing find
+  nothing, and a `datetime`, `bbox` or `intersects` that cannot be read is a 400
+  naming it, never dropped. So are `filter` and `query`: the Filter and Query
+  extensions are not implemented, and Filter is no longer declared. A parameter
+  left blank asks for nothing. `sortby` and `fields`, of other extensions, are
+  ignored, since leaving them out widens nothing.
 - The portal template tags (`get_latest_catalogs`, `get_landing_stats`, …) take
   the template context so they can scope. A tag rendered without a request now
   raises instead of listing the instance.

@@ -523,6 +523,15 @@ def _harvest_mapping(request, feed, variable, frame):
     return variable_mapping_tab(request, _real(feed), variable, frame)
 
 
+def _has_mapping_tab(feed, variable):
+    """Whether what a Variable is read from is asked on a tab: a harvest's is. A vector is computed from two others (ADR
+    0048), so it has no Mapping tab — unless it was mapped by mistake before, to unmap it (#1077)."""
+    real = _real(feed)
+    if not _is_harvest(real):
+        return False
+    return not variable.is_vector or real.variable_mappings.filter(variable=variable).exists()
+
+
 CATALOG_TABS = [FeedTab("identity", _("Identity"), _catalog_identity)]
 COLLECTION_TABS = [
     FeedTab("source", _("Source"), _pull_source, applies=_has_source_link, first=True),
@@ -535,7 +544,7 @@ COLLECTION_TABS = [
     ),
 ]
 VARIABLE_TABS = [
-    FeedTab("mapping", _("Mapping"), _harvest_mapping, applies=lambda feed, variable: _is_harvest(_real(feed))),
+    FeedTab("mapping", _("Mapping"), _harvest_mapping, applies=_has_mapping_tab),
 ]
 
 
@@ -546,9 +555,8 @@ def download_access(request, kind, feed_pk):
     """The Download access of the feed's Catalog, Collections and Variables (ADR 0061 §3): set
     through the Download access page's own proposal, with its confirmation before anything
     becomes Restricted. For organisation admins only, as there."""
-    from django.core.exceptions import PermissionDenied
+    from django.core.exceptions import PermissionDenied, ValidationError
 
-    from georiva.downloads.access import effective_download_access
     from georiva.downloads.admin_views import SETTING_LABELS
     from georiva.downloads.datasets import KIND_LABELS, DatasetTree, InvalidChange, choices_for, kind_of, ref_of
 
@@ -578,13 +586,19 @@ def download_access(request, kind, feed_pk):
                 {
                     **settings_context(request, feed, DOWNLOAD_ACCESS, trail=[{"url": None, "label": _("Confirm")}]),
                     "rows": [{**row, "kind_label": KIND_LABELS[row["kind"]]} for row in change.summary()],
+                    "losing": change.vectors_lost(),
                     "setting_label": SETTING_LABELS[change.setting],
                     "node": ref,
                     "setting": setting,
                     "cancel_url": here,
                 },
             )
-        change.save()
+        try:
+            change.save()
+        except ValidationError as refused:
+            # Measured in propose(); this is a concurrent change that grew the policy since.
+            messages.error(request, " ".join(refused.messages))
+            return redirect(here)
         messages.success(
             request,
             _("Download access of %(name)s set to %(setting)s.")
@@ -593,7 +607,7 @@ def download_access(request, kind, feed_pk):
         return redirect(here)
 
     def row(node, depth):
-        effective = effective_download_access(node)
+        access = tree.access(node)
         return {
             "ref": ref_of(node),
             "name": node.name,
@@ -601,8 +615,9 @@ def download_access(request, kind, feed_pk):
             "depth": depth,
             "own": node.download_access or "inherit",
             "choices": [(choice, SETTING_LABELS[choice]) for choice in choices_for(node)],
-            "restricted": effective.is_restricted,
-            "source": effective.source.name if effective.source is not None and effective.source is not node else "",
+            "restricted": access.is_restricted,
+            "restricted_by": [part.name for part in access.restricted_by],
+            "source": access.source.name if access.source is not None and access.source is not node else "",
         }
 
     rows = [row(root, 0)]

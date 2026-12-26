@@ -70,6 +70,36 @@ def downstream(product) -> list:
     return [edges.products[pk] for pk in edges.downstream(product.pk)]
 
 
+def readers(product) -> list:
+    """:func:`downstream`, and the products whose draft only, not published yet, reads what ``product`` makes."""
+    from . import products
+
+    edges = _Edges(product.organisation)
+    reading = set(edges.downstream(product.pk))
+    for pk, other in edges.products.items():
+        if pk != product.pk and products.has_draft(other) and product in _makers(products.edited(other)):
+            reading.add(pk)
+    return [other for pk, other in edges.products.items() if pk in reading]
+
+
+def address_problem(product, changed) -> str:
+    """Why ``product`` cannot become ``changed`` — itself, with another address name or output catalog — or
+    ``""``. A product reading what it makes names it by both, and would be left reading nothing."""
+    from . import products
+
+    if (changed.slug, products.output_catalog(changed)) == (product.slug, products.output_catalog(product)):
+        return ""
+    found = readers(product)
+    if not found:
+        return ""
+    names = ", ".join(reader.name for reader in found)
+    verb = "reads" if len(found) == 1 else "read"
+    return (
+        f"{names} {verb} what {product.name} makes by its address name and catalog: they cannot change until "
+        f"{'it is' if len(found) == 1 else 'those are'} deleted or changed to read something else"
+    )
+
+
 # ---- the whole chain ----------------------------------------------------------------
 
 

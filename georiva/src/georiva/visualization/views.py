@@ -37,7 +37,9 @@ def item_preview(request, item_id):
     for asset in assets:
         # Its raster covers no more than its own grid, whatever else the item holds.
         asset.map_bounds = map_bounds(asset.extent)
-        asset.texture_url = titiler_encoded_preview_url(item, asset.variable) if asset.is_drawable else ""
+        # Titiler draws nothing for a variable switched off (#1080).
+        drawn = asset.is_drawable and asset.variable.is_active
+        asset.texture_url = titiler_encoded_preview_url(item, asset.variable, asset) if drawn else ""
         # Areas a product drew are drawn by MapLibre from the document (ADR 0066 §18): no tile server serves them.
         asset.geojson_url = (
             reverse("item_preview_geojson", args=[item.pk, asset.pk]) if asset.format == asset.Format.GEOJSON else ""

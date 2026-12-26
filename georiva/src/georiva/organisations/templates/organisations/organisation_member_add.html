@@ -1,0 +1,24 @@
+{% extends "organisations/organisation_member_form.html" %}
+{% load i18n %}
+{% comment %}
+    Adding a member: an exact email and a role first. An existing account joins
+    with that role; an email with no account opens the create form. No browsing or
+    searching other organisations' people (ADR 0057 §4).
+{% endcomment %}
+
+{% block form_intro %}
+    {% if creating %}
+        <input type="hidden" name="create" value="1">
+        {% if notice %}<p class="help-block help-info">{{ notice }}</p>{% endif %}
+        <p class="help-block help-info">
+            {% trans "There is no outgoing email: tell them their username and password yourself." %}
+        </p>
+    {% else %}
+        <p>
+            {% trans "Their exact email. If they already have an account, it becomes a member with this role straight away; if not, you create one next." %}
+        </p>
+        {% if error %}<p class="help-block help-critical">{{ error }}</p>{% endif %}
+    {% endif %}
+{% endblock %}
+
+{% block submit_label %}{% if creating %}{% trans "Create member" %}{% else %}{% trans "Continue" %}{% endif %}{% endblock %}

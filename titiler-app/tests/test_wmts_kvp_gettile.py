@@ -96,8 +96,9 @@ class TestTimeAndReftime:
 
 
 class TestStyle:
-    def test_empty_and_literal_default_style_resolve_to_the_default_alias(self, client, fake_redis, seed_cog):
-        seed_default(fake_redis, seed_cog)
+    def test_empty_and_literal_default_style_are_the_default_style(self, client, seed_cog, django_configs):
+        seed_cog()
+        django_configs[(ORG, CATALOG, COLLECTION, VARIABLE, None)] = (200, TILE_CONFIG)
 
         empty = client.get(f"/{ORG}/wmts", params=kvp(STYLE=""))
         literal = client.get(f"/{ORG}/wmts", params=kvp(STYLE="default"))
@@ -145,3 +146,47 @@ class TestStyle:
         assert exc.get("locator") is None
         text = exc.findtext("{http://www.opengis.net/ows/1.1}ExceptionText").lower()
         assert "layer" in text and "style" in text
+
+    def test_an_unknown_layer_asked_for_in_its_default_style_is_the_one_accused(self, client):
+        response = client.get(f"/{ORG}/wmts", params=kvp(LAYER="no:such:layer", STYLE="default"))
+
+        assert response.status_code == 404
+        assert exception_of(response).get("locator") == "LAYER"
+
+
+class TestAStyleNamedDefault:
+    """A style may have the slug ``default`` without being the default one (#1080).
+
+    The capabilities list it by that name, so every binding must draw it by that name.
+    """
+
+    ADDRESS = f"/{ORG}/{CATALOG}/{COLLECTION}/{VARIABLE}"
+
+    def seed(self, fake_redis, seed_cog):
+        seed_default(fake_redis, seed_cog)
+        named = dict(TILE_CONFIG, unit="named", colormap={str(i): [0, i, i, 255] for i in range(256)})
+        fake_redis.store[f"georiva:palette:{ORG}:{CATALOG}:{COLLECTION}:{VARIABLE}:default"] = json.dumps(named)
+
+    def test_kvp_draws_it_as_the_rest_route_does(self, client, fake_redis, seed_cog):
+        self.seed(fake_redis, seed_cog)
+
+        by_kvp = client.get(f"/{ORG}/wmts", params=kvp(STYLE="default"))
+        by_rest = client.get(
+            f"{self.ADDRESS}/tiles/WebMercatorQuad/0/0/0.png", params={"time": TIME, "style": "default"}
+        )
+        styleless = client.get(f"/{ORG}/wmts", params=kvp())
+
+        assert by_kvp.status_code == by_rest.status_code == 200
+        assert by_kvp.content == by_rest.content
+        assert by_kvp.content != styleless.content
+
+    def test_both_identify_bindings_read_it(self, client, fake_redis, seed_cog):
+        self.seed(fake_redis, seed_cog)
+        gfi = kvp(REQUEST="GetFeatureInfo", INFOFORMAT="application/json", I="128", J="128", STYLE="default")
+
+        by_kvp = client.get(f"/{ORG}/wmts", params=gfi)
+        by_rest = client.get(
+            f"{self.ADDRESS}/tiles/WebMercatorQuad/0/0/0/128/128.json", params={"time": TIME, "style": "default"}
+        )
+
+        assert by_kvp.json()["units"] == by_rest.json()["units"] == "named"

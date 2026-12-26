@@ -37,6 +37,13 @@ every step where both are held, and its values are computed from the two when it
    The vector itself is not mapped: it is no array of the store. A Variable the feed does map shows its array as it
    is and takes no transform, and the feed's form refuses to unmap an array a vector names.
 
+   _Amended (#1077): a part mapped to another array takes the vector along — its source names the new array — since a
+   vector's sources have no form (point 3). An array may be unmapped when the vectors over it are switched off, or
+   cannot be computed anyway because the store no longer offers one of their arrays. The feed remembers what an
+   unmapped Variable was read from (`last_read_from`), so mapped again to another array it takes the vector along
+   then, unless another Variable reads the old array by that time. A vector has no Mapping tab, and
+   the forms refuse to map one._
+
 3. **The collection editor offers the transform and its sources on a store collection's Variables**, which other
    harvested and derived collections still hide.
 
@@ -61,6 +68,11 @@ every step where both are held, and its values are computed from the two when it
    row, a run closes only when the vector holds every step both its parts are expected at, and a vector declared
    after its runs closed is completed on the next harvest, as a newly mapped Variable is (ADR 0044 §6). A vector over
    an array the feed does not map is left out of the harvest, with a warning.
+
+   _Amended (#1077): each part is expected by its own time statistic (ADR 0051), so a wind over two means is not
+   expected at a run's first step, whatever the vector itself is declared; and where the store holds one there all the
+   same, the wind gets no row at it, as the part gets none. The wizard gives a vector the time statistic
+   its parts share; over parts that differ it is `instant`._
 
 ### Reading it
 

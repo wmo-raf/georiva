@@ -25,6 +25,8 @@ from dataclasses import dataclass, field
 
 from django.utils.translation import gettext as _
 
+from georiva.geoprocessing.areas import CELLS
+
 from . import refs
 from . import run as workflow
 from .processes import Field, Group, Kind, ProcessEntry, process_registry
@@ -38,6 +40,9 @@ REDUCE_PREFIX = "reduce:"
 #: The product's argument saying how many periods each output reads (ADR 0066 §9); a step whose window is
 #: that many periods (``Field.LOOKBACK``) is bound to it.
 LOOKBACK = "lookback"
+#: The steps drawing areas and cleaning them up, and the clean-up's sizes: each changes nothing at 0.
+AREAS, CLEAN_UP = "contour_areas", "clean_polygons"
+CLEAN_UP_SIZES = ("close_km", "min_area_km2", "simplify_km")
 
 
 class NotAList(ValueError):
@@ -77,6 +82,13 @@ class Step:
     @property
     def loads(self) -> bool:
         return self.entry.accepts == Kind.NONE
+
+    def given_number(self, name: str | None, arguments: dict | None) -> bool:
+        """Whether its input ``name`` is a number, written in the step or in the product's ``arguments``,
+        where a dataset may be (``field - 273.15``)."""
+        if name is None or not self.entry.takes_number(name):
+            return False
+        return refs.number_of(self.arguments.get(name), arguments) is not None
 
     @property
     def label(self) -> str:
@@ -444,25 +456,39 @@ def numbers(steps: list[Step], prefix: str = "") -> dict[str, str]:
 GIVEN_PARAMETERS = frozenset({"range", "run", "window", "days", "period", LOOKBACK})
 
 
+def only_read(before: dict, graph: dict, arguments: dict, variants: dict) -> tuple[dict, dict]:
+    """``(arguments, variants)`` without what no step of ``graph`` reads any more: every variant, whose values
+    would each make the same output, with its values; and every argument a step of ``before`` read. What the
+    run mode gives stays."""
+    named = workflow.parameters_named(graph)
+    unread = (workflow.parameters_named(before) | set(variants)) - named
+    return (
+        {name: value for name, value in arguments.items() if name not in unread - GIVEN_PARAMETERS},
+        {name: becomes for name, becomes in variants.items() if name in named},
+    )
+
+
 def _missing(value) -> bool:
     return value is None or value == "" or value == []
 
 
 def _grid(variable):
-    """The grid of ``variable``'s latest Asset (``core.grids``): size, CRS and edges; ``None`` when it records none."""
+    """The grid ``variable``'s latest Asset is read on (``Grid.as_read``): size, CRS and edges; ``None`` when it
+    records none."""
     from georiva.core.grids import latest_asset
 
     latest = latest_asset(variable) if variable is not None else None
-    grid = latest.grid if latest is not None else None
-    if grid is None:
+    if latest is None or latest.grid is None:
         return None
+    grid = latest.grid.as_read
     return grid.width, grid.height, grid.crs, tuple(round(float(edge), 6) for edge in grid.bounds)
 
 
 def problems(steps: list[Step], *, arguments=None, variants=None, inputs=(), run_mode=None) -> list[Problem]:
     """What in ``steps`` will not run, each in words: a step without data, areas where a field is taken,
     a value not chosen, a window other than the lookback, a running total undone that is none, two fields
-    on different grids. ``inputs`` are the product's ``ProductInput``, saying what each load reads."""
+    on different grids. A number may stand where a dataset does (``field - 273.15``). ``inputs`` are the
+    product's ``ProductInput``, saying what each load reads."""
     arguments, variants = arguments or {}, variants or {}
     by_node = {entry.node_id: entry for entry in inputs}
     numbered = numbers(steps)
@@ -477,7 +503,7 @@ def problems(steps: list[Step], *, arguments=None, variants=None, inputs=(), run
         previous = None
         for step in held:
             label = step.label
-            if step.loads:
+            if step.loads or (previous is None and step.given_number(step.main_input, arguments)):
                 pass
             elif previous is None:
                 found.append(
@@ -518,7 +544,9 @@ def problems(steps: list[Step], *, arguments=None, variants=None, inputs=(), run
                         )
                     )
             if step.lane_input is not None:
-                if not step.lane:
+                if not step.lane and step.given_number(step.lane_input, arguments):
+                    pass
+                elif not step.lane:
                     found.append(
                         Problem(
                             _("%(label)s combines with a second dataset: add its steps, starting with Load dataset.")
@@ -532,6 +560,32 @@ def problems(steps: list[Step], *, arguments=None, variants=None, inputs=(), run
             previous = step
 
     check(steps)
+    return found
+
+
+def advice(steps: list[Step], arguments=None) -> list[Problem]:
+    """What a step does that may not be expected of it, in words. It refuses nothing, unlike :func:`problems`:
+    a clean-up whose sizes change areas drawn as whole cells may be just what is wanted."""
+
+    def given(step, name) -> list:
+        """The values of a step's argument, written in it or in the product's ``arguments``: one, or a variant's."""
+        value = step.arguments.get(name)
+        parameter = refs.parameter_of(value)
+        value = value if parameter is None else (arguments or {}).get(parameter)
+        return value if isinstance(value, list) else [value]
+
+    found, whole_cells = [], False
+    for step in steps:
+        found += advice(step.lane, arguments)
+        if step.process_id == AREAS:
+            whole_cells = CELLS in given(step, "outline")
+        elif step.process_id == CLEAN_UP and whole_cells and any(any(given(step, size)) for size in CLEAN_UP_SIZES):
+            message = _(
+                "These areas are whole cells. Closing gaps adds cells that are not at the level, and dropping small "
+                "parts or simplifying can lose the smallest areas, such as an alert of a single cell. Set them to 0 "
+                "to keep exactly the cells."
+            )
+            found.append(Problem(message, step.node_id))
     return found
 
 

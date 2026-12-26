@@ -13,13 +13,14 @@ does not fit about it in words, and whether it may move.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import UTC, datetime
 
 from django.urls import reverse
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy as _lazy
 
 from georiva.core.unit_utils import shown_unit
+from georiva.core.utils import utc_label
 from georiva.geoprocessing import slots
 from georiva.processing.products import PERIOD, band_label
 from georiva.processing.products.constants import RUN, WINDOW
@@ -56,6 +57,8 @@ class StepCard:
     #: Its variants' values, in words.
     variant_text: str = ""
     problems: list = field(default_factory=list)
+    #: What it does that may not be expected, in words: said, refusing nothing.
+    advice: list = field(default_factory=list)
     can_up: bool = False
     can_down: bool = False
     #: It combines with a second dataset: its lane may be added to, from its first step when it needs one.
@@ -94,13 +97,16 @@ def _description(node: dict) -> str:
 
 
 def _instant(value) -> str:
+    """A time in words: a day where it is one's start, as a range of days is written."""
     try:
         moment = datetime.fromisoformat(str(value).replace("Z", "+00:00"))
     except ValueError:
         return str(value)
+    if moment.tzinfo is not None:
+        moment = moment.astimezone(UTC)
     if (moment.hour, moment.minute, moment.second) == (0, 0, 0):
         return moment.strftime("%Y-%m-%d")
-    return moment.strftime("%Y-%m-%d %H:%M")
+    return utc_label(moment)
 
 
 def text(value, numbers: dict) -> str:
@@ -254,22 +260,32 @@ def _parameter_note(parameter: str, argument: str) -> str:
     return _("the product's %(name)s") % {"name": parameter.replace("_", " ")}
 
 
-def list_cards(steps, arguments: dict | None, inputs=(), *, form=None, problems=()) -> list[StepCard]:
+def list_cards(steps, arguments: dict | None, inputs=(), *, form=None, problems=(), advice=()) -> list[StepCard]:
     """The cards of ``steps``, a list (``step_list.parse``) being changed: each with its fields from
-    ``form`` (a ``StepsForm``), its ``problems`` in words, and whether it may move up or down."""
+    ``form`` (a ``StepsForm``), its ``problems`` and ``advice`` in words, and whether it may move up or down."""
     numbers = step_list.numbers(steps)
     by_node = {entry.node_id: entry for entry in inputs}
     arguments = arguments or {}
-    about = {}
-    for problem in problems:
-        about.setdefault(problem.node_id, []).append(problem.message)
+
+    def by_step(said) -> dict:
+        about = {}
+        for one in said:
+            about.setdefault(one.node_id, []).append(one.message)
+        return about
+
+    unfit, advised = by_step(problems), by_step(advice)
 
     def cards(held) -> list[StepCard]:
         found = []
         for i, step in enumerate(held):
             answered = form.answers.get(step.node_id, set()) if form is not None else set()
             # Another step's output is said by the list itself; a reduction's callback by its label.
-            leave_out = set(answered) | set(step.entry.step_inputs) | {"reducer", "dimension"}
+            # A number standing where a dataset may is shown: no other step says it.
+            by_steps = {name for name in step.entry.step_inputs if not step.given_number(name, arguments)}
+            leave_out = set(answered) | by_steps | {"reducer", "dimension"}
+            combines = step.lane_input is not None and (
+                bool(step.lane) or not step.given_number(step.lane_input, arguments)
+            )
             loads_first = bool(held) and held[0].loads
             found.append(
                 StepCard(
@@ -287,11 +303,12 @@ def list_cards(steps, arguments: dict | None, inputs=(), *, form=None, problems=
                     variant_text="; ".join(text(v, numbers) for v in form.variant_values(step.node_id))
                     if form is not None
                     else "",
-                    problems=about.get(step.node_id, []),
+                    problems=unfit.get(step.node_id, []),
+                    advice=advised.get(step.node_id, []),
                     can_up=i > 0 and not step.loads and not (i == 1 and loads_first),
                     can_down=i < len(held) - 1 and not step.loads,
-                    combines=step.lane_input is not None,
-                    lane_needs_data=step.lane_input is not None and not (step.lane and step.lane[0].loads),
+                    combines=combines,
+                    lane_needs_data=combines and not (step.lane and step.lane[0].loads),
                 )
             )
         return found

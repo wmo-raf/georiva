@@ -171,6 +171,35 @@ class ContourAreasTests(SimpleTestCase):
         self.assertGreater(level_100["area_km2"], 0)
         self.assertGreaterEqual(level_100["max"], 100)
 
+    def test_a_level_that_is_the_highest_class_has_its_area(self):
+        classes = np.zeros((20, 20))
+        classes[5:10, 5:10] = 3
+        summary = areas.contour_areas(field(classes, units="1"), levels=[3]).summary()
+        self.assertFalse(summary["empty"])
+        self.assertEqual((summary["levels"][0]["polygons"], summary["levels"][0]["max"]), (1, 3.0))
+
+    def test_whole_cells_are_drawn_when_asked_for(self):
+        classes = np.full((20, 20), 2.0)
+        classes[5:8, 5:8] = classes[15, 15] = 3
+        drawn = areas.contour_areas(field(classes, units="1"), levels=[3], outline="cells")
+        self.assertAlmostEqual(drawn.levels[0].shape.area / 0.05**2, 10, places=5)
+        level = drawn.summary()["levels"][0]
+        self.assertEqual((level["polygons"], level["max"], level["min"]), (2, 3.0, 3.0))
+
+    def test_the_outline_is_smooth_unless_asked_otherwise(self):
+        data = field(disc(30.5, 0.5, 0.4, 120))
+        unsaid = areas.contour_areas(data, levels=[50]).feature_collection()
+        self.assertEqual(unsaid, areas.contour_areas(data, levels=[50], outline="smooth").feature_collection())
+        self.assertNotEqual(unsaid, areas.contour_areas(data, levels=[50], outline="cells").feature_collection())
+
+    def test_an_outline_it_does_not_know_is_refused(self):
+        with self.assertRaisesMessage(ValueError, "The outline is"):
+            areas.contour_areas(field(np.zeros((20, 20))), levels=[1], outline="round")
+
+    def test_products_made_before_the_outline_was_a_choice_are_not_rebuilt(self):
+        """What it computes without the argument is unchanged, so its version is too: a version is in every digest."""
+        self.assertEqual(process_registry.get("contour_areas").version, "2")
+
     def test_nothing_above_any_level_is_empty(self):
         summary = areas.contour_areas(field(np.zeros((20, 20))), levels=[30, 50], direction="above").summary()
         self.assertTrue(summary["empty"])
@@ -213,6 +242,16 @@ class CleanPolygonsTests(SimpleTestCase):
         geometry = shape(cleaned.feature_collection()["features"][0]["geometry"])
         self.assertEqual(len(geometry.geoms), 1)
         self.assertEqual(len(geometry.geoms[0].interiors), 0)
+
+    def test_gaps_narrower_than_the_kilometres_given_are_closed_and_no_wider_ones(self):
+        blocks = np.zeros((20, 20))
+        blocks[5:15, 2:8] = blocks[5:15, 10:16] = 100.0
+        raw = areas.contour_areas(field(blocks), levels=[100])
+        # Drawn at the outer cells' centres, three cells of 5.56 km apart.
+        for close_km, polygons in ((10, 2), (16, 2), (18, 1)):
+            with self.subTest(close_km=close_km):
+                cleaned = areas.clean_polygons(self.run_context(), raw, close_km=close_km)
+                self.assertEqual(cleaned.summary()["levels"][0]["polygons"], polygons)
 
     def test_clipped_to_the_boundary_of_the_run(self):
         raw = areas.contour_areas(field(disc(30.5, 0.5, 0.4, 100)), levels=[50], direction="above")

@@ -11,7 +11,7 @@ from georiva.core.models import Catalog, Collection, Unit, Variable
 from georiva.core.time_statistic import Declared
 from georiva.ingestion.derived_variables import primary_source_name
 from georiva.ingestion.models import PushFeed
-from georiva.ingestion.upload_wizard_views import SAMPLE_MAX_BYTES, _thinned, provision_variables
+from georiva.ingestion.upload_wizard_views import SAMPLE_MAX_BYTES, _thinned, provision_collections, provision_variables
 from georiva.organisations.testing import dial_org, join_org, make_organisation, org_host
 
 User = get_user_model()
@@ -315,6 +315,18 @@ class UploadSampleAjaxTests(TestCase):
         var = self._post_sample(self._mock_plugin(units="kelvin")).json()["variables"][0]
         self.assertEqual(var["unit_id"], unit.pk)
 
+    def test_a_unit_with_a_factor_is_not_matched_to_the_unit_without_it(self):
+        # "0.1 mm" is not mm: a raw 50 is 5 mm (#1079, bug 7).
+        var = self._post_sample(self._mock_plugin(units="0.1 mm")).json()["variables"][0]
+        self.assertIsNone(var["unit_id"])
+        self.assertTrue(var["can_create"])
+
+    def test_a_unit_whose_case_is_its_size_is_not_matched_to_another(self):
+        # Mm is a megametre; the seeded mm is a millimetre.
+        var = self._post_sample(self._mock_plugin(units="Mm")).json()["variables"][0]
+        self.assertIsNone(var["unit_id"])
+        self.assertTrue(var["can_create"])
+
     def test_unmatched_valid_unit_is_creatable(self):
         # 'mph' is pint-valid but not among the seeded units
         var = self._post_sample(self._mock_plugin(units="mph")).json()["variables"][0]
@@ -586,6 +598,28 @@ class Step4CollectionsTests(TestCase):
             },
         )
         self.assertRedirects(response, STEP5_URL, fetch_redirect_response=False)
+
+    def test_step4_asks_for_each_collections_time_resolution(self):
+        """Without one a collection that is no forecast can keep no timeseries store (#1081)."""
+        self.assertContains(self.client.get(STEP4_URL), '<option value="dekadal">Dekadal</option>', html=True)
+
+        collections = [{"name": "Rain", "slug": "rain", "time_resolution": "daily"}]
+        response = self.client.post(
+            STEP4_URL,
+            {"collections_json": json.dumps(collections), "assignments_json": json.dumps([_assignment()])},
+        )
+
+        self.assertRedirects(response, STEP5_URL, fetch_redirect_response=False)
+        self.assertContains(self.client.get(STEP5_URL), "Daily")
+
+    def test_step4_a_time_resolution_that_is_not_a_choice_is_refused(self):
+        collections = [{"name": "Rain", "slug": "rain", "time_resolution": "fortnightly"}]
+        response = self.client.post(
+            STEP4_URL,
+            {"collections_json": json.dumps(collections), "assignments_json": json.dumps([_assignment()])},
+        )
+
+        self.assertContains(response, "Choose a time resolution from the list for collection")
 
     def test_step4_empty_collection_name_rerenders(self):
         collections = [{"name": "", "slug": ""}]
@@ -1023,6 +1057,49 @@ class ProvisionTests(TestCase):
         self.assertEqual(var.slug, "2t")
         self.assertEqual(var.collection, collection)
         self.assertEqual(var.name, "2m temperature")
+
+    def test_provision_gives_a_collection_its_time_resolution(self):
+        session = _full_session()
+        session["collections"][0]["time_resolution"] = "daily"
+        _seed_session(self.client, session)
+
+        self.client.post(PROVISION_URL)
+
+        self.assertEqual(Collection.objects.get().time_resolution, "daily")
+
+    def test_provision_fills_a_blank_time_resolution_and_never_changes_one(self):
+        catalog = _make_catalog("held", "grib2")
+        blank = _make_collection(catalog, "blank")
+        hourly = _make_collection(catalog, "hourly")
+        Collection.objects.filter(pk=hourly.pk).update(time_resolution="hourly")
+
+        provision_collections(
+            catalog,
+            [
+                {"name": "blank", "slug": "blank", "time_resolution": "daily"},
+                {"name": "hourly", "slug": "hourly", "time_resolution": "daily"},
+            ],
+        )
+
+        blank.refresh_from_db()
+        hourly.refresh_from_db()
+        self.assertEqual((blank.time_resolution, hourly.time_resolution), ("daily", "hourly"))
+
+    def test_provision_keeps_a_time_resolution_set_while_it_ran(self):
+        catalog = _make_catalog("held", "grib2")
+        collection = _make_collection(catalog, "blank")
+        get_or_create = Collection.objects.get_or_create
+
+        def beaten(**kwargs):
+            found = get_or_create(**kwargs)
+            Collection.objects.filter(pk=collection.pk).update(time_resolution="hourly")
+            return found
+
+        with patch.object(type(Collection.objects), "get_or_create", side_effect=beaten):
+            found = provision_collections(catalog, [{"name": "blank", "slug": "blank", "time_resolution": "daily"}])
+
+        collection.refresh_from_db()
+        self.assertEqual((collection.time_resolution, found[0].time_resolution), ("hourly", "hourly"))
 
     def _provision_two_of_one_slug(self, *names):
         session = _full_session()

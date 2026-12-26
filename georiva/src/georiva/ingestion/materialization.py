@@ -29,8 +29,9 @@ from django.db import transaction
 from wagtail import hooks
 
 from georiva.core import grids
+from georiva.core.machine_plane import data_versions
 from georiva.core.models import Asset, Item
-from georiva.core.storage import storage
+from georiva.core.storage import Bucket, storage
 from georiva.core.storage.asset_deletion import drop_unrecorded
 from georiva.geoprocessing.placement import turned, wgs84_extent
 from georiva.ingestion.asset_writer import FROM_DTYPE, AssetWriter
@@ -204,6 +205,9 @@ class AssetMaterializer:
         height, width = data.shape[-2:]
         bands = data.shape[0] if data.ndim == 3 else 1
         path = self.cog_path(item, variable, timestamp)
+        # From just before the bytes change until the row that records them commits, the tile server has no
+        # version of this data to go by (#1080).
+        rewrite = data_versions.Rewrite(item, variable)
         try:
             stored, receipt = self.writer.write_cog(
                 data,
@@ -212,8 +216,11 @@ class AssetMaterializer:
                 crs,
                 nodata=nodata,
                 overview_resampling="nearest" if variable.holds_direction else "average",
+                before_put=rewrite.begin,
             )
         except Exception as e:
+            if Bucket.surely_not_put(e):
+                rewrite.nothing_was_stored()
             logger.error("COG save failed for %s: %s", variable.slug, e)
             raise
         return WrittenCog(

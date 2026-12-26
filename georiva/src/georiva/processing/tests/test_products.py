@@ -91,6 +91,7 @@ class PublishTests(ProductTestCase):
 
     def test_a_product_calling_an_unknown_process_is_not_published(self):
         self.product.graph = reduce_over_t("median", units="degC")
+        self.product.save()
         with self.assertRaisesMessage(ValidationError, "median"):
             products.publish(self.product)
 
@@ -99,6 +100,7 @@ class PublishTests(ProductTestCase):
         catalog = Catalog.objects.create(organisation=uganda, name="Models", slug="models", file_format="geotiff")
         publish_daily(self.materializer, catalog, "closed", visibility=Collection.Visibility.PRIVATE)
         self.product.graph = reduce_over_t(collection_id="uganda/models/closed", units="degC")
+        self.product.save()
 
         with self.assertRaisesMessage(ValidationError, "uganda/models/closed"):
             products.publish(self.product)
@@ -108,17 +110,20 @@ class PublishTests(ProductTestCase):
         catalog = Catalog.objects.create(organisation=uganda, name="Models", slug="models", file_format="geotiff")
         publish_daily(self.materializer, catalog, "open", visibility=Collection.Visibility.PUBLIC)
         self.product.graph = reduce_over_t(collection_id="uganda/models/open", units="degC")
+        self.product.save()
 
         with self.assertRaisesMessage(ValidationError, "catalog"):
             products.publish(self.product)
 
     def test_a_load_naming_no_unit_is_not_published(self):
         self.product.graph = reduce_over_t()
+        self.product.save()
         with self.assertRaisesMessage(ValidationError, "unit"):
             products.publish(self.product)
 
     def test_a_fixed_product_names_its_range(self):
         self.product.arguments = {}
+        self.product.save()
         with self.assertRaisesMessage(ValidationError, "range"):
             products.publish(self.product)
 

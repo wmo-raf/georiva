@@ -31,6 +31,7 @@ from rest_framework import serializers
 from georiva.core.machine_plane.render_contract import render_contract
 from georiva.core.models import Collection, Item, Variable
 from georiva.core.utils import get_base_stac_api_url, get_full_url_by_request
+from georiva.stac.ids import stac_collection_id
 
 from .ids import edr_collection_href, edr_collection_id
 
@@ -381,12 +382,6 @@ class EDRCollectionSerializer(serializers.Serializer, EDRBaseURLMixin):
                 "type": "application/json",
                 "title": "All EDR collections",
             },
-            {
-                "rel": "canonical",
-                "href": f"{stac_base_url}collections/{catalog.slug}/{collection.slug}/",
-                "type": "application/json",
-                "title": "STAC Collection",
-            },
         ]
 
         if has_reference_time:
@@ -403,6 +398,19 @@ class EDRCollectionSerializer(serializers.Serializer, EDRBaseURLMixin):
                     "title": f"{collection.name} model runs",
                 }
             )
+
+        # STAC has a Collection for each Variable, so none is this one's `canonical`, which holds all it does.
+        links += [
+            {
+                "rel": "related",
+                "href": f"{stac_base_url}collections/{stac_collection_id(variable)}/",
+                "type": "application/json",
+                "title": f"{variable.name} as a STAC Collection",
+            }
+            for variable in collection.variables.filter(is_active=True)
+            .select_related("collection__catalog")
+            .order_by(*Variable.display_order())
+        ]
 
         if catalog.license and catalog.provider_url:
             links.append(
@@ -435,7 +443,7 @@ class EDRCollectionSerializer(serializers.Serializer, EDRBaseURLMixin):
             "catalog_name": catalog.name,
             "collection_slug": collection.slug,
             "time_resolution": collection.time_resolution or None,
-            "item_count": collection.item_count,
+            "item_count": collection.items.count(),
             "is_forecast": collection.is_forecast,
             "has_reference_time": has_reference_time,
             "crs": collection.crs,
@@ -469,8 +477,9 @@ class EDRCollectionSummarySerializer(serializers.Serializer, EDRBaseURLMixin):
     Omits temporal.values, runs, and parameter palette details to keep
     the list response fast — clients fetch the full detail when needed.
 
-    Expects the queryset to be annotated with has_reference_time by the view
-    (see EDRCollectionListView). Falls back to is_forecast if not annotated.
+    Expects the queryset to be annotated by the view (see EDRCollectionListView)
+    with has_reference_time, falling back to is_forecast if it is not, and with
+    item_count (``with_item_count``).
     """
 
     def to_representation(self, collection: Collection):

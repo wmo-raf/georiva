@@ -43,6 +43,10 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
 
    Only org admins and the instance admin create, change or revoke grants. Members can see them.
 
+   _An end date is a day in the time zone of the admin who typed it, stored as the first instant after it. Pages show that
+   day, or the exact time with its zone when the reader's own day ends at another moment. A window is of data, so its days
+   are UTC days ([#1083](https://github.com/wmo-raf/georiva/issues/1083))._
+
 3. **A grant also confers visibility.** Holding a grant on anything in a `private` collection lets the holder
    see that collection, on every plane `visible_to()` serves, the Tile gateway included. It does not let them
    see the Organisation's other `private` collections or open its admin. This amends ADR 0014: `private` now
@@ -58,6 +62,27 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    grants to them: setting a password it knows would let it sign in as them and take what others granted. The
    account is how they prove identity: a browser session or one of their own `grv_` keys, never a shareable
    token, so every download is traceable to a person and revoking one person cuts off no-one else.
+
+   _One account per person holds in every form that makes an account or changes its email
+   ([#1083](https://github.com/wmo-raf/georiva/issues/1083)): an email another account has, whatever its case, is
+   refused by Add member, Wagtail's Users and Account pages and Django's admin. All of them run `User.clean`, which
+   `accounts/emails.py` wraps at startup (`refuse_taken_emails`). It is not a rule of the database, which has no
+   unique constraint on the email: `createsuperuser`, code that saves without `clean`, and two accounts created at the
+   same moment can still make a duplicate. Two active accounts with one email can be granted to by nobody. An org
+   admin adds a member as they add a data user, by exact email first: an existing account joins with the chosen role,
+   and otherwise one is created. That page says of an account only whether the address has one, and only org admins
+   can ask. The Account page, which every member reaches, refuses without giving the reason. An email whose only
+   account is deactivated, or that several share, is refused by Add member and the Download access page alike, which
+   say to ask the instance admin and not which of the two it is._
+
+   _So an organisation can make another organisation's data user its member, by their email alone. From then on the
+   organisation that created the account can no longer set its password or revoke its API keys: someone who belongs to
+   an organisation is looked after by that organisation's admins (`downloads/granting.py`). What it granted them it can still
+   revoke ([#1083](https://github.com/wmo-raf/georiva/issues/1083))._
+
+   _A data user who becomes a member keeps their grants and groups, which apply again if the membership ends. Their page
+   still opens from a group or a grant, though the Data users tab no longer lists them, so an admin can see these and
+   take them away. The page that ends a membership lists what will apply again. A member is not added to a group ([#1083](https://github.com/wmo-raf/georiva/issues/1083))._
 
 5. **The gate is a redirect, not a stream.** A restricted asset's `href`, and every download button for it,
    point at a GeoRiva download URL. That is a DRF view, so it accepts a session or an API key. It decides
@@ -86,6 +111,9 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    anonymous together. A second download within the hour shows only in the count. `HEAD` is logged as `GET` is: GDAL can
    read a file having sent the gate nothing else._
 
+   _A row whose account or key was deleted says so, rather than reading as an anonymous browser. A row from before callers
+   were recorded, with neither left, says it could be either ([#1083](https://github.com/wmo-raf/georiva/issues/1083))._
+
 6. **Files stay where they are; the bucket policy changes.** The `georiva-assets` anonymous-read policy denies
    the key prefix of every restricted collection and variable (`{org}/{catalog}/{collection}/` and
    `…/{variable}/`). Switching a node's setting is a policy rewrite: instant, no copying, and Titiler's storage
@@ -109,6 +137,10 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    collections it holds, to spare the policy's size limit. Making a catalog active again can therefore grow the
    policy; a change either way that would push it past its ceiling is refused on the Active field. This
    decision covers collections and catalogs: an inactive *variable* in an active collection is not denied._
+
+   _Several nodes set at once are one change of the policy: it is measured once, for how it would end, and rewritten
+   once. Measured one node at a time, opening a Restricted collection and the Restricted variables in it could be
+   refused for a state in between ([#1083](https://github.com/wmo-raf/georiva/issues/1083))._
 
    _The policy is one document for the whole instance, so its writers (a change's rewrite, container start) take
    turns: each holds one database lock from reading the settings until its put has ended, so the newest settings are the
@@ -146,6 +178,13 @@ humanitarian agency under an agreement. GeoRiva had no way to say this:
    - **Access groups**.
    - **All grants**.
    - **Download log**.
+
+   _A vector whose u or v is Restricted is shown Restricted wherever a node's access is shown to be changed (the tree,
+   its "restricted only" filter, the detail pane, a feed's Download access step), naming the u or v that restricts it,
+   and the pane says that whoever takes its files needs access to those too. The confirmation gives a vector restricted
+   this way a row of its own when nothing selected holds it. It also names the grants that reach a vector but not the u or v
+   becoming Restricted, which stop being enough, even for a vector that was Restricted already
+   ([#1083](https://github.com/wmo-raf/georiva/issues/1083))._
 
    Before anything is restricted, a confirmation lists what it affects: file counts, direct links that will stop
    working, and grants already in place. Catalog and Collection edit pages get an **Access** tab that summarises

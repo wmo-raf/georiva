@@ -10,6 +10,7 @@ import dataclasses
 from contextlib import contextmanager
 from unittest import mock
 
+from georiva.core.models import Item
 from georiva.ingestion.models import RunIngestion
 from georiva.processing import products
 from georiva.processing.models import DerivationAttemptFinished, DerivationRun
@@ -94,8 +95,10 @@ class PerArrivalTests(FollowsProcessVersions, ArrivalTestCase):
         from .workflow_data import arrive
 
         super().setUp()
+        # Two years of dekads, to run few units: the sweep makes each period that has no output.
+        Item.objects.filter(collection=self.rainfall, time__year__lt=2020).delete()
         self.make_normal()
-        products.publish(self.anomaly)
+        products.start(self.anomaly)
         arrive(self.materializer, self.rainfall, self.precip)
         self.product = self.anomaly
         self.product.refresh_from_db()
@@ -114,5 +117,5 @@ class PerArrivalTests(FollowsProcessVersions, ArrivalTestCase):
             arrive(self.materializer, self.rainfall, self.precip, datetime(2022, 6, 1, tzinfo=UTC))
             self.product.refresh_from_db()
             self.assertEqual(self.product.published_digest, self.product.digest())
-        # The two outputs already made, made again, and the two of the period that arrived.
-        self.assertEqual(made(self.product), before + 4)
+        # Every output already made, once, made again, and the two of the period that arrived.
+        self.assertEqual(made(self.product), before + before + 2)
