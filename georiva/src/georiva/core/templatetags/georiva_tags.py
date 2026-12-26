@@ -3,7 +3,7 @@ from urllib.parse import urlencode
 
 from django import template
 from django.conf import settings
-from django.db.models import F, Max
+from django.db.models import F, Max, Q
 
 from georiva import __version__
 from georiva.core.models import Catalog, Collection, Item
@@ -38,8 +38,9 @@ def org_catalogs(context):
 
 
 def org_collections(context):
-    """The active collections of the organisation this portal serves."""
-    return scoped_queryset(require_request(context), Collection.objects.filter(is_active=True))
+    """The collections of the organisation this portal serves that this visitor may see."""
+    request = require_request(context)
+    return scoped_queryset(request, Collection.objects.visible_to(request))
 
 
 @register.simple_tag(takes_context=True)
@@ -108,13 +109,29 @@ def get_latest_collections(context, limit=6):
 
 @register.simple_tag(takes_context=True)
 def get_latest_catalogs(context, limit=6):
-    """Active catalogs ordered by most recently updated item across their collections, empty ones last."""
+    """Active catalogs ordered by most recently updated item, empty ones last.
+
+    Only the collections this visitor may see count towards the order: one moved up by a hidden collection
+    would say that something they cannot see has new data.
+    """
+    seen = Q(collections__in=org_collections(context))
     return (
         org_catalogs(context)
         .prefetch_related("topics")
-        .annotate(latest_updated=Max("collections__time_end"))
+        .annotate(latest_updated=Max("collections__time_end", filter=seen))
         .order_by(F("latest_updated").desc(nulls_last=True), "name")[:limit]
     )
+
+
+@register.simple_tag(takes_context=True)
+def get_featured_catalogs(context, page):
+    """The home page's featured catalogs that this portal has a page for.
+
+    An editor's choice outlives its catalog being deactivated, and nothing keeps it to this organisation's
+    catalogs; either way the card would lead to a 404.
+    """
+    has_page = set(org_catalogs(context).values_list("pk", flat=True))
+    return [featured for featured in page.featured_catalogs.all() if featured.catalog_id in has_page]
 
 
 @register.simple_tag(takes_context=True)
@@ -135,15 +152,15 @@ def get_landing_stats(context):
     Called once per page render — cheap queries.
 
     Counts this organisation's holdings: a portal that boasts the instance's
-    totals is quoting its neighbours' numbers.
+    totals is quoting its neighbours' numbers. Collections are counted, and
+    dated, only where this visitor may see them.
     """
-    latest_item = (
-        scoped_queryset(require_request(context), Item.objects.all()).order_by("-created").values("created").first()
-    )
+    collections = org_collections(context)
+    latest_item = Item.objects.filter(collection__in=collections).order_by("-created").values("created").first()
 
     return {
         "catalog_count": org_catalogs(context).count(),
-        "collection_count": org_collections(context).count(),
+        "collection_count": collections.count(),
         "last_updated": latest_item["created"] if latest_item else None,
     }
 

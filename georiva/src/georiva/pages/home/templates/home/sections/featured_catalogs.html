@@ -1,6 +1,9 @@
 {% load georiva_tags i18n %}
 
-{% if page.featured_catalogs.all %}
+{% datasets_index_url as datasets_url %}
+{% get_featured_catalogs page as featured_catalogs %}
+
+{% if featured_catalogs %}
     <section class="gr-section gr-section--alt">
         <div class="gr-container">
 
@@ -14,10 +17,10 @@
                 </a>
             </div>
             <div class="gr-catalog-grid">
-                {% for featured in page.featured_catalogs.all %}
+                {% for featured in featured_catalogs %}
                     {% with catalog=featured.catalog %}
                         {% get_catalog_icon catalog.file_format as icon_class %}
-                        <a href="/datasets/{{ catalog.slug }}/"
+                        <a href="{{ datasets_url }}{{ catalog.slug }}/"
                            class="gr-catalog-card gr-animate gr-animate-{{ forloop.counter }}">
                             <div class="gr-catalog-card-header">
                                 <div class="gr-catalog-icon">

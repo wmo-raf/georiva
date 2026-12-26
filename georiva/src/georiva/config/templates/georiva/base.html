@@ -48,11 +48,6 @@
         </style>
     {% endif %}
 
-    {# Pass STAC base URL to JS #}
-    <script>
-        window.GEORIVA_STAC_URL = "/api/stac";
-    </script>
-
     {% block extra_css %}{% endblock %}
 </head>
 <body>
@@ -69,7 +64,7 @@
     {% include 'georiva/partials/footer.html' %}
 {% endblock %}
 
-{# GeoRiva JS — burger menu, stats, filtering #}
+{# GeoRiva JS — burger menu, filtering #}
 <script src="{% static 'js/georiva.js' %}"></script>
 
 {% block extra_js %}{% endblock %}
