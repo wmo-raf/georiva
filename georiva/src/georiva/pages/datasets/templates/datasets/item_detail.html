@@ -361,11 +361,17 @@
                 </div>
             </div>
             <div class="gr-timeseries-run" id="grTsRunCharted" hidden></div>
+            {# Shown when the whole series was more than one request may read, and the chart is part of it (#1084). #}
+            <div class="gr-timeseries-run" id="grTsPeriod" hidden>
+                {% trans "The full series is too long to chart at once. Showing the period nearest this item:" %}
+                <span id="grTsPeriodDates"></span>
+            </div>
             <div class="gr-timeseries-loading" id="grTsLoading" style="display:none">
                 <div class="gr-map-spinner"></div>
                 <span>Loading timeseries…</span>
             </div>
             <div id="grTsChart" class="gr-timeseries-chart"></div>
+            <div class="gr-timeseries-error" id="grTsEmpty" style="display:none">{% trans "No values at this point." %}</div>
             <div class="gr-timeseries-error" id="grTsError" style="display:none">
                 <i class="bi bi-exclamation-triangle"></i>
                 <span id="grTsErrorMsg">Failed to load timeseries data.</span>
