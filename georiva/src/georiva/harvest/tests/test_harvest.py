@@ -225,6 +225,49 @@ class UnreadableProjectionTests(HarvestFeedMixin, TestCase):
         self.assertEqual(Asset.objects.count(), 4)
 
 
+class ExtentPastThePolesTests(HarvestFeedMixin, TestCase):
+    """An Upstream that describes a global grid by its cell edges, half a cell past the poles (#1084)."""
+
+    PAST = [-180.125, -90.125, 179.875, 90.125]
+    WITHIN = [-180.125, -90.0, 179.875, 90.0]
+
+    def setUp(self):
+        super().setUp()
+        self.map_variable("rainfall")
+
+    def _harvest(self, *bboxes):
+        features = [
+            {**feature(f"day{n}", f"2026-03-0{n}T00:00:00Z", rainfall={"href": rain_href(n)}), "bbox": bbox}
+            for n, bbox in enumerate(bboxes, 1)
+        ]
+        described = {"id": "chirps-daily", "extent": {"spatial": {"bbox": [self.PAST]}}}
+        root = {
+            "conformsTo": ["https://api.stacspec.org/v1.0.0/core"],
+            "links": [{"rel": "data", "href": "collections"}],
+        }
+        pages = {
+            UPSTREAM_URL: root,
+            f"{UPSTREAM_URL}/collections": {"collections": [described]},
+            f"{UPSTREAM_URL}/collections/chirps-daily/items": {"features": features},
+        }
+        self.upstream = StacApiClient(UPSTREAM_URL, session=_Session(pages))
+        with patch.object(self.upstream, "resolve_host", lambda host: ["93.184.216.34"]):
+            self.harvest()
+
+    def test_an_items_area_is_stored_up_to_them(self):
+        self._harvest(self.PAST)
+        self.assertEqual(Item.objects.get().bounds, self.WITHIN)
+        self.assertEqual(Collection.objects.get().bounds, self.WITHIN)
+
+    def test_a_collections_own_area_is_too_while_it_holds_nothing(self):
+        self._harvest()
+        self.assertEqual(Collection.objects.get().bounds, self.WITHIN)
+
+    def test_an_area_that_is_in_no_degrees_is_not_stored(self):
+        self._harvest([200000.0, -600000.0, 700000.0, 500000.0])
+        self.assertIsNone(Item.objects.get().bounds)
+
+
 class HarvestWindowTests(HarvestFeedMixin, TestCase):
     def setUp(self):
         super().setUp()

@@ -84,7 +84,9 @@ never copied.**
    The upstream's area is a placeholder for the collection's: it is written only where none is recorded, and the first
    time an item goes, or moves in from an edge of the recorded area, the area of the items that remain takes its place (#1074). It says what is here, not all the
    upstream holds. It stays while no item here has a bbox of its own, and an emptied collection gets it again at the
-   next harvest.
+   next harvest. *Since #1084* an area the upstream states, a collection's or an item's, is stored cut at the poles: a
+   global grid described by its cell edges reaches half a cell past them, where a map refuses to be placed. Its
+   longitudes stay as stated, and one whose latitudes are no degrees counts as none.
 
 7. **Jurisdiction is explicit: mine, and still remote.** Every harvested row carries durable provenance naming the
    feed that created it, set at creation. The mirror may delete or rewrite exactly the assets that (a) bear its own

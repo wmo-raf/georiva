@@ -42,7 +42,7 @@ from georiva.core.values.store import (
     unpacked,
     why_array_misplaced,
 )
-from georiva.geoprocessing.placement import is_lon_lat
+from georiva.geoprocessing.placement import is_lon_lat, within_poles
 
 logger = logging.getLogger(__name__)
 
@@ -484,13 +484,19 @@ def _number(value) -> float | None:
 
 
 def _flat_bbox(bbox) -> list[float] | None:
-    """`[west, south, east, north]` from a STAC bbox, dropping elevation from a 3D one."""
+    """`[west, south, east, north]` from a STAC bbox, dropping elevation from a 3D one, and cut at the
+    poles (#1084). One that is not in degrees places nothing, and counts as none."""
     if not isinstance(bbox, list | tuple) or len(bbox) not in (4, 6):
         return None
     if len(bbox) == 6:
         bbox = [bbox[0], bbox[1], bbox[3], bbox[4]]
     numbers = [_number(v) for v in bbox]
-    return None if None in numbers else numbers
+    if None in numbers:
+        return None
+    try:
+        return within_poles(numbers)
+    except ValueError:
+        return None
 
 
 def parse_collection(payload: dict, *, base_url: str = "") -> UpstreamCollection:
