@@ -94,6 +94,12 @@ REFERENCE_TIME_HELP = (
     "complete run for 'latest'."
 )
 
+AROUND_HELP = (
+    "A valid time (ISO 8601). Where the range asked for holds more timesteps than one request may read, the "
+    "ones nearest this time that fit are read and `narrowed_to` says which period they span. Omitted: such a "
+    "range is a 400."
+)
+
 
 class RunSelectionMixin(serializers.Serializer):
     """``reference_time``: which forecast run the series is read from (#903).
@@ -131,6 +137,7 @@ class PointRequestSerializer(RunSelectionMixin, serializers.Serializer):
     lon = serializers.FloatField(min_value=-180.0, max_value=180.0)
     time_start = serializers.DateTimeField(required=False, default=None)
     time_end = RangeEndField(required=False, default=None, help_text=TIME_END_HELP)
+    around = serializers.DateTimeField(required=False, default=None, help_text=AROUND_HELP)
 
 
 class AreaRequestSerializer(RunSelectionMixin, serializers.Serializer):
@@ -171,6 +178,11 @@ class TimeseriesValueSerializer(serializers.Serializer):
     value = serializers.FloatField(allow_null=True)
 
 
+class PeriodSerializer(serializers.Serializer):
+    time_start = serializers.DateTimeField()
+    time_end = serializers.DateTimeField()
+
+
 class PointResponseSerializer(serializers.Serializer):
     variable = serializers.CharField()
     units = serializers.CharField()
@@ -182,6 +194,10 @@ class PointResponseSerializer(serializers.Serializer):
     )
     time_start = serializers.DateTimeField(allow_null=True)
     time_end = serializers.DateTimeField(allow_null=True)
+    narrowed_to = PeriodSerializer(
+        allow_null=True,
+        help_text="The period read, when `around` narrowed the range to what one request may read; null otherwise.",
+    )
     count = serializers.IntegerField()
     data = TimeseriesValueSerializer(many=True)
 

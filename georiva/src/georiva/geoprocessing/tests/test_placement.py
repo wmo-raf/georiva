@@ -4,7 +4,7 @@ import unittest
 
 from rasterio.warp import transform_bounds
 
-from georiva.geoprocessing.placement import is_lon_lat, wgs84_extent
+from georiva.geoprocessing.placement import geometry_within_poles, is_lon_lat, wgs84_extent
 
 ROTATED = "+proj=ob_tran +o_proj=longlat +o_lon_p=0 +o_lat_p={} +lon_0={} +to_meter=0.0174532925199433"
 
@@ -41,3 +41,33 @@ class LonLatTests(unittest.TestCase):
 
         for said, true in zip(extent, transform_bounds("EPSG:4811", "EPSG:4326", *bounds), strict=True):
             self.assertAlmostEqual(said, true, places=6)
+
+
+class GeometryWithinPolesTests(unittest.TestCase):
+    """A geometry somebody else states, cut at the poles as their extent is (#1084)."""
+
+    def test_every_position_of_any_geometry_is_cut_and_nothing_else_changes(self):
+        for stated, cut in (
+            ([[[0, -90.125], [360, 90.125], [0, -90.125]]], [[[0, -90.0], [360, 90.0], [0, -90.0]]]),
+            ([[[[0, 1], [2, 91, 500], [0, 1]]]], [[[[0, 1], [2, 90.0, 500], [0, 1]]]]),
+            ([12, 90.5], [12, 90.0]),
+            ([], []),
+        ):
+            with self.subTest(stated):
+                part = {"type": "Any", "coordinates": stated}
+                self.assertEqual(geometry_within_poles(part), {"type": "Any", "coordinates": cut})
+                several = {"type": "GeometryCollection", "geometries": [part]}
+                self.assertEqual(geometry_within_poles(several)["geometries"][0]["coordinates"], cut)
+
+    def test_one_that_cannot_be_read_or_is_in_no_degrees_is_refused(self):
+        for geometry in (
+            {},
+            {"type": "Point", "coordinates": None},
+            {"type": "Point", "coordinates": [1]},
+            {"type": "Point", "coordinates": ["1", "2"]},
+            {"type": "LineString", "coordinates": [[1, 2], 3]},
+            {"type": "Point", "coordinates": [500000.0, 9000000.0]},
+            {"type": "GeometryCollection", "geometries": [None]},
+        ):
+            with self.subTest(geometry), self.assertRaises(ValueError):
+                geometry_within_poles(geometry)

@@ -26,12 +26,18 @@ read. Only the Direct-read part counts toward the step cap. A store that is
 unbuilt, behind or unreadable answers fewer runs, never an error: one that
 fails while it is read is given up for the request, and every step is read
 directly — under the step cap like any other Direct read.
+
+A range over a cap is refused, unless the caller of a point series names a time
+to stay ``around``: then the steps nearest it that fit are read (#1084).
 """
 
 from __future__ import annotations
 
 import logging
+from bisect import bisect_left
+from collections import Counter
 from contextlib import contextmanager
+from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING
 
@@ -50,26 +56,73 @@ class RangeTooLarge(Exception):
 
 class RemoteRangeTooLarge(RangeTooLarge):
     """Raised when a request spans more Remote assets than one request may read.
-
-    Every Remote timestep is its own upstream read, made while the caller
-    waits. The bound is ``GEORIVA_TIMESERIES_MAX_REMOTE_ASSETS``.
-    """
+    Every Remote timestep is its own upstream read, made while the caller waits."""
 
 
 class DirectRangeTooLarge(RangeTooLarge):
     """Raised when a request would read more local timesteps by Direct read than
-    one request may (#902). Each is its own COG read, made while the caller
-    waits. The bound is ``GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS``, counted after
-    the newest run wins.
-    """
+    one request may (#902). Each is its own COG read, made while the caller waits."""
 
 
 class UpstreamStoreRangeTooLarge(RangeTooLarge):
     """Raised when a request would read more steps of an Upstream store than one
     request may (#780). Each is a whole field fetched and decoded while the caller
-    waits. The bound is ``GEORIVA_TIMESERIES_MAX_STORE_STEPS``, counted after the
-    newest run wins.
-    """
+    waits."""
+
+
+@dataclass(frozen=True)
+class _Cap:
+    """How many reads of one kind a request may make, and what it is told past that."""
+
+    setting: str
+    error: type[RangeTooLarge]
+    message: str
+
+    @property
+    def limit(self) -> int:
+        from django.conf import settings
+
+        return getattr(settings, self.setting)
+
+    def refuse(self):
+        raise self.error(self.message.format(limit=self.limit))
+
+
+#: By kind of read (:func:`_kind_of_read`), in the order they are checked, once
+#: the newest run has won. The Remote one also bounds what is listed before that.
+_CAPS = {
+    "remote": _Cap(
+        "GEORIVA_TIMESERIES_MAX_REMOTE_ASSETS",
+        RemoteRangeTooLarge,
+        "This time range spans more than {limit} remote timesteps, each read from upstream "
+        "while you wait. Narrow the time range with time_start and time_end.",
+    ),
+    "store": _Cap(
+        "GEORIVA_TIMESERIES_MAX_STORE_STEPS",
+        UpstreamStoreRangeTooLarge,
+        "This time range spans more than {limit} timesteps, each read from an upstream data store "
+        "while you wait. Narrow the time range with time_start and time_end, or name one run with "
+        "reference_time.",
+    ),
+    "local": _Cap(
+        "GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS",
+        DirectRangeTooLarge,
+        "This time range spans more than {limit} timesteps, each read from its file while you wait. "
+        "Narrow the time range with time_start and time_end, or ask an admin to turn on Full Zarr "
+        "for this collection.",
+    ),
+}
+
+
+def _kind_of_read(read) -> str | None:
+    """Which of ``_CAPS`` counts ``read``, an Asset or a step of a Timeseries store:
+    None for a step, which no cap counts."""
+    from georiva.core.models import Asset
+
+    if not isinstance(read, Asset):
+        return None
+    location = read.location
+    return "store" if location.is_store else "remote" if location.is_remote else "local"
 
 
 class Busy(Exception):
@@ -142,6 +195,7 @@ class TimeseriesService:
         time_start: datetime | None = None,
         time_end: datetime | None = None,
         reference_time: datetime | None = None,
+        around: datetime | None = None,
     ) -> pd.Series:
         """
         The value of the cell containing (lat, lon) at each valid time.
@@ -158,12 +212,16 @@ class TimeseriesService:
         reference_time : datetime, optional
             The run to read, as :func:`selected_run` resolved it. If omitted,
             each valid time is read from the newest run holding it.
+        around : datetime, optional
+            Where the range holds more timesteps than one request may read, read
+            the ones nearest this time that fit, rather than raise RangeTooLarge.
 
         Returns
         -------
         pd.Series
             Index: UTC datetime.  Values: float, in the variable's served unit.
-            Name: variable.slug.
+            Name: variable.slug.  ``attrs["narrowed_to"]``: the first and last
+            time read, where ``around`` narrowed the range; None otherwise.
         """
         logger.debug("Point query: %s @ (%.4f, %.4f)", variable.slug, lat, lon)
         return self._series(
@@ -172,6 +230,7 @@ class TimeseriesService:
             time_end,
             name=variable.slug,
             reference_time=reference_time,
+            around=around,
             read=lambda session, assets: session.point_series(assets, lon, lat),
         )
 
@@ -229,32 +288,34 @@ class TimeseriesService:
     # Private helpers
     # -------------------------------------------------------------------------
 
-    def _series(self, variable, time_start, time_end, *, name, reference_time, read) -> pd.Series:
+    def _series(self, variable, time_start, time_end, *, name, reference_time, read, around=None) -> pd.Series:
         """One series over the range: the value of each readable asset in the window —
         a COG, local or Remote, or a Store asset — read in one reading session (ADR 0046 §12) and joined in time
         order — from the Collection's Timeseries store where it has committed the
         run (ADR 0058), by Direct read otherwise. ``read(session, assets)`` answers one value per
         asset, in the order given. ``reference_time``, when given, narrows the
-        window to that run's assets.
+        window to that run's assets. ``around``, when given, narrows a window over
+        a cap to the steps nearest it that fit, where it would be refused.
 
         There is no index to consult and nothing to build: a Variable with
         nothing readable in the range answers empty.
         """
         from georiva.core import values
-        from georiva.core.models import Asset
 
         window = (time_start, time_end, reference_time)
         local = self._local_assets(variable, *window)
-        remote, upstream = self._remote_assets(variable, *window), self._store_assets(variable, *window)
+        remote = self._remote_assets(variable, *window, refuse_too_many=around is None)
+        upstream = self._store_assets(variable, *window)
         # Of one step held as several assets the last listed is read: our own copy before an upstream's.
         rows = self._newest_run_per_time(upstream + remote + local)
+        asked = len(rows)
+        reads = self._from_timeseries_store(variable, rows, local)
+        if around is not None:
+            rows, reads = self._nearest_that_fit(rows, reads, around)
+        self._refuse_too_many(reads)
         in_stores = [asset for _, asset in rows if asset.location.is_store]
-        self._refuse_too_many_store_reads(in_stores)
         # A store opened since the newest of its assets was written holds them all.
         opened_since = max((asset.modified for asset in in_stores), default=None)
-        reads = self._from_timeseries_store(variable, rows, local)
-        direct = {asset.pk for asset in reads if isinstance(asset, Asset)}
-        self._refuse_too_many_direct_reads(rows, [asset for asset in local if asset.pk in direct])
         if not rows:
             return pd.Series([], index=pd.DatetimeIndex([]), name=name, dtype="float64")
         with self._a_store_slot(needed=bool(in_stores)), values.session(stores_opened_since=opened_since) as session:
@@ -264,9 +325,49 @@ class TimeseriesService:
                 # A store that cannot answer costs speed, never an answer (ADR 0058).
                 logger.warning("Timeseries store of %s unreadable; reading directly", variable, exc_info=True)
                 # Now every local row is a Direct read, and the cap counts them all.
-                self._refuse_too_many_direct_reads(rows, local)
-                read_values = read(session, [asset for _, asset in rows])
-        return self._as_series(rows, read_values, name)
+                reads = [asset for _, asset in rows]
+                if around is not None:
+                    rows, reads = self._nearest_that_fit(rows, reads, around)
+                self._refuse_too_many(reads)
+                read_values = read(session, reads)
+        series = self._as_series(rows, read_values, name)
+        series.attrs["narrowed_to"] = (rows[0][0], rows[-1][0]) if len(rows) < asked else None
+        return series
+
+    @staticmethod
+    def _nearest_that_fit(rows: list, reads: list, around: datetime) -> tuple[list, list]:
+        """The unbroken stretch of ``rows`` (``(time, asset)``, in time order), and of
+        what to read for each, that grows from ``around`` to the nearest step on
+        either side until a cap stops it there. Steps read from a Timeseries store
+        are not counted, as no cap counts them.
+        """
+        left = {kind: cap.limit for kind, cap in _CAPS.items()}
+
+        def take(i) -> bool:
+            """Spend one of the reads left on step ``i``; False where none is."""
+            kind = _kind_of_read(reads[i])
+            if kind is None:
+                return True
+            left[kind] -= 1
+            return left[kind] >= 0
+
+        # rows[start:end] is kept; `first` and `last` are how far each side may still grow.
+        start = end = bisect_left([time for time, _ in rows], around)
+        first, last = 0, len(rows)
+        while start > first or end < last:
+            earlier = start > first and (end >= last or around - rows[start - 1][0] <= rows[end][0] - around)
+            if earlier:
+                if take(start - 1):
+                    start -= 1
+                else:
+                    first = start
+            elif take(end):
+                end += 1
+            else:
+                last = end
+        if start == end:
+            return rows, reads  # not one step fits: refused as any range over a cap is
+        return rows[start:end], reads[start:end]
 
     @staticmethod
     @contextmanager
@@ -394,14 +495,14 @@ class TimeseriesService:
 
     def _local_assets(self, variable, time_start, time_end, reference_time) -> list:
         """The local COG assets in the range, in time order. Uncapped here: the
-        bound applies once the newest run has won (``_refuse_too_many_direct_reads``)."""
+        bound applies once the newest run has won (``_refuse_too_many``)."""
         from georiva.core.storage.asset_location import local_q
 
         return self._rows(self._assets(variable, time_start, time_end, reference_time).filter(local_q()))
 
     def _store_assets(self, variable, time_start, time_end, reference_time) -> list:
         """The Store assets in the range, in time order. Uncapped here, as the
-        local ones are (``_refuse_too_many_store_reads``)."""
+        local ones are (``_refuse_too_many``)."""
         from georiva.core.storage.asset_location import store_q
 
         rows = self._rows(self._assets(variable, time_start, time_end, reference_time).filter(store_q()))
@@ -410,59 +511,31 @@ class TimeseriesService:
             row.variable = variable
         return rows
 
-    def _remote_assets(self, variable, time_start, time_end, reference_time) -> list:
+    def _remote_assets(self, variable, time_start, time_end, reference_time, *, refuse_too_many: bool = True) -> list:
         """The Remote COGs in the range, in time order.
 
         Raises RemoteRangeTooLarge rather than start more upstream reads than
-        one request may make.
+        one request may make, unless told not to ``refuse_too_many``.
         """
-        from django.conf import settings
-
         from georiva.core.storage.asset_location import remote_q, store_q
 
-        limit = settings.GEORIVA_TIMESERIES_MAX_REMOTE_ASSETS
+        cap = _CAPS["remote"]
         remote = self._assets(variable, time_start, time_end, reference_time).filter(remote_q()).exclude(store_q())
-        rows = self._rows(remote, limit + 1)
-        if len(rows) > limit:
-            raise RemoteRangeTooLarge(
-                f"This time range spans more than {limit} remote timesteps, each read from upstream "
-                "while you wait. Narrow the time range with time_start and time_end."
-            )
+        if not refuse_too_many:
+            return self._rows(remote)
+        rows = self._rows(remote, cap.limit + 1)
+        if len(rows) > cap.limit:
+            cap.refuse()
         return rows
 
     @staticmethod
-    def _refuse_too_many_direct_reads(rows: list, local: list) -> None:
-        """Raises DirectRangeTooLarge if more of ``rows`` (``(time, asset)``, after
-        the newest run wins) are among ``local``, the local assets to read
-        directly, than one request may.
-
-        Only the Direct-read part counts: Remote assets have their own, smaller
-        bound, and a part answered from a Timeseries store is not capped.
-        """
-        from django.conf import settings
-
-        limit = settings.GEORIVA_TIMESERIES_MAX_DIRECT_ASSETS
-        local_ids = {asset.pk for asset in local}
-        if sum(1 for _, asset in rows if asset.pk in local_ids) > limit:
-            raise DirectRangeTooLarge(
-                f"This time range spans more than {limit} timesteps, each read from its file while you wait. "
-                "Narrow the time range with time_start and time_end, or ask an admin to turn on Full Zarr "
-                "for this collection."
-            )
-
-    @staticmethod
-    def _refuse_too_many_store_reads(in_stores: list) -> None:
-        """Raises UpstreamStoreRangeTooLarge if there are more Store assets to
-        read, after the newest run wins, than one request may."""
-        from django.conf import settings
-
-        limit = settings.GEORIVA_TIMESERIES_MAX_STORE_STEPS
-        if len(in_stores) > limit:
-            raise UpstreamStoreRangeTooLarge(
-                f"This time range spans more than {limit} timesteps, each read from an upstream data store "
-                "while you wait. Narrow the time range with time_start and time_end, or name one run with "
-                "reference_time."
-            )
+    def _refuse_too_many(reads: list) -> None:
+        """Raises the RangeTooLarge of the first cap that ``reads``, after the
+        newest run wins, are over."""
+        counted = Counter(map(_kind_of_read, reads))
+        for kind, cap in _CAPS.items():
+            if counted[kind] > cap.limit:
+                cap.refuse()
 
     @staticmethod
     def _newest_run_per_time(rows: list) -> list:

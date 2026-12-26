@@ -500,7 +500,7 @@ def wmts_kvp_endpoint(organisation, api_key=None) -> str:
     a legacy client — which appends parameters but cannot edit the ones it was
     given — back to the public-only view on its very next request.
     """
-    return _keyed(f"{TITILER_PREFIX}/{organisation.slug}/{WMTS_KVP_SEGMENT}", api_key)
+    return keyed(f"{TITILER_PREFIX}/{organisation.slug}/{WMTS_KVP_SEGMENT}", api_key)
 
 
 def wmts_layer_identifier(variable) -> str:
@@ -554,12 +554,13 @@ def _api_key_pair(api_key):
     return urlencode({QUERY_PARAM: api_key})
 
 
-def _keyed(url, api_key):
+def keyed(url, api_key):
     """``url`` with the caller's credential opening its query, or unchanged.
 
     The two org-level WMTS addresses a keyed document advertises — where to
     refresh capabilities, and where to ask everything else — carry the key the
-    same way and must keep carrying it the same way, so they say it once here.
+    same way and must keep carrying it the same way, so they say it once here. The
+    Connect panel's STAC and EDR addresses are keyed here too (#1084).
     Only for addresses with no query of their own; the tile template appends
     to one it is already building.
     """
@@ -663,7 +664,7 @@ def wmts_capabilities_url(organisation, api_key=None) -> str:
     document advertises this as its own refresh URL, and a bare spelling there
     would silently drop the caller back to the public-only view.
     """
-    return _keyed(
+    return keyed(
         f"/api/{WMTS_KVP_SEGMENT}/{organisation.slug}/WMTSCapabilities.xml",
         api_key,
     )

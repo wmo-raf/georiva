@@ -42,7 +42,7 @@ from georiva.core.values.store import (
     unpacked,
     why_array_misplaced,
 )
-from georiva.geoprocessing.placement import is_lon_lat
+from georiva.geoprocessing.placement import geometry_within_poles, is_lon_lat, within_poles
 
 logger = logging.getLogger(__name__)
 
@@ -483,14 +483,30 @@ def _number(value) -> float | None:
     return float(value) if value == value and abs(value) != float("inf") else None
 
 
-def _flat_bbox(bbox) -> list[float] | None:
-    """`[west, south, east, north]` from a STAC bbox, dropping elevation from a 3D one."""
+def stated_bbox(bbox) -> list[float] | None:
+    """`[west, south, east, north]` from a STAC bbox, dropping elevation from a 3D one, and cut at the
+    poles (#1084). One that is not in degrees places nothing, and counts as none."""
     if not isinstance(bbox, list | tuple) or len(bbox) not in (4, 6):
         return None
     if len(bbox) == 6:
         bbox = [bbox[0], bbox[1], bbox[3], bbox[4]]
     numbers = [_number(v) for v in bbox]
-    return None if None in numbers else numbers
+    if None in numbers:
+        return None
+    try:
+        return within_poles(numbers)
+    except ValueError:
+        return None
+
+
+def stated_geometry(geometry) -> dict | None:
+    """A STAC item's geometry, cut at the poles as its bbox is, or none by the same rule."""
+    if not isinstance(geometry, dict):
+        return None
+    try:
+        return geometry_within_poles(geometry)
+    except ValueError:
+        return None
 
 
 def parse_collection(payload: dict, *, base_url: str = "") -> UpstreamCollection:
@@ -501,7 +517,7 @@ def parse_collection(payload: dict, *, base_url: str = "") -> UpstreamCollection
         id=str(payload.get("id", "")),
         title=str(payload.get("title") or ""),
         description=str(payload.get("description") or ""),
-        bbox=_flat_bbox(bboxes[0]) if bboxes else None,
+        bbox=stated_bbox(bboxes[0]) if bboxes else None,
         interval=_interval(extent.get("temporal")),
         license=str(payload.get("license") or "").strip(),
         providers=_providers(payload.get("providers")),
@@ -845,8 +861,8 @@ def parse_item(payload: dict, *, base_url: str = "") -> UpstreamItem:
     return UpstreamItem(
         id=str(payload.get("id", "")),
         datetime=_parse_time(properties.get("datetime")) or _parse_time(properties.get("start_datetime")),
-        bbox=_flat_bbox(payload.get("bbox")),
-        geometry=payload.get("geometry") if isinstance(payload.get("geometry"), dict) else None,
+        bbox=stated_bbox(payload.get("bbox")),
+        geometry=stated_geometry(payload.get("geometry")),
         updated=_parse_time(properties.get("updated")),
         assets=_parse_assets(assets, base_url=base_url),
         crs=_stated_crs(properties) or _agreed_crs(assets),

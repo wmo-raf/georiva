@@ -1646,6 +1646,12 @@ class ItemTimeseriesRunToggleTests(ForecastRunsFixture):
         self.assertEqual(self._choices(pk), [])
         self.assertNotIn('id="grTsRunToggle"', self._page(pk))
 
+    def test_the_panel_holds_its_notices_unshown_until_an_answer_calls_for_one(self):
+        body = self._page(self.items[self.R2][2])
+        self.assertRegex(body, r'id="grTsPeriod" hidden>\s*The full series is too long to chart at once')
+        self.assertIn('id="grTsPeriodDates"', body)
+        self.assertIn('id="grTsEmpty" hidden>No values at this point.', body)
+
     def test_each_choice_is_a_run_the_point_api_answers_for(self):
         # No readable assets, so each answer is an empty series that names its run.
         Asset.objects.filter(item__collection=self.collection).delete()

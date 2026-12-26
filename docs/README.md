@@ -72,6 +72,10 @@ reading order. If you're new, start at the top and work down.
     **[After the access and address corrections](upgrade-access-and-address-corrections.md)**: hostnames, accounts and
     memberships stored wrongly, how to find them and how to repair them.
 
+    After an upgrade to the release holding #1084, with harvest feeds:
+    **[After the public page corrections](upgrade-public-page-corrections.md)**: areas stored past the poles, how to find
+    them and how to repair them.
+
     With harvest feeds, before upgrading to the release holding #817:
     **[After harvested collections follow their forecast settings](upgrade-harvested-retention.md)**.
 

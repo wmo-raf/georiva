@@ -65,8 +65,8 @@
                                 title="{% trans 'Copy URL' %}" aria-label="{% trans 'Copy URL' %}">
                             <i class="bi bi-clipboard"></i>
                         </button>
-                        {% if row.openable %}
-                            <a href="{{ connect.origin }}{{ row.url }}" class="gr-api-pill-btn" target="_blank" rel="noopener"
+                        {% if row.open_url %}
+                            <a href="{{ connect.origin }}{{ row.open_url }}" class="gr-api-pill-btn" target="_blank" rel="noopener"
                                title="{% trans 'Open in new tab' %}" aria-label="{% trans 'Open in new tab' %}">
                                 <i class="bi bi-box-arrow-up-right"></i>
                             </a>
@@ -88,7 +88,7 @@
                                         title="{% trans 'Copy URL' %}" aria-label="{% trans 'Copy URL' %}">
                                     <i class="bi bi-clipboard"></i>
                                 </button>
-                                <a href="{{ connect.origin }}{{ row.alt_url }}" class="gr-api-pill-btn" target="_blank" rel="noopener"
+                                <a href="{{ connect.origin }}{{ row.alt_open_url }}" class="gr-api-pill-btn" target="_blank" rel="noopener"
                                    title="{% trans 'Open in new tab' %}" aria-label="{% trans 'Open in new tab' %}">
                                     <i class="bi bi-box-arrow-up-right"></i>
                                 </a>
@@ -101,11 +101,11 @@
                         </template>
                     {% elif row.howto == "stac" %}
                         <template id="grHowto-stac">
-                            {% include "datasets/includes/connect_howto_stac.html" with url=row.url origin=connect.origin root_url=connect.stac_root_url browser_url=connect.stac_browser_url collection_id=connect.stac_collection_id private=connect.private file_needs_key=connect.file_needs_key %}
+                            {% include "datasets/includes/connect_howto_stac.html" with url=row.url items_url=connect.stac_items_url origin=connect.origin root_url=connect.stac_root_url browser_url=connect.stac_browser_url collection_id=connect.stac_collection_id private=connect.private file_needs_key=connect.file_needs_key %}
                         </template>
                     {% elif row.howto == "edr" %}
                         <template id="grHowto-edr">
-                            {% include "datasets/includes/connect_howto_edr.html" with url=row.url origin=connect.origin has_runs=connect.has_runs %}
+                            {% include "datasets/includes/connect_howto_edr.html" with url=row.url origin=connect.origin has_runs=connect.has_runs private=connect.private %}
                         </template>
                     {% elif row.howto == "xyz" %}
                         <template id="grHowto-xyz">

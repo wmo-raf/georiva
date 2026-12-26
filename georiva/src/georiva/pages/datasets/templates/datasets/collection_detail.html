@@ -165,6 +165,10 @@
                 {# ── Sidebar: variable selector + date/run filters ── #}
                 <aside class="gr-sidebar gr-items-sidebar">
                     <form method="get" id="grItemsFilterForm">
+                        {# Kept when the variable changes; collection-detail.js leaves it out when the run does. #}
+                        {% if filters.date %}
+                            <input type="hidden" name="date" id="grDateCarried" value="{{ filters.date }}">
+                        {% endif %}
 
                         {# Variable selector — radio group, drives item queryset + thumbnails #}
                         {% if variables %}
@@ -338,7 +342,7 @@
                                 </li>
                                 {% if run.unavailable %}
                                     <li class="gr-items-filter-note" role="status">
-                                        {% trans "That run is no longer available, showing the latest." %}
+                                        {% if run.selected.for_date %}{% trans "That run is no longer available, showing one that holds the date." %}{% else %}{% trans "That run is no longer available, showing the latest." %}{% endif %}
                                     </li>
                                 {% endif %}
                             {% endif %}

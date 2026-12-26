@@ -7,6 +7,9 @@
 
 <h4>{% trans "Example" %}</h4>
 <pre class="gr-sidepanel-pre"><code>curl "{{ origin }}{{ url }}"</code></pre>
+{% if private %}
+    <p>{% blocktrans %}This collection is private. Replace YOUR_KEY with an API key from your account.{% endblocktrans %}</p>
+{% endif %}
 
 <h4>{% trans "Fields to read" %}</h4>
 <table class="gr-sidepanel-table">
