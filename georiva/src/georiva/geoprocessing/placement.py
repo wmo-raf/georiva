@@ -130,9 +130,34 @@ def within_poles(extent: Sequence[float]) -> list[float]:
     described by its cell edges reaches half a cell past them, where no map can be placed. Its longitudes stay as
     stated, for a raster drawn over them lies there. Raises ``ValueError`` when its latitudes are none."""
     west, south, east, north = extent
-    if max(abs(south), abs(north)) > 90 + _OUTER_HALF_CELL:
-        raise ValueError(f"The extent {tuple(extent)} is in no longitudes and latitudes")
-    return [west, max(south, -90.0), east, min(north, 90.0)]
+    return [west, _latitude_within_poles(south), east, _latitude_within_poles(north)]
+
+
+def geometry_within_poles(geometry: dict) -> dict:
+    """A GeoJSON geometry somebody else states, cut as :func:`within_poles` cuts their extent. Raises ``ValueError``
+    when its latitudes are none, or it cannot be read."""
+    try:
+        if "geometries" in geometry:
+            return {**geometry, "geometries": [geometry_within_poles(part) for part in geometry["geometries"]]}
+        return {**geometry, "coordinates": _positions_within_poles(geometry["coordinates"])}
+    except (KeyError, TypeError) as error:
+        raise ValueError("The geometry cannot be read") from error
+
+
+def _positions_within_poles(coordinates: list) -> list:
+    """``coordinates`` of any GeoJSON geometry: one position, or lists of them however deep."""
+    if not isinstance(coordinates, list):
+        raise TypeError(f"{coordinates!r} is no list of coordinates")
+    if not coordinates or isinstance(coordinates[0], list):
+        return [_positions_within_poles(part) for part in coordinates]
+    longitude, latitude, *height = coordinates
+    return [longitude, _latitude_within_poles(latitude), *height]
+
+
+def _latitude_within_poles(latitude: float) -> float:
+    if not abs(latitude) <= 90 + _OUTER_HALF_CELL:
+        raise ValueError(f"{latitude} is no latitude")
+    return min(max(latitude, -90.0), 90.0)
 
 
 def box_in(bbox: Sequence[float], crs) -> tuple[float, float, float, float]:

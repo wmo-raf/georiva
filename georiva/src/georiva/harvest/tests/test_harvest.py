@@ -235,9 +235,18 @@ class ExtentPastThePolesTests(HarvestFeedMixin, TestCase):
         super().setUp()
         self.map_variable("rainfall")
 
+    @staticmethod
+    def _box(west, south, east, north):
+        ring = [[west, south], [east, south], [east, north], [west, north], [west, south]]
+        return {"type": "Polygon", "coordinates": [ring]}
+
     def _harvest(self, *bboxes):
         features = [
-            {**feature(f"day{n}", f"2026-03-0{n}T00:00:00Z", rainfall={"href": rain_href(n)}), "bbox": bbox}
+            {
+                **feature(f"day{n}", f"2026-03-0{n}T00:00:00Z", rainfall={"href": rain_href(n)}),
+                "bbox": bbox,
+                "geometry": self._box(*bbox),
+            }
             for n, bbox in enumerate(bboxes, 1)
         ]
         described = {"id": "chirps-daily", "extent": {"spatial": {"bbox": [self.PAST]}}}
@@ -259,13 +268,19 @@ class ExtentPastThePolesTests(HarvestFeedMixin, TestCase):
         self.assertEqual(Item.objects.get().bounds, self.WITHIN)
         self.assertEqual(Collection.objects.get().bounds, self.WITHIN)
 
+    def test_an_items_geometry_is_cut_where_its_area_is(self):
+        self._harvest(self.PAST)
+        self.assertEqual(Item.objects.get().geometry, self._box(*self.WITHIN))
+
     def test_a_collections_own_area_is_too_while_it_holds_nothing(self):
         self._harvest()
         self.assertEqual(Collection.objects.get().bounds, self.WITHIN)
 
     def test_an_area_that_is_in_no_degrees_is_not_stored(self):
         self._harvest([200000.0, -600000.0, 700000.0, 500000.0])
-        self.assertIsNone(Item.objects.get().bounds)
+        item = Item.objects.get()
+        self.assertIsNone(item.bounds)
+        self.assertIsNone(item.geometry)
 
 
 class HarvestWindowTests(HarvestFeedMixin, TestCase):
