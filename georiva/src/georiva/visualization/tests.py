@@ -128,7 +128,7 @@ class ItemPreviewTests(TestCase):
 
         self.assertEqual(response.context["map_bounds"], [-180.0, -90.0, 179.875, 90.0])
         self.assertContains(response, 'data-asset-bounds="-180.0,-90.0,179.875,90.0"')
-        self.assertContains(response, "[-180.0, -90.0],")
+        self.assertContains(response, 'data-bounds="[-180.0, -90.0, 179.875, 90.0]"')
         self.assertNotContains(response, "90.125")
 
 
