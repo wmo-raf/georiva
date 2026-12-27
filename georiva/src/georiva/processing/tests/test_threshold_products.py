@@ -15,6 +15,8 @@ from unittest import mock
 
 import numpy as np
 from django.core.exceptions import ValidationError
+from django.test import SimpleTestCase, override_settings
+from shapely import get_num_coordinates
 from shapely.geometry import shape
 
 from georiva.core.models import Asset, Item
@@ -445,6 +447,54 @@ class PreviewClipTests(ThresholdProductTestCase):
         """Its clean-up still clips them to the catalog's boundary, as "Clip to the catalog's boundary" says."""
         self.assertPreviewedAsPublished("none")
 
+    def test_an_item_is_placed_where_its_areas_were_clipped_to_a_dry_day_too(self):
+        self.clip_to(self.boundary, "mask")
+        self.start()
+        for item in self.outputs():
+            for found, expected in zip(item.bounds, self.boundary.bbox, strict=True):
+                self.assertAlmostEqual(found, expected, places=6)
+
+    def test_areas_are_cut_along_a_border_lighter_than_the_boundary(self):
+        import math
+
+        from django.contrib.gis.geos import GEOSGeometry, MultiPolygon
+
+        points = 20_000
+        turns = [2 * math.pi * n / points for n in range(points)]
+        # A circle whose edge wavers by 10 m, as a coast does.
+        ring = [((0.4 + 0.0001 * math.sin(997 * t)) * math.cos(t) + 30.5, (0.4) * math.sin(t) + 0.5) for t in turns]
+        coast = GEOSGeometry(shape({"type": "Polygon", "coordinates": [[*ring, ring[0]]]}).wkt, srid=4326)
+        self.boundary.geom = MultiPolygon(coast)
+        self.boundary.save()
+        self.clip_to(self.boundary, "mask")
+
+        border = products.engine_adapter.boundary_shape(self.catalog)
+
+        whole = shape(json.loads(self.boundary.geom.geojson))
+        self.assertLess(get_num_coordinates(border), points / 50)
+        self.assertLess(border.hausdorff_distance(whole), 2 * products.engine_adapter.BORDER_TOLERANCE)
+
+    @override_settings(GEORIVA_PREVIEW_MAX_WIDTH=4)
+    def test_a_field_too_wide_to_read_whole_is_read_around_the_boundary(self):
+        from georiva.processing.workflows import load
+
+        whole, _ = self.previewed()
+        with mock.patch.object(load, "NEAR_MARGIN", 0.0):
+            self.clip_to(self.boundary, "mask")
+            found, _ = self.previewed()
+        self.assertTrue(whole.facts["reduced"])
+        self.assertLess(found.facts["full_width"], whole.facts["full_width"])
+        west, east = found.facts["corners"][0][0], found.facts["corners"][1][0]
+        whole_west, whole_east = whole.facts["corners"][0][0], whole.facts["corners"][1][0]
+        self.assertLess(east - west, whole_east - whole_west)
+
+    def test_a_preview_is_drawn_and_its_values_said_within_the_boundary(self):
+        whole, _ = self.previewed()
+        self.clip_to(self.boundary, "mask")
+        found, _ = self.previewed()
+        self.assertFalse(found.facts["reduced"])
+        self.assertLess(found.facts["width"], whole.facts["width"])
+
     def test_whole_cells_are_previewed_as_published(self):
         smooth, _ = self.previewed()
         graph = copy.deepcopy(self.product.graph)
@@ -491,6 +541,23 @@ class PreviewClipTests(ThresholdProductTestCase):
         found = self.preview()
         self.assertEqual(found.state, previews.FAILED)
         self.assertIn("no longer loaded", found.facts["error"])
+
+
+class AroundTests(SimpleTestCase):
+    """Which cells a preview reads around a boundary."""
+
+    def test_the_cells_from_one_side_to_the_other_and_a_margin_around_in_either_order(self):
+        from georiva.processing.workflows.load import NEAR_MARGIN, around
+
+        north_up = np.arange(90, -91, -1.0)
+        for coords in (north_up, north_up[::-1]):
+            kept = coords[around(coords, -5, 5)]
+            self.assertEqual((kept.min(), kept.max()), (-5 - NEAR_MARGIN, 5 + NEAR_MARGIN))
+
+    def test_all_of_them_where_none_is_there(self):
+        from georiva.processing.workflows.load import around
+
+        self.assertEqual(around(np.arange(10.0), 50, 60), slice(None))
 
 
 class RunCloseTests(ThresholdProductTestCase):

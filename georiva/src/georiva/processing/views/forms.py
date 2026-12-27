@@ -11,9 +11,13 @@ from collections import Counter
 from datetime import UTC, datetime
 
 from django import forms
+from django.utils.functional import cached_property
+from django.utils.text import slugify
 from django.utils.translation import gettext_lazy as _
 
+from georiva.core.boundaries import clipping_of
 from georiva.core.models import Catalog, Collection, Variable
+from georiva.core.provisioning import catalog_slug_taken, slug_is_valid
 from georiva.organisations.ownership import rows_of
 from georiva.processing import lineage, products
 from georiva.processing.products import run_modes
@@ -344,12 +348,22 @@ def schedule_form(run_mode: str, graph: dict | None = None):
     return WithLookback
 
 
+class CatalogChoiceField(forms.ModelChoiceField):
+    """A catalog, each saying whether what is written to it is clipped, and to what."""
+
+    def label_from_instance(self, obj):
+        return f"{obj.name} ({clipping_of(obj)})"
+
+
 class OutputsForm(forms.Form):
     """What the product is called, and where its output collection is made (ADR 0066 §14).
 
     Once its output collection exists, where it is and its address name are fixed:
     only the name is asked. While another product reads what it will make, a change
     of either is refused, naming the reader (``lineage.address_problem``).
+
+    With ``may_create_catalog`` (the wizard, for who may add one) the output may go in a new catalog, clipped to a
+    boundary of its own: a harvested catalog, whose files stay upstream, has no clipping to set (ADR 0059 §1).
     """
 
     name = forms.CharField(label=_("Name"), max_length=255)
@@ -358,13 +372,28 @@ class OutputsForm(forms.Form):
         max_length=100,
         help_text=_("Names the product and its output collection in addresses. Letters, numbers and hyphens."),
     )
-    catalog = forms.ModelChoiceField(
+    catalog = CatalogChoiceField(
         label=_("Catalog"),
         queryset=Catalog.objects.none(),
-        help_text=_("Where its output collection is made, private until you share it."),
+        help_text=_(
+            "Where its output collection is made, private until you share it. The output is clipped as its catalog is."
+        ),
+        widget=forms.Select(attrs={"data-gr-new-catalog": ""}),
+    )
+    new_catalog = forms.CharField(
+        label=_("Name of the new catalog"),
+        max_length=255,
+        required=False,
+        widget=forms.TextInput(attrs={"data-gr-new-catalog-field": ""}),
+    )
+    new_catalog_boundary = forms.ModelChoiceField(
+        label=_("Clip it to"),
+        queryset=None,
+        required=False,
+        help_text=_("The country or area its data is cut to. With none chosen, nothing is clipped."),
     )
 
-    def __init__(self, *args, organisation, product=None, **kwargs):
+    def __init__(self, *args, organisation, product=None, may_create_catalog=False, **kwargs):
         super().__init__(*args, **kwargs)
         self.organisation = organisation
         self.product = product
@@ -373,13 +402,61 @@ class OutputsForm(forms.Form):
             del self.fields["slug"]
             del self.fields["catalog"]
         else:
-            self.fields["catalog"].queryset = rows_of(organisation, Catalog.objects.all()).order_by("name")
+            catalogs = rows_of(organisation, Catalog.objects.select_related("boundary"))
+            self.fields["catalog"].queryset = catalogs.order_by("name")
+        if may_create_catalog and not self.fixed:
+            from adminboundarymanager.models import AdminBoundary
+
+            from georiva.core.views.viewsets import BoundaryChooserViewSet
+
+            self.fields["catalog"].required = False
+            self.fields["catalog"].empty_label = _("A new catalog")
+            boundary = self.fields["new_catalog_boundary"]
+            boundary.queryset = AdminBoundary.objects.all()
+            boundary.widget = BoundaryChooserViewSet("boundary_chooser").widget_class(
+                attrs={"data-gr-new-catalog-field": ""}
+            )
+        else:
+            del self.fields["new_catalog"]
+            del self.fields["new_catalog_boundary"]
 
     def clean_name(self):
         name = self.cleaned_data["name"].strip()
         if name_taken(self.organisation, name, product=self.product):
             raise forms.ValidationError(_("Another product is already named this: choose another name."))
         return name
+
+    def clean_new_catalog(self):
+        name = self.cleaned_data["new_catalog"].strip()
+        if self.cleaned_data.get("catalog") is not None:
+            return ""
+        if not name:
+            raise forms.ValidationError(_("Name the new catalog, or choose one that is there."))
+        slug = self.new_catalog_slug(name)
+        if not slug_is_valid(Catalog, slug):
+            raise forms.ValidationError(_("Use letters (a-z) or digits in the name: its address is made from them."))
+        if catalog_slug_taken(self.organisation, slug):
+            raise forms.ValidationError(_("There is a catalog with this name already: choose it, or another name."))
+        return name
+
+    @staticmethod
+    def new_catalog_slug(name: str) -> str:
+        return slugify(name)[:100].strip("-")
+
+    @cached_property
+    def output_catalog(self):
+        """The catalog chosen, or the new one asked for, made now: the form must be valid."""
+        if self.cleaned_data["catalog"] is not None:
+            return self.cleaned_data["catalog"]
+        name = self.cleaned_data["new_catalog"]
+        return Catalog.objects.create(
+            organisation=self.organisation,
+            name=name,
+            slug=self.new_catalog_slug(name),
+            file_format=Catalog.FileFormat.GEOTIFF,
+            boundary=self.cleaned_data["new_catalog_boundary"],
+            clip_mode=Catalog.ClipMode.MASK,
+        )
 
     def clean_slug(self):
         from georiva.processing.models import DerivedProduct

@@ -22,7 +22,7 @@
                     <dd class="gr-product-lookback">{% blocktrans count count=lookback %}{{ count }} period, its own{% plural %}{{ count }} periods, its own the last{% endblocktrans %}</dd>
                 {% endif %}
                 <dt>{% trans "Output" %}</dt>
-                <dd>{% if catalog %}{{ catalog.name }} › <code>{{ slug }}</code>{% endif %}</dd>
+                <dd>{% if catalog %}{{ catalog.name }} › <code>{{ slug }}</code> ({{ clipping }}){% endif %}</dd>
             </dl>
         </div>
     </section>

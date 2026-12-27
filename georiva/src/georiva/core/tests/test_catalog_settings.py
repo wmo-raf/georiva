@@ -197,6 +197,10 @@ class ClippingTabTests(_Settings):
         saved = self.saved()
         self.assertEqual((saved.boundary, saved.clip_mode), (boundary, "display"))
 
+    def test_the_boundary_chooser_comes_with_its_script(self):
+        """Without it "Choose a boundary" does nothing: `Chooser is not defined`."""
+        self.assertContains(self.client.get(self.tab_url("clipping")), "wagtailadmin/js/chooser-widget.js")
+
     def test_it_says_what_each_clip_mode_does(self):
         response = self.client.get(self.tab_url("clipping"))
 

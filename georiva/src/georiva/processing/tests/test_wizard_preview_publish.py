@@ -9,6 +9,7 @@ from unittest import mock
 from django.core.exceptions import ValidationError
 from django.urls import reverse
 
+from georiva.core.models import Catalog, Collection
 from georiva.processing import previews, products
 from georiva.processing.models import DerivationRun, DerivedProduct
 from georiva.processing.tasks import preview_task
@@ -44,6 +45,76 @@ class DraftTests(AdminTestCase):
         self.assertRedirects(response, reverse("products_list"))
         self.assertFalse(DerivedProduct.objects.exists())
         self.assertRedirects(self.client.get(url("outputs")), reverse("products_new"))
+
+
+class NewCatalogTests(AdminTestCase):
+    """The Outputs step makes a catalog for the product to write to, clipped to a boundary of its own (ADR 0059)."""
+
+    def setUp(self):
+        from adminboundarymanager.models import AdminBoundary
+        from django.contrib.gis.geos import GEOSGeometry, MultiPolygon
+
+        super().setUp()
+        area = GEOSGeometry("POLYGON((30 0, 31 0, 31 1, 30 0))", srid=4326)
+        self.boundary = AdminBoundary.objects.create(name_0="Kenya", gid_0="KEN", level=0, geom=MultiPolygon(area))
+        self.walk_to_publish()
+
+    def answer(self, **changes):
+        given = {"name": "Mean temperature", "slug": "t2m-mean", "catalog": "", "new_catalog": "Kenya products"}
+        return self.client.post(url("outputs"), {**given, "new_catalog_boundary": self.boundary.pk, **changes})
+
+    def made(self):
+        return Catalog.objects.filter(organisation=self.organisation, slug="kenya-products")
+
+    def test_the_products_draft_is_in_a_new_catalog_clipped_to_the_boundary(self):
+        self.assertRedirects(self.answer(), url("preview"))
+        catalog = self.made().get()
+        self.assertEqual((catalog.name, catalog.boundary, catalog.clip_mode), ("Kenya products", self.boundary, "mask"))
+        self.assertEqual(DerivedProduct.objects.get().output_catalog, catalog)
+        self.assertIn("clipped to Kenya", self.soup(url("publish")).get_text(" ", strip=True))
+
+    def test_each_catalog_says_whether_it_is_clipped(self):
+        self.answer()
+        options = [o.get_text(strip=True) for o in self.soup(url("outputs")).select('select[name="catalog"] option')]
+        self.assertIn("A new catalog", options)
+        self.assertIn("Kenya products (clipped to Kenya)", options)
+        self.assertIn(f"{self.catalog.name} (not clipped)", options)
+
+    def test_a_new_catalog_is_named_by_a_name_no_other_has(self):
+        for name in ("", "日本", self.catalog.slug):
+            with self.subTest(name=name):
+                self.assertEqual(self.answer(new_catalog=name).status_code, 200)
+        self.assertEqual(Catalog.objects.filter(organisation=self.organisation).count(), 1)
+
+    def test_it_goes_with_the_draft_it_was_made_for(self):
+        self.answer()
+        self.client.post(url("publish"), {"action": "discard"})
+        self.assertFalse(self.made().exists())
+        self.assertTrue(Catalog.objects.filter(pk=self.catalog.pk).exists())
+
+    def test_it_goes_when_another_catalog_is_chosen_instead(self):
+        self.answer()
+        self.answer(catalog=self.catalog.pk)
+        self.assertFalse(self.made().exists())
+        self.assertEqual(DerivedProduct.objects.get().output_catalog, self.catalog)
+
+    def test_one_something_was_put_in_stays(self):
+        self.answer()
+        Collection.objects.create(catalog=self.made().get(), name="Another", slug="another")
+        self.client.post(url("publish"), {"action": "discard"})
+        self.assertTrue(self.made().exists())
+
+    def test_a_draft_that_cannot_be_saved_leaves_no_catalog(self):
+        with mock.patch.object(products, "from_template", side_effect=ValueError("It cannot be")):
+            self.assertContains(self.answer(), "It cannot be")
+        self.assertFalse(self.made().exists())
+        self.assertEqual(DerivedProduct.objects.get().output_catalog, self.catalog)
+
+    def test_who_may_not_add_a_catalog_is_offered_none(self):
+        with mock.patch("georiva.processing.views.wizard.may_add_catalog", return_value=False):
+            self.assertIsNone(self.soup(url("outputs")).select_one('[name="new_catalog"]'))
+            self.assertEqual(self.answer().status_code, 200)
+        self.assertFalse(self.made().exists())
 
 
 class PublishTests(AdminTestCase):

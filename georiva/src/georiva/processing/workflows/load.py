@@ -272,6 +272,18 @@ def reduction(width: int, max_width: int | None) -> int:
     return -(-width // max_width)
 
 
+#: How far around what a preview's output is cut to its fields are read, in degrees: past the gaps a clean-up
+#: closes and the cells an outline is drawn between, so that what is inside is drawn as from the whole field.
+NEAR_MARGIN = 2.0
+
+
+def around(coords, low: float, high: float) -> slice:
+    """The cells of ``coords`` (centres, in either order) from ``low`` to ``high``, :data:`NEAR_MARGIN` around;
+    all of them where none is."""
+    found = np.flatnonzero((coords >= low - NEAR_MARGIN) & (coords <= high + NEAR_MARGIN))
+    return slice(int(found[0]), int(found[-1]) + 1) if len(found) else slice(None)
+
+
 def _grid(asset) -> tuple[np.ndarray, np.ndarray] | None:
     """Cell-centre ``(y, x)`` coordinates of an Asset's grid, row 0 north; ``None`` when it records none.
 
@@ -460,18 +472,26 @@ def load_collection(
 
     for item, asset in inputs[1:]:
         require_same_grid(item, asset, _grid(asset))
+    max_width = getattr(run, "max_width", None)
+    near = getattr(run, "near", None)
+    rows = columns = slice(None)
+    if near is not None and reduction(len(x), max_width) > 1:
+        # Too wide for a preview to read whole: only what is around the output's boundary, so at a finer step.
+        west, south, east, north = near
+        rows, columns = around(y, south, north), around(x, west, east)
+        y, x = y[rows], x[columns]
     widths_read = getattr(run, "widths_read", None)
     if widths_read is not None:
         widths_read.append(len(x))
     # A preview reads every ``step``-th cell, at most ``max_width`` wide (ADR 0066 §25).
-    step = reduction(len(x), getattr(run, "max_width", None))
+    step = reduction(len(x), max_width)
     y, x = y[::step], x[::step]
     shape = (len(y), len(x))
 
     def read(item, asset):
         field = first if first is not None and asset is first_asset else session.field(asset, in_unit=units)
         require_same_grid(item, asset, _field_grid(field))
-        return field.data[::step, ::step]
+        return field.data[rows, columns][::step, ::step]
 
     steps = [da.from_delayed(dask.delayed(read)(item, asset), shape=shape, dtype="float32") for item, asset in inputs]
     times = pd.DatetimeIndex([item.time for item, _ in inputs]).tz_convert(None)

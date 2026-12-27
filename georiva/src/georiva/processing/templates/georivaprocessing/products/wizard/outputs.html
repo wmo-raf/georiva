@@ -2,14 +2,26 @@
 {% load i18n wagtailadmin_tags %}
 {% comment %}
     Step 5: what the product is called and the catalog its output collection is made in — by
-    default the first input's (ADR 0066 §14).
+    default the first input's (ADR 0066 §14) — or a new one, whose name and boundary products.js shows
+    only while "A new catalog" is chosen.
 {% endcomment %}
+
+{% block extra_css %}
+    {{ block.super }}
+    {{ form.media.css }}
+{% endblock %}
 
 {% block wizard_content %}
     <p class="gr-object-tab__intro">{% trans "Its output is a collection of its own, made when it first runs, private until you share it." %}</p>
     <form method="post" novalidate>
         {% csrf_token %}
+        {% for error in form.non_field_errors %}<p class="help-block help-critical">{{ error }}</p>{% endfor %}
         {% for field in form %}{% formattedfield field %}{% endfor %}
         {% include "georivaprocessing/products/wizard/_actions.html" %}
     </form>
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    {{ form.media.js }}
 {% endblock %}
