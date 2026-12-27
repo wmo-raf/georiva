@@ -235,13 +235,33 @@ class ItemDetailBoundaryAvailabilityTests(TestCase):
     def test_the_map_has_a_button_to_zoom_to_its_data_with_or_without_areas(self):
         button = (
             '<button type="button" class="gr-map-toolbar-btn" id="grZoomToData" title="Zoom to data"'
-            ' aria-label="Zoom to data"><i class="bi bi-fullscreen" aria-hidden="true"></i></button>'
+            ' aria-label="Zoom to data"><i class="bi bi-aspect-ratio" aria-hidden="true"></i></button>'
         )
         self.assertContains(self._response(), button, count=1, html=True)
 
         Collection.objects.filter(pk=self.collection.pk).update(boundary_stats_timing="off")
 
         self.assertContains(self._response(), button, count=1, html=True)
+
+    def test_the_picker_names_the_variable_on_the_map(self):
+        url = f"{self.index.url}{self.catalog.slug}/{self.collection.slug}/items/{self.item.pk}/"
+        for variable in (self.variable, self.other_variable):
+            response = self.client.get(url, {"variable": variable.slug})
+            self.assertContains(
+                response,
+                f'<span class="gr-map-panel-current" id="grVariableCurrent">{variable.name}</span>',
+                count=1,
+                html=True,
+            )
+
+    def test_a_tapped_area_has_a_place_only_where_areas_are_offered(self):
+        self.assertContains(self._response(), 'id="grTappedArea"', count=1)
+
+        Collection.objects.filter(pk=self.collection.pk).update(boundary_stats_timing="off")
+
+        response = self._response()
+        self.assertNotContains(response, 'id="grTappedArea"')
+        self.assertContains(response, 'id="grTappedPoint"', count=1)
 
     def test_the_levels_are_offered_before_anything_is_computed(self):
         from georiva.analysis.zonal_stats.models import BoundaryZonalStats

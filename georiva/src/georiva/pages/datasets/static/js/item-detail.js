@@ -7,6 +7,13 @@ class ItemDetailMap {
     static LIGHT_BASEMAPS = new Set(['light']);
     static MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
     static DAY_MS = 24 * 60 * 60 * 1000;
+    // A finger, with no pointer to hover with.
+    static TOUCH = '(hover: none) and (pointer: coarse)';
+    // The page in one column.
+    static NARROW = '(max-width: 768px)';
+    // Where nothing may open over the map: too little of it is left, or a finger hides it (#1110).
+    // georiva-map.css shows the full-screen button under the same query.
+    static COMPACT = `${ItemDetailMap.NARROW}, ${ItemDetailMap.TOUCH}`;
 
     // ── Constructor ────────────────────────────────────────────────────────
 
@@ -49,6 +56,12 @@ class ItemDetailMap {
         this.openedOnData = false;
         this.openedOnAreas = false;
 
+        // What was tapped, and full screen (#1110)
+        this.tapMarker = null;
+        this.tappedPoint = null;
+        this.legendWasFolded = false;
+        this.madeInert = [];
+
         // Timeseries
         this.tsMarker = null;
         this.tsChart = null;
@@ -79,12 +92,20 @@ class ItemDetailMap {
             center: [0, 20],
             zoom: 2,
             attributionControl: false,
+            // The map is part of a long page: one finger scrolls past it, two move it.
+            cooperativeGestures: ItemDetailMap.matches(ItemDetailMap.TOUCH),
+            locale: {
+                'CooperativeGesturesHandler.MobileHelpText': document.getElementById('grMap').dataset.gestures,
+            },
         });
 
         // OpenFreeMap, OpenMapTiles and OpenStreetMap ask to be credited. The text
         // comes from the tile source itself. Bottom-left, under the legend: the
         // toolbar and readout own the bottom-right.
-        this.map.addControl(new maplibregl.AttributionControl(), 'bottom-left');
+        this.map.addControl(
+            new maplibregl.AttributionControl({compact: ItemDetailMap.matches(ItemDetailMap.COMPACT) || undefined}),
+            'bottom-left',
+        );
 
         this.map.on('mousemove', e => {
             const el = document.getElementById('grMapCoords');
@@ -107,17 +128,17 @@ class ItemDetailMap {
         this.map.addControl(this.deckOverlay);
         this.deckgl = await this._waitForDeck(() => this.deckOverlay._deck);
 
-        this.areaLayer = GeoRivaAreaMap.layer(this.map, {
-            tooltip: document.getElementById('grBoundaryTooltip'),
-            beforeId: this._labelAnchorId(),
-        });
+        this.areaLayer = this._newAreaLayer();
 
+        if (ItemDetailMap.matches(ItemDetailMap.COMPACT)) this._foldAttribution();
         this._setupMapControls();
+        this._setupFullScreen();
         this._setupOpacitySlider();
         this._setupVariableButtons();
         this._setupLayerSwitcher();
         this._setupLevelSelector();
         this._setupMapClickAnalysis();
+        this._setupTapped();
         this._setupLegendToggle();
         this._updateTheme(this.currentBasemap);
 
@@ -128,6 +149,15 @@ class ItemDetailMap {
         });
 
         await this._loadEdrMetadata();
+    }
+
+    /** Down to its button where it is compact: MapLibre opens it until the map is first moved. */
+    _foldAttribution() {
+        document.querySelector('#grMap .maplibregl-ctrl-attrib')?.classList.remove('maplibregl-compact-show');
+    }
+
+    static matches(query) {
+        return window.matchMedia(query).matches;
     }
 
     _waitForDeck(getDeck) {
@@ -228,6 +258,7 @@ class ItemDetailMap {
 
     async _applyLayerMode() {
         const request = ++this.layerRequest;
+        this._hideTapped();
         this._showAreaNotice(null);
         this._showLoading(true);
 
@@ -434,6 +465,14 @@ class ItemDetailMap {
 
     // ── Boundary choropleth layer (Martin vector tiles) ────────────────────
 
+    _newAreaLayer() {
+        return GeoRivaAreaMap.layer(this.map, {
+            tooltip: document.getElementById('grBoundaryTooltip'),
+            beforeId: this._labelAnchorId(),
+            onTap: props => this._showTappedArea(props),
+        });
+    }
+
     _loadBoundaryLayer(areaMap) {
         if (!this.activeLevel) return;
 
@@ -518,10 +557,6 @@ class ItemDetailMap {
         const header = document.getElementById('grLegendHeader');
         if (!legend || !header) return;
 
-        if (window.matchMedia('(max-width: 768px)').matches) {
-            legend.classList.add('is-collapsed');
-        }
-
         header.addEventListener('click', () => legend.classList.toggle('is-collapsed'));
     }
 
@@ -569,7 +604,7 @@ class ItemDetailMap {
         const levels = this._availableLevels();
 
         const switcher = document.getElementById('grLayerSwitcher');
-        if (switcher) switcher.style.display = levels.length ? '' : 'none';
+        if (switcher) switcher.hidden = !levels.length;
 
         document.querySelectorAll('.gr-map-level-pill').forEach(pill => {
             pill.style.display = levels.includes(parseInt(pill.dataset.level, 10)) ? '' : 'none';
@@ -616,6 +651,7 @@ class ItemDetailMap {
                 document.querySelectorAll('.gr-map-var-btn').forEach(b => b.classList.remove('gr-map-var-btn--active'));
                 btn.classList.add('gr-map-var-btn--active');
                 this.currentVarSlug = slug;
+                this._showChosenVariable(btn.dataset.variableName);
                 document.dispatchEvent(new CustomEvent('gr:variable-change', {detail: {slug}}));
 
                 const url = new URL(window.location.href);
@@ -691,7 +727,9 @@ class ItemDetailMap {
         panel.addEventListener('click', e => e.stopPropagation());
         document.addEventListener('click', () => setPanel(false));
         document.addEventListener('keydown', e => {
-            if (e.key === 'Escape') setPanel(false);
+            if (e.key !== 'Escape') return;
+            if (panel.hidden) this._setFullScreen(false);
+            else setPanel(false);
         });
 
         // Each switch flips one group of the basemap style and mirrors the state.
@@ -719,6 +757,46 @@ class ItemDetailMap {
                 this._switchBasemap(bm);
             });
         });
+    }
+
+    // ── Full screen: our own overlay, as iPhones do not offer the browser's (#1110) ──
+
+    _setupFullScreen() {
+        document.getElementById('grFullOpen').addEventListener('click', () => this._setFullScreen(true));
+        document.getElementById('grFullClose').addEventListener('click', () => this._setFullScreen(false));
+    }
+
+    /** Everything on the page but `el`, what holds it and what it holds. */
+    _besides(el) {
+        const parent = el.parentElement;
+        if (!parent) return [];
+        return [...[...parent.children].filter(child => child !== el), ...this._besides(parent)];
+    }
+
+    _setFullScreen(full) {
+        const stage = document.getElementById('grMapStage');
+        if (stage.classList.contains('is-full') === full) return;
+        stage.classList.toggle('is-full', full);
+        document.documentElement.classList.toggle('gr-map-is-full', full);
+        if (full) {
+            stage.setAttribute('role', 'dialog');
+            stage.setAttribute('aria-modal', 'true');
+            this.madeInert = this._besides(stage).filter(el => !el.inert);
+        } else {
+            stage.removeAttribute('role');
+            stage.removeAttribute('aria-modal');
+        }
+        this.madeInert.forEach(el => { el.inert = full; });
+
+        // There is no page to scroll past in full screen.
+        if (full) this.map.cooperativeGestures.disable();
+        else if (ItemDetailMap.matches(ItemDetailMap.TOUCH)) this.map.cooperativeGestures.enable();
+
+        const legend = document.getElementById('grLegend').classList;
+        if (full) this.legendWasFolded = legend.contains('is-collapsed');
+        legend.toggle('is-collapsed', full || this.legendWasFolded);
+
+        document.getElementById(full ? 'grFullClose' : 'grFullOpen').focus();
     }
 
     _updateZoomReadout() {
@@ -752,8 +830,8 @@ class ItemDetailMap {
     // ── Theme (dark / light basemap) ───────────────────────────────────────
 
     _updateTheme(bm) {
-        const canvas = document.getElementById('grMapCanvas');
-        if (canvas) canvas.classList.toggle('gr-map-canvas--light', ItemDetailMap.LIGHT_BASEMAPS.has(bm));
+        const stage = document.getElementById('grMapStage');
+        if (stage) stage.classList.toggle('gr-map-canvas--light', ItemDetailMap.LIGHT_BASEMAPS.has(bm));
     }
 
     // ── Loading indicator ──────────────────────────────────────────────────
@@ -772,9 +850,23 @@ class ItemDetailMap {
         document.querySelectorAll('[data-filter-toggle]').forEach(header => {
             header.addEventListener('click', () => {
                 const panel = document.getElementById(header.dataset.filterToggle);
-                if (panel) panel.classList.toggle('is-open');
+                if (!panel) return;
+                // A card with a state of its own on a narrow page keeps the two apart.
+                if (panel.dataset.narrow && ItemDetailMap.matches(ItemDetailMap.NARROW)) {
+                    panel.dataset.narrow = panel.dataset.narrow === 'open' ? 'closed' : 'open';
+                } else {
+                    panel.classList.toggle('is-open');
+                }
             });
         });
+    }
+
+    /** Name the variable in the picker's header, and fold the picker off the map where it is above it. */
+    _showChosenVariable(name) {
+        const current = document.getElementById('grVariableCurrent');
+        if (current) current.textContent = name;
+        const picker = document.getElementById('map-filter-variables');
+        if (picker) picker.dataset.narrow = 'closed';
     }
 
     // ── Point timeseries analysis ──────────────────────────────────────────
@@ -787,9 +879,11 @@ class ItemDetailMap {
             const lat = e.lngLat.lat;
             const lng = e.lngLat.lng;
 
-            // Prefer stored hover info (desktop); fall back to pickObject (touch)
-            // (already decoded from its code, see _initTooltip).
-            let value = this.lastPickInfo?.raster?.value ?? null;
+            // Prefer stored hover info (already decoded from its code, see
+            // _initTooltip); a finger hovers nowhere, so what is stored may be
+            // of an earlier tap.
+            const hovered = ItemDetailMap.matches(ItemDetailMap.TOUCH) ? null : this.lastPickInfo;
+            let value = hovered?.raster?.value ?? null;
             if (value == null) {
                 const pick = this.deckgl.pickObject({x: e.point.x, y: e.point.y, radius: 2});
                 value = GeoRivaColourTable.decodePick(pick, this.currentImageUnscale, this.currentEncoding)?.raster?.value ?? null;
@@ -806,11 +900,15 @@ class ItemDetailMap {
     }
 
     _showClickPopup(lat, lng, value, units) {
-        if (this.currentPopup) this.currentPopup.remove();
-
         const valStr = value != null
             ? `${Number(value).toFixed(2)}${units ? ' ' + units : ''}`
             : '—';
+
+        if (ItemDetailMap.matches(ItemDetailMap.COMPACT)) {
+            this._showTappedPoint(lat, lng, valStr);
+            return;
+        }
+        if (this.currentPopup) this.currentPopup.remove();
 
         const html = `
             <div class="gr-ts-popup">
@@ -854,13 +952,67 @@ class ItemDetailMap {
         }, 0);
     }
 
+    // ── What was tapped, said under the map (#1110) ────────────────────────
+
+    _setupTapped() {
+        document.getElementById('grTappedClose').addEventListener('click', () => {
+            this._hideTapped();
+            this.areaLayer.outline(null);
+        });
+        document.getElementById('grTappedAnalyze').addEventListener('click', () => {
+            const {lat, lng} = this.tappedPoint;
+            this._hideTapped();
+            // The chart is on the page.
+            this._setFullScreen(false);
+            this._runAnalysis(lat, lng);
+        });
+    }
+
+    _showTappedPoint(lat, lng, value) {
+        this._hideTapped();
+        this.tappedPoint = {lat, lng};
+        // Not the charted point's colour: that one may still be on the map.
+        this.tapMarker = this._mark(lat, lng, '#f59e0b');
+        document.getElementById('grTappedValue').textContent = value;
+        document.getElementById('grTappedAt').textContent = `${lat.toFixed(4)}, ${this._wrapLongitude(lng).toFixed(4)}`;
+        document.getElementById('grTappedPoint').hidden = false;
+        this._openTapped();
+    }
+
+    /** The area of these properties; null, that no area is tapped any more. */
+    _showTappedArea(props) {
+        this._hideTapped();
+        if (!props || !ItemDetailMap.matches(ItemDetailMap.COMPACT)) return;
+        const box = document.getElementById('grTappedArea');
+        GeoRivaAreaMap.describe(box, this.areaLayer.areaMap, props);
+        box.hidden = false;
+        this._openTapped();
+    }
+
+    _openTapped() {
+        const strip = document.getElementById('grMapTapped');
+        strip.hidden = false;
+        strip.scrollIntoView({behavior: 'smooth', block: 'nearest'});
+    }
+
+    _hideTapped() {
+        ['grMapTapped', 'grTappedPoint', 'grTappedArea'].forEach(id => {
+            const el = document.getElementById(id);
+            if (el) el.hidden = true;
+        });
+        this.tapMarker?.remove();
+        this.tapMarker = null;
+    }
+
+    _mark(lat, lng, color) {
+        return new maplibregl.Marker({color}).setLngLat([lng, lat]).addTo(this.map);
+    }
+
     _runAnalysis(lat, lng) {
         this.tsPoint = {lat, lng};
 
         if (this.tsMarker) this.tsMarker.remove();
-        this.tsMarker = new maplibregl.Marker({color: '#00c9b1'})
-            .setLngLat([lng, lat])
-            .addTo(this.map);
+        this.tsMarker = this._mark(lat, lng, '#00c9b1');
 
         this._fetchAndRenderTimeseries(lat, lng);
     }

@@ -104,9 +104,11 @@
                 {# ── Variable panel (left) — styled as sidebar-filter card ── #}
                 {% if map_assets %}
                     <aside class="gr-map-panel">
-                        <div class="gr-sidebar-filter is-open" id="map-filter-variables">
+                        <div class="gr-sidebar-filter is-open" id="map-filter-variables" data-narrow="closed">
                             <div class="gr-sidebar-filter-header" data-filter-toggle="map-filter-variables">
                                 <span>{% trans "Variable" %}</span>
+                                {# Said where the picker is folded above the map: which variable is on it #}
+                                <span class="gr-map-panel-current" id="grVariableCurrent">{% for asset in map_assets %}{% if asset.variable.slug == active_var_slug %}{{ asset.variable.name }}{% endif %}{% endfor %}</span>
                                 <i class="bi bi-chevron-down"></i>
                             </div>
                             <div class="gr-sidebar-filter-body">
@@ -156,20 +158,22 @@
                     </aside>
                 {% endif %}
 
-                {# ── Map canvas (right) ── #}
-                <div class="gr-map-canvas gr-map-canvas--light" id="grMapCanvas">
-                    <div id="grMap"></div>
+                {% comment %}
+                    ── Map (right) ── the map and what goes with it. The switcher and the legend float over
+                    the map; on a phone they stand above and below it, and what was tapped is said under it (#1110).
+                {% endcomment %}
+                <div class="gr-map-stage gr-map-canvas--light" id="grMapStage" aria-label="{% trans 'Map' %}">
 
                     {% comment %}
-                        Layer mode switcher — floats inside map, where the collection offers an area map
+                        Layer mode switcher — floats over the map, or above it on a phone, where the collection offers an area map
                         (ADR 0065). Picking a level computes what is missing; hidden for a variable
                         whose statistics cannot be computed.
                     {% endcomment %}
                     {% if boundary_stats_levels %}
-                        <div class="gr-map-layer-controls">
-                            <div class="gr-map-layer-switcher"
-                                 id="grLayerSwitcher"
-                                 {% if not boundary_levels_active %}style="display:none"{% endif %}>
+                        <div class="gr-map-layer-controls"
+                             id="grLayerSwitcher"
+                             {% if not boundary_levels_active %}hidden{% endif %}>
+                            <div class="gr-map-layer-switcher">
                                 <button type="button" class="gr-map-layer-btn is-active" data-mode="raster">
                                     <i class="bi bi-image"></i> {% trans "Raster" %}
                                 </button>
@@ -192,25 +196,168 @@
                         </div>
                     {% endif %}
 
-                    {# The time drawn, top right: orient without scrolling to the header #}
-                    <dl class="gr-map-time">
-                        <div class="gr-map-time-row">
-                            <dt>{% trans "Valid" %}</dt>
-                            {% with valid=item|item_display_time:collection.time_resolution %}
-                                <dd><span class="gr-map-time-at">{{ valid }}{% if ":" in valid %} UTC{% endif %}</span></dd>
-                            {% endwith %}
-                        </div>
-                        {% if item.reference_time %}
-                            <div class="gr-map-time-row">
-                                <dt>{% trans "Run" %}</dt>
-                                <dd><span class="gr-map-time-at">{{ item.reference_time|date:"d M Y H:i" }} UTC</span></dd>
-                            </div>
-                            <div class="gr-map-time-row">
-                                <dt>{% trans "Lead" %}</dt>
-                                <dd>{{ item.lead_label }}</dd>
-                            </div>
+                    {# Previous and Next on a phone, beside the map they change; the header has them elsewhere #}
+                    <nav class="gr-item-nav gr-item-nav--map" aria-label="{% trans 'Previous and next' %}">
+                        {% if prev_item %}
+                            <a href="{{ collection_url }}items/{{ prev_item.pk }}/?variable={{ active_var_slug }}"
+                               class="gr-item-nav-step" aria-label="{% trans 'Previous' %}"><i class="bi bi-chevron-left"></i></a>
+                        {% else %}
+                            <span class="gr-item-nav-step is-disabled"><i class="bi bi-chevron-left"></i></span>
                         {% endif %}
-                    </dl>
+                        {% with valid=item|item_display_time:collection.time_resolution %}
+                            <span class="gr-item-nav-current">{{ valid }}{% if ":" in valid %} UTC{% endif %}</span>
+                        {% endwith %}
+                        {% if next_item %}
+                            <a href="{{ collection_url }}items/{{ next_item.pk }}/?variable={{ active_var_slug }}"
+                               class="gr-item-nav-step" aria-label="{% trans 'Next' %}"><i class="bi bi-chevron-right"></i></a>
+                        {% else %}
+                            <span class="gr-item-nav-step is-disabled"><i class="bi bi-chevron-right"></i></span>
+                        {% endif %}
+                    </nav>
+
+                    <div class="gr-map-canvas" id="grMapCanvas">
+                        <div id="grMap" data-gestures="{% trans 'Use two fingers to move the map' %}"></div>
+
+                        <button type="button" class="gr-map-full-close" id="grFullClose"
+                                aria-label="{% trans 'Close full screen' %}">
+                            <i class="bi bi-x-lg" aria-hidden="true"></i>
+                        </button>
+
+                        {# The time drawn, top right: orient without scrolling to the header #}
+                        <dl class="gr-map-time">
+                            <div class="gr-map-time-row">
+                                <dt>{% trans "Valid" %}</dt>
+                                {% with valid=item|item_display_time:collection.time_resolution %}
+                                    <dd><span class="gr-map-time-at">{{ valid }}{% if ":" in valid %} UTC{% endif %}</span></dd>
+                                {% endwith %}
+                            </div>
+                            {% if item.reference_time %}
+                                <div class="gr-map-time-row">
+                                    <dt>{% trans "Run" %}</dt>
+                                    <dd><span class="gr-map-time-at">{{ item.reference_time|date:"d M Y H:i" }} UTC</span></dd>
+                                </div>
+                                <div class="gr-map-time-row">
+                                    <dt>{% trans "Lead" %}</dt>
+                                    <dd>{{ item.lead_label }}</dd>
+                                </div>
+                            {% endif %}
+                        </dl>
+
+                        {# The area under the pointer: the statistic its map shows, then mean, min and max (#991) #}
+                        {% if boundary_stats_levels %}
+                            {% include "visualization/_area_tooltip.html" with id="grBoundaryTooltip" %}
+                        {% endif %}
+
+                        {# Loading #}
+                        <div class="gr-map-loading" id="grMapLoading" role="status" style="display:none">
+                            <div class="gr-map-spinner"></div>
+                            <span id="grMapLoadingMsg"
+                                  data-loading="{% trans 'Loading layer…' %}"
+                                  data-computing="{% if areas_read_from_store %}{% trans "Computing… These values are read from their source, so the first time can take up to a minute." %}{% else %}{% trans 'Computing…' %}{% endif %}">{% trans "Loading layer…" %}</span>
+                        </div>
+
+                        {# The area map could not be drawn: why, with the raster left in place #}
+                        <div class="gr-map-notice" id="grMapAreaNotice" role="status" hidden
+                             data-failed="{% trans 'The areas could not be computed.' %}"
+                             data-no-values="{% trans 'No area at this level has a value here.' %}">
+                            <span id="grMapAreaNoticeMsg"></span>
+                            <button type="button" class="gr-map-notice-btn" id="grMapAreaRetry">{% trans "Try again" %}</button>
+                        </div>
+
+                        {# No visual asset for the selected variable (hidden via CSS until JS shows it) #}
+                        <div class="gr-map-no-visual" id="grMapNoVisual">
+                            <i class="bi bi-eye-slash"></i>
+                            <span id="grMapNoVisualMsg">{% trans "No map preview available for this variable." %}</span>
+                        </div>
+
+                        {# Map controls: settings panel, toolbar and readout, stacked bottom-right #}
+                        <div class="gr-map-controls">
+                            <div class="gr-map-settings" id="grMapSettings" role="dialog"
+                                 aria-label="{% trans 'Map settings' %}" hidden>
+                                <div class="gr-map-settings-header">
+                                    <span class="gr-map-settings-title">{% trans "Map settings" %}</span>
+                                    <button type="button" class="gr-map-settings-close" id="grSettingsClose"
+                                            aria-label="{% trans 'Close' %}">
+                                        <i class="bi bi-x-lg"></i>
+                                    </button>
+                                </div>
+                                <div class="gr-map-settings-switches">
+                                    <button type="button" class="gr-map-switch is-on" id="grLabelsToggle"
+                                            role="switch" aria-checked="true">
+                                        <span class="gr-map-switch-label">
+                                            <i class="bi bi-fonts"></i>{% trans "Show labels" %}
+                                        </span>
+                                        <span class="gr-map-switch-track" aria-hidden="true"></span>
+                                    </button>
+                                    <button type="button" class="gr-map-switch is-on" id="grBoundariesToggle"
+                                            role="switch" aria-checked="true">
+                                        <span class="gr-map-switch-label">
+                                            <i class="bi bi-bounding-box"></i>{% trans "Borders and coastline" %}
+                                        </span>
+                                        <span class="gr-map-switch-track" aria-hidden="true"></span>
+                                    </button>
+                                </div>
+                                <div class="gr-map-settings-title">{% trans "Map styles" %}</div>
+                                <div class="gr-map-settings-styles">
+                                    <button type="button" class="gr-map-tile gr-map-style-tile is-active"
+                                            data-basemap="light">
+                                        <span class="gr-map-style-swatch gr-map-style-swatch--light"></span>
+                                        <span>{% trans "Light" %}</span>
+                                    </button>
+                                    <button type="button" class="gr-map-tile gr-map-style-tile" data-basemap="dark">
+                                        <span class="gr-map-style-swatch gr-map-style-swatch--dark"></span>
+                                        <span>{% trans "Dark" %}</span>
+                                    </button>
+                                </div>
+                            </div>
+                            <div class="gr-map-toolbar">
+                                <button type="button" class="gr-map-toolbar-btn" id="grZoomOut"
+                                        aria-label="{% trans 'Zoom out' %}">
+                                    <i class="bi bi-dash-lg"></i>
+                                </button>
+                                <button type="button" class="gr-map-toolbar-btn" id="grZoomIn"
+                                        aria-label="{% trans 'Zoom in' %}">
+                                    <i class="bi bi-plus-lg"></i>
+                                </button>
+                                <button type="button" class="gr-map-toolbar-btn" id="grZoomToData"
+                                        title="{% trans 'Zoom to data' %}" aria-label="{% trans 'Zoom to data' %}">
+                                    <i class="bi bi-aspect-ratio" aria-hidden="true"></i>
+                                </button>
+                                <button type="button" class="gr-map-toolbar-btn gr-map-full-open" id="grFullOpen"
+                                        title="{% trans 'Full screen' %}" aria-label="{% trans 'Full screen' %}">
+                                    <i class="bi bi-fullscreen" aria-hidden="true"></i>
+                                </button>
+                                <button type="button" class="gr-map-toolbar-btn" id="grSettingsBtn"
+                                        aria-label="{% trans 'Map settings' %}" aria-expanded="false"
+                                        aria-controls="grMapSettings">
+                                    <i class="bi bi-gear-fill"></i>
+                                </button>
+                            </div>
+                            <div class="gr-map-readout">
+                                <span id="grMapZoom">zoom: —</span>
+                                <span id="grMapCoords">—</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    {# What was tapped, where there is no pointer to hover with: a point's value, or an area's #}
+                    <div class="gr-map-tapped" id="grMapTapped" role="status" hidden>
+                        <div class="gr-map-tapped-point" id="grTappedPoint" hidden>
+                            <div>
+                                <strong class="gr-map-tapped-value" id="grTappedValue"></strong>
+                                <span class="gr-map-tapped-at" id="grTappedAt"></span>
+                            </div>
+                            <button type="button" class="gr-map-tapped-analyze" id="grTappedAnalyze">
+                                <i class="bi bi-graph-up" aria-hidden="true"></i> {% trans "Analyze" %}
+                            </button>
+                        </div>
+                        {% if boundary_stats_levels %}
+                            {% include "visualization/_area_tooltip.html" with id="grTappedArea" %}
+                        {% endif %}
+                        <button type="button" class="gr-map-tapped-close" id="grTappedClose" aria-label="{% trans 'Close' %}">
+                            <i class="bi bi-x-lg" aria-hidden="true"></i>
+                        </button>
+                    </div>
 
                     {# Legend #}
                     <div class="gr-map-legend" id="grLegend" style="display:none">
@@ -230,98 +377,6 @@
                             </div>
                             <input type="range" class="gr-map-opacity-slider" id="grOpacitySlider"
                                    min="0" max="100" value="100">
-                        </div>
-                    </div>
-
-                    {# The area under the pointer: the statistic its map shows, then mean, min and max (#991) #}
-                    {% if boundary_stats_levels %}
-                        {% include "visualization/_area_tooltip.html" with id="grBoundaryTooltip" %}
-                    {% endif %}
-
-                    {# Loading #}
-                    <div class="gr-map-loading" id="grMapLoading" role="status" style="display:none">
-                        <div class="gr-map-spinner"></div>
-                        <span id="grMapLoadingMsg"
-                              data-loading="{% trans 'Loading layer…' %}"
-                              data-computing="{% if areas_read_from_store %}{% trans "Computing… These values are read from their source, so the first time can take up to a minute." %}{% else %}{% trans 'Computing…' %}{% endif %}">{% trans "Loading layer…" %}</span>
-                    </div>
-
-                    {# The area map could not be drawn: why, with the raster left in place #}
-                    <div class="gr-map-notice" id="grMapAreaNotice" role="status" hidden
-                         data-failed="{% trans 'The areas could not be computed.' %}"
-                         data-no-values="{% trans 'No area at this level has a value here.' %}">
-                        <span id="grMapAreaNoticeMsg"></span>
-                        <button type="button" class="gr-map-notice-btn" id="grMapAreaRetry">{% trans "Try again" %}</button>
-                    </div>
-
-                    {# No visual asset for the selected variable (hidden via CSS until JS shows it) #}
-                    <div class="gr-map-no-visual" id="grMapNoVisual">
-                        <i class="bi bi-eye-slash"></i>
-                        <span id="grMapNoVisualMsg">{% trans "No map preview available for this variable." %}</span>
-                    </div>
-
-                    {# Map controls: settings panel, toolbar and readout, stacked bottom-right #}
-                    <div class="gr-map-controls">
-                        <div class="gr-map-settings" id="grMapSettings" role="dialog"
-                             aria-label="{% trans 'Map settings' %}" hidden>
-                            <div class="gr-map-settings-header">
-                                <span class="gr-map-settings-title">{% trans "Map settings" %}</span>
-                                <button type="button" class="gr-map-settings-close" id="grSettingsClose"
-                                        aria-label="{% trans 'Close' %}">
-                                    <i class="bi bi-x-lg"></i>
-                                </button>
-                            </div>
-                            <div class="gr-map-settings-switches">
-                                <button type="button" class="gr-map-switch is-on" id="grLabelsToggle"
-                                        role="switch" aria-checked="true">
-                                    <span class="gr-map-switch-label">
-                                        <i class="bi bi-fonts"></i>{% trans "Show labels" %}
-                                    </span>
-                                    <span class="gr-map-switch-track" aria-hidden="true"></span>
-                                </button>
-                                <button type="button" class="gr-map-switch is-on" id="grBoundariesToggle"
-                                        role="switch" aria-checked="true">
-                                    <span class="gr-map-switch-label">
-                                        <i class="bi bi-bounding-box"></i>{% trans "Borders and coastline" %}
-                                    </span>
-                                    <span class="gr-map-switch-track" aria-hidden="true"></span>
-                                </button>
-                            </div>
-                            <div class="gr-map-settings-title">{% trans "Map styles" %}</div>
-                            <div class="gr-map-settings-styles">
-                                <button type="button" class="gr-map-tile gr-map-style-tile is-active"
-                                        data-basemap="light">
-                                    <span class="gr-map-style-swatch gr-map-style-swatch--light"></span>
-                                    <span>{% trans "Light" %}</span>
-                                </button>
-                                <button type="button" class="gr-map-tile gr-map-style-tile" data-basemap="dark">
-                                    <span class="gr-map-style-swatch gr-map-style-swatch--dark"></span>
-                                    <span>{% trans "Dark" %}</span>
-                                </button>
-                            </div>
-                        </div>
-                        <div class="gr-map-toolbar">
-                            <button type="button" class="gr-map-toolbar-btn" id="grZoomOut"
-                                    aria-label="{% trans 'Zoom out' %}">
-                                <i class="bi bi-dash-lg"></i>
-                            </button>
-                            <button type="button" class="gr-map-toolbar-btn" id="grZoomIn"
-                                    aria-label="{% trans 'Zoom in' %}">
-                                <i class="bi bi-plus-lg"></i>
-                            </button>
-                            <button type="button" class="gr-map-toolbar-btn" id="grZoomToData"
-                                    title="{% trans 'Zoom to data' %}" aria-label="{% trans 'Zoom to data' %}">
-                                <i class="bi bi-fullscreen" aria-hidden="true"></i>
-                            </button>
-                            <button type="button" class="gr-map-toolbar-btn" id="grSettingsBtn"
-                                    aria-label="{% trans 'Map settings' %}" aria-expanded="false"
-                                    aria-controls="grMapSettings">
-                                <i class="bi bi-gear-fill"></i>
-                            </button>
-                        </div>
-                        <div class="gr-map-readout">
-                            <span id="grMapZoom">zoom: —</span>
-                            <span id="grMapCoords">—</span>
                         </div>
                     </div>
                 </div>

@@ -14,7 +14,7 @@ test("Previous and Next follow the variable chosen on the map", async () => {
   };
   const found = { ".gr-map-var-btn": [button], ".gr-item-nav a": links };
   const { ItemDetailMap } = loadItemPage({
-    document: { querySelectorAll: (selector) => found[selector] ?? [], dispatchEvent() {} },
+    document: { getElementById: () => null, querySelectorAll: (selector) => found[selector] ?? [], dispatchEvent() {} },
     CustomEvent: class {},
     history: { replaceState() {} },
     location: { href: "https://kmd.example/items/8/?variable=rain" },

@@ -30,6 +30,10 @@
     flex-shrink: 0;
 }
 
+.gr-item-nav--map {
+    display: none;
+}
+
 .gr-item-nav .is-disabled {
     opacity: 0.35;
     cursor: not-allowed;
@@ -439,44 +443,45 @@
    ========================================================================== */
 
 @media (max-width: 768px) {
-    .gr-item-nav {
-        margin-left: 0;
-        margin-top: 1rem;
-        width: 100%;
-        justify-content: space-between;
+    /* Stepping through times is done beside the map, not above the title. */
+    .gr-catalog-header .gr-item-nav {
+        display: none;
+    }
+
+    .gr-item-nav--map {
+        display: flex;
+        gap: 0;
+        margin: 0 0 0.5rem;
+        background: var(--gr-page-light);
+        border: 1px solid var(--gr-page-light-border);
+        border-radius: var(--gr-radius-lg);
+    }
+
+    /* Scrolled to when a chart opens: its title stops below the sticky navbar. */
+    #grTimeseriesPanel {
+        scroll-margin-top: 4rem;
+    }
+
+    .gr-item-nav-step {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        width: 3.5rem;
+        height: 2.75rem;
+        color: var(--gr-page-text-1);
+    }
+
+    .gr-item-nav-current {
+        flex: 1;
+        text-align: center;
+        font-family: var(--gr-font-mono);
+        font-size: 0.875rem;
+        color: var(--gr-page-text-1);
     }
 
     .gr-map-section .gr-container {
         padding-left: 0.5rem;
         padding-right: 0.5rem;
-    }
-
-    .gr-map-shell {
-        border-radius: var(--gr-radius-lg);
-    }
-
-    .gr-map-section .gr-map-canvas {
-        flex: none;
-        width: 100%;
-        height: 420px;
-        position: relative;
-        top: 0;
-        border-radius: var(--gr-radius-lg);
-        border-left: 1px solid var(--gr-light-border);
-        border-right: 1px solid var(--gr-light-border);
-        order: -1;
-    }
-
-    .gr-map-section .gr-map-panel {
-        width: 100%;
-        margin-top: 0.5rem;
-    }
-}
-
-@media (max-width: 480px) {
-    .gr-map-section .gr-map-canvas {
-        flex: none;
-        height: 360px;
     }
 }
 

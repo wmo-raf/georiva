@@ -13,6 +13,9 @@
  *         layer.setOpacity(0.6);  // of what is drawn, and of what is drawn after
  *     }
  *
+ * Where there is no pointer to hover with, `onTap` is called with the properties of the area
+ * tapped, or null when none was or the areas go; `GeoRivaAreaMap.describe` fills a box with them.
+ *
  * The legend is the page's to place: `areaMap.legend`, for legend.js, which must
  * be loaded: the hover box writes its values with it.
  */
@@ -101,11 +104,34 @@
         return ['case', ['boolean', ['feature-state', 'hovered'], false], 0.85 * opacity, 0.65 * opacity];
     }
 
+    /**
+     * The area's name, the statistic the map shows, then the others of mean, min and max, in the
+     * served unit. An area holding no cell's centre has a count of 0 and the value of the cell it
+     * lies in (#985): the box says so in place of the others, which are that same value.
+     */
+    function describe(box, areaMap, props) {
+        const {statistic, statistic_label: label, unit} = areaMap;
+        const part = name => box.querySelector(`[data-part="${name}"]`);
+        const value = key => (props[key] != null ? `${GeoRivaLegend.readout(Number(props[key]))} ${unit}`.trim() : '—');
+
+        const small = props.count === 0;
+
+        part('name').textContent = props.name_3 || props.name_2 || props.name_1 || props.name_0 || '—';
+        part('label').textContent = label;
+        part('shown').textContent = value(statistic);
+        ['mean', 'min', 'max'].forEach(key => {
+            part(key).textContent = value(key);
+            part(key).parentElement.hidden = small || key === statistic;
+        });
+        part('small').hidden = !small;
+    }
+
     class AreaLayer {
-        constructor(map, {tooltip, beforeId}) {
+        constructor(map, {tooltip, beforeId, onTap = null}) {
             this.map = map;
             this.tooltip = tooltip;
             this.beforeId = beforeId;
+            this.onTap = onTap;
             this.areaMap = null;
             this.tiles = null;
             this.hoveredId = null;
@@ -113,6 +139,7 @@
             // Stable references for map.on / map.off symmetry
             this._onHover = this._handleHover.bind(this);
             this._onLeave = this._handleLeave.bind(this);
+            this._onClick = this._handleClick.bind(this);
         }
 
         /** Draw `areaMap` from `tiles`; the tiles already drawn are only coloured again. */
@@ -155,6 +182,7 @@
 
             this.map.on('mousemove', FILL, this._onHover);
             this.map.on('mouseleave', FILL, this._onLeave);
+            if (this.onTap) this.map.on('click', this._onClick);
         }
 
         /** The outlines stay as they are: they say where the areas are when the fill is gone. */
@@ -170,6 +198,8 @@
             if (this.map.getSource(SOURCE)) this.map.removeSource(SOURCE);
             this.map.off('mousemove', FILL, this._onHover);
             this.map.off('mouseleave', FILL, this._onLeave);
+            this.map.off('click', this._onClick);
+            if (this.onTap && this.areaMap) this.onTap(null);
             if (this.tooltip) this.tooltip.hidden = true;
             this.hoveredId = null;
             this.areaMap = null;
@@ -186,17 +216,28 @@
             }
         }
 
+        /** Outline one area, or none. */
+        outline(id) {
+            this._markHovered(false);
+            this.hoveredId = id;
+            this._markHovered(true);
+        }
+
+        _handleClick(e) {
+            const [feature] = this.map.queryRenderedFeatures(e.point, {layers: [FILL]});
+            this.outline(feature?.id ?? null);
+            this.onTap(feature?.properties ?? null);
+        }
+
         _handleHover(e) {
             if (!e.features?.length) return;
             this.map.getCanvas().style.cursor = 'pointer';
 
             const feature = e.features[0];
-            this._markHovered(false);
-            this.hoveredId = feature.id;
-            this._markHovered(true);
+            this.outline(feature.id);
 
             if (this.tooltip && this.areaMap) {
-                this._fillTooltip(feature.properties);
+                describe(this.tooltip, this.areaMap, feature.properties);
                 this.tooltip.hidden = false;
                 this.tooltip.style.left = `${e.point.x + 12}px`;
                 this.tooltip.style.top = `${e.point.y - 10}px`;
@@ -205,31 +246,8 @@
 
         _handleLeave() {
             this.map.getCanvas().style.cursor = '';
-            this._markHovered(false);
-            this.hoveredId = null;
+            this.outline(null);
             if (this.tooltip) this.tooltip.hidden = true;
-        }
-
-        /**
-         * The area's name, the statistic the map shows, then the others of mean, min and max, in the
-         * served unit. An area holding no cell's centre has a count of 0 and the value of the cell it
-         * lies in (#985): the box says so in place of the others, which are that same value.
-         */
-        _fillTooltip(props) {
-            const {statistic, statistic_label: label, unit} = this.areaMap;
-            const part = name => this.tooltip.querySelector(`[data-part="${name}"]`);
-            const value = key => (props[key] != null ? `${GeoRivaLegend.readout(Number(props[key]))} ${unit}`.trim() : '—');
-
-            const small = props.count === 0;
-
-            part('name').textContent = props.name_3 || props.name_2 || props.name_1 || props.name_0 || '—';
-            part('label').textContent = label;
-            part('shown').textContent = value(statistic);
-            ['mean', 'min', 'max'].forEach(key => {
-                part(key).textContent = value(key);
-                part(key).parentElement.hidden = small || key === statistic;
-            });
-            part('small').hidden = !small;
         }
     }
 
@@ -239,6 +257,7 @@
         errorDetail,
         tileUrl,
         colourExpression,
+        describe,
         layer: (map, options) => new AreaLayer(map, options),
     };
 })(window);

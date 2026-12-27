@@ -116,8 +116,10 @@
 }
 
 /* A light island: the overlays on a light basemap stay light in both
-   schemes. The canvas's children, not the canvas, whose frame belongs to the
-   page. It puts the :root light values back. */
+   schemes. On the item page the class is on the map's stage, whose children
+   these are: what stands beside the map, and its frame, take the page's
+   colours from the stage's --gr-page-* tokens. It puts the :root light
+   values back. */
 .gr-map-canvas--light > * {
     --gr-light: #ffffff;
     --gr-light-1: #f7f9fc;
