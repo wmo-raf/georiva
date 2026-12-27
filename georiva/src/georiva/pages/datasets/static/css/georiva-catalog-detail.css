@@ -133,4 +133,35 @@
     .gr-catalog-meta-grid {
         gap: 1rem 1.5rem;
     }
+
+    /* One way back, to the parent: the title below says the rest (#1110). */
+    .gr-breadcrumb {
+        margin-bottom: 0.5rem;
+        font-size: 0.8rem;
+        letter-spacing: 0;
+    }
+
+    .gr-breadcrumb > *,
+    .gr-breadcrumb .bi {
+        display: none;
+    }
+
+    .gr-breadcrumb > a:last-of-type {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.5rem;
+        min-height: 2.75rem;
+        color: var(--gr-dark-text-2);
+    }
+
+    .gr-breadcrumb > a:last-of-type::before {
+        content: "\2039";
+        font-size: 1.3rem;
+        line-height: 1;
+    }
+
+    /* The parent again. */
+    .gr-catalog-header-eyebrow:has(.gr-eyebrow-link) {
+        display: none;
+    }
 }

@@ -13,6 +13,7 @@ test("the site's script leaves the Collections figure alone", async () => {
       getElementById: (id) => (id === "stat-collections" ? figure : null),
       querySelectorAll: () => [],
     },
+    matchMedia: () => ({ matches: false }),
     // What STAC's collections listing answers: the catalogs, six of them.
     fetch: async () => ({ ok: true, json: async () => ({ collections: Array(6).fill({}), links: [] }) }),
   };

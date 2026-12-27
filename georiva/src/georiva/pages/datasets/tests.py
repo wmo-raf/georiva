@@ -249,7 +249,7 @@ class ItemDetailBoundaryAvailabilityTests(TestCase):
             response = self.client.get(url, {"variable": variable.slug})
             self.assertContains(
                 response,
-                f'<span class="gr-map-panel-current" id="grVariableCurrent">{variable.name}</span>',
+                f'<span class="gr-sidebar-filter-current" id="grVariableCurrent">{variable.name}</span>',
                 count=1,
                 html=True,
             )
@@ -964,6 +964,18 @@ class VariableOrderTests(TestCase):
         self.assertEqual([v.slug for v in context["variables"]], ["msl", "t2m", "tcc", "forecast"])
         self.assertEqual(context["active_var_slug"], "msl")
 
+    def test_the_folded_filter_names_the_level_of_the_variable_listed(self):
+        from georiva.core.models import Variable
+
+        variable = Variable.objects.get(slug="t2m", collection=self.collection)
+        level = {"source_name": "t", "vertical_dimension": "isobaricInhPa", "vertical_value": 850.0}
+        variable.sources = [("primary", level)]
+        variable.save()
+
+        response = self.client.get(f"{self.index.url}{self.catalog.slug}/{self.collection.slug}/?variable=t2m")
+
+        self.assertContains(response, '<span class="gr-sidebar-filter-current">Air temperature · 850 hPa</span>')
+
     def test_the_item_page_draws_variables_by_name_and_defaults_to_the_first(self):
         context = self._get(f"items/{self.item.pk}/")
 
@@ -1167,6 +1179,22 @@ class CollectionsPerPageTests(TestCase):
         self.assertEqual(response.status_code, 200)
         self.assertEqual(list(response.context["catalogs"]), [self.catalog])
 
+    def test_its_pages_are_named_by_page_and_keep_the_filters(self):
+        make_org_tree(self.organisation, slug="second")
+        type(self.index).objects.filter(pk=self.index.pk).update(collections_per_page=1)
+
+        response = self.client.get(self.index.url, {"q": ""}, HTTP_HOST="kenya.georiva.test")
+
+        self.assertContains(response, "Page 1 of 2")
+        self.assertContains(response, 'href="?q=&amp;page=2"')
+        self.assertNotContains(response, "&amp;p=2")
+
+    def test_a_filter_nothing_carries_is_still_named_in_its_header(self):
+        response = self.client.get(self.index.url, {"topic": "gone"}, HTTP_HOST="kenya.georiva.test")
+
+        self.assertContains(response, '<span class="gr-sidebar-filter-current">gone</span>', html=True)
+        self.assertContains(response, '<span class="gr-sidebar-filter-current">All</span>', html=True)
+
 
 @override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
 class ForecastDefaultRunTests(ForecastRunsFixture):
@@ -1278,6 +1306,14 @@ class ActiveFiltersTests(ForecastRunsFixture):
         self.assertIn("Run · 01 Mar 2026 06:00 UTC", line)
         self.assertIn("latest", line)
         self.assertNotIn("no longer available", line)
+
+    def test_each_filter_is_served_folded_for_a_phone_and_says_what_it_is_set_to(self):
+        body = self._get(date="2026-03-01").content.decode()
+        for card, said in (("filter-date", "01 Mar 2026"), ("filter-reftime", "01 Mar 2026 06:00 UTC")):
+            with self.subTest(card):
+                header = self._between(body, f'id="{card}"', "bi-chevron-down")
+                self.assertIn('data-narrow="closed"', header)
+                self.assertIn(f'<span class="gr-sidebar-filter-current">{said}</span>', header)
 
     def test_an_arriving_run_says_so(self):
         line = self._active_filters(run=self.R3.isoformat())

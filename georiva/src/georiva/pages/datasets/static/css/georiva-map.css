@@ -1337,10 +1337,6 @@
    Narrow: only small controls stay on the map (#1110)
    ========================================================================== */
 
-.gr-map-panel-current {
-    display: none;
-}
-
 @media (max-width: 768px) {
     .gr-map-shell {
         flex-direction: column;
@@ -1357,39 +1353,9 @@
         margin-bottom: 0;
     }
 
-    .gr-map-panel .gr-sidebar-filter-header {
-        gap: 0.75rem;
-        min-height: 2.75rem;
-    }
-
-    .gr-map-panel-current {
-        display: block;
-        flex: 1;
-        min-width: 0;
-        overflow: hidden;
-        text-overflow: ellipsis;
-        white-space: nowrap;
-        text-align: right;
-        font-weight: 500;
-        color: var(--gr-accent-dark);
-    }
-
-    .gr-sidebar-filter[data-narrow="closed"] > .gr-sidebar-filter-body {
-        display: none;
-    }
-
-    .gr-sidebar-filter[data-narrow="open"] > .gr-sidebar-filter-body {
-        display: block;
+    .gr-map-panel .gr-sidebar-filter[data-narrow="open"] > .gr-sidebar-filter-body {
         max-height: 60vh;
         overflow-y: auto;
-    }
-
-    .gr-sidebar-filter[data-narrow="closed"] > .gr-sidebar-filter-header i {
-        transform: none;
-    }
-
-    .gr-sidebar-filter[data-narrow="open"] > .gr-sidebar-filter-header i {
-        transform: rotate(180deg);
     }
 
     .gr-map-stage:not(.is-full) {

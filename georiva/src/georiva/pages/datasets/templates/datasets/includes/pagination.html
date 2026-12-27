@@ -1,4 +1,10 @@
 {% load i18n georiva_tags %}
+{% comment %}
+    A listing's pages. Takes `items` (the page), `page_range` (elided) and, where it is not `p`, `param`:
+    the query parameter naming the page.
+    `count_shown_above` leaves out the number of items, for a page that already says it. A narrow page shows Previous, "Page 1 of 23" and Next.
+{% endcomment %}
+{% firstof param "p" as param %}
 {% if items.paginator.num_pages > 1 %}
     <nav class="pagination" aria-label="{% trans 'Pagination' %}">
 
@@ -13,7 +19,7 @@
         <ul>
             <li class="prev">
                 <a{% if items.has_previous %}
-                    href="?{% query_string_replace 'p' items.previous_page_number %}"{% endif %}>
+                    href="?{% query_string_replace param items.previous_page_number %}"{% endif %}>
                     <i class="bi bi-arrow-left"></i>
                     {% trans "Previous" %}
                 </a>
@@ -24,7 +30,7 @@
                     {% if page_num == items.paginator.ELLIPSIS %}
                         <span>{{ page_num }}</span>
                     {% else %}
-                        <a href="?{% query_string_replace 'p' page_num %}"{% if page_num == items.number %}
+                        <a href="?{% query_string_replace param page_num %}"{% if page_num == items.number %}
                            aria-current="page"{% endif %}>
                             {{ page_num }}
                         </a>
@@ -32,8 +38,15 @@
                 </li>
             {% endfor %}
 
+            {# Beside the buttons, where there is no room for the numbers #}
+            <li class="pagination__page-of">
+                {% blocktrans trimmed with page_num=items.number total_pages=items.paginator.num_pages %}
+                    Page {{ page_num }} of {{ total_pages }}
+                {% endblocktrans %}
+            </li>
+
             <li class="next">
-                <a{% if items.has_next %} href="?{% query_string_replace 'p' items.next_page_number %}"{% endif %}>
+                <a{% if items.has_next %} href="?{% query_string_replace param items.next_page_number %}"{% endif %}>
                     {% trans "Next" %}
                     <i class="bi bi-arrow-right"></i>
                 </a>
@@ -41,9 +54,7 @@
         </ul>
 
         <div class="pagination__end">
-            <p>
-                {{ items.paginator.count }} item{{ items.paginator.count|pluralize }}
-            </p>
+            {% if not count_shown_above %}<p>{{ items.paginator.count }} item{{ items.paginator.count|pluralize }}</p>{% endif %}
         </div>
     </nav>
 {% endif %}

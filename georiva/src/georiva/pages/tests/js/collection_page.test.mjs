@@ -59,7 +59,7 @@ class Option extends Element {
 }
 
 /** The page after its script has run, and what a visitor and a slow server do to it. */
-function openPage({ date = "" } = {}) {
+function openPage({ date = "", narrow = false } = {}) {
   const body = new Element("body");
   const form = body.appendChild(new Element("form"));
   form.id = "grItemsFilterForm";
@@ -80,15 +80,20 @@ function openPage({ date = "" } = {}) {
   );
   picker.appendChild(Object.assign(new Element("button"), { id: "grPickerApply", disabled: true }));
 
+  const metadata = body.appendChild(Object.assign(new Element("details"), { open: true }));
+  metadata.className = "gr-collection-metadata-details";
+
   const asked = [];
   const page = {
     URL,
     URLSearchParams,
     document: {
       getElementById: (id) => body.querySelector(`#${id}`),
+      querySelector: (selector) => body.querySelector(selector),
       querySelectorAll: (selector) => body.querySelectorAll(selector),
       createElement: () => new Option(),
     },
+    matchMedia: () => ({ matches: narrow }),
     fetch: (url) =>
       new Promise((resolve) => {
         asked.push({ query: new URL(url, "http://portal.test").search, resolve });
@@ -98,7 +103,7 @@ function openPage({ date = "" } = {}) {
   vm.runInNewContext(SCRIPT, page, { filename: "collection-detail.js" });
 
   return {
-    ...{ variable, run, year, month, day, hour, submitted },
+    ...{ variable, run, year, month, day, hour, submitted, metadata },
     /** Answers the oldest unanswered request whose query holds `part`. */
     async answer(part, values) {
       const at = asked.findIndex(({ query }) => query.includes(part));
@@ -173,4 +178,9 @@ test("another variable keeps the date filter, another run clears it", () => {
   // Back to this page as it was left, as a browser may restore it.
   page.variable.dispatch("change");
   assert.deepEqual(page.submitted, [false, true]);
+});
+
+test("the metadata starts folded on a narrow page only", () => {
+  assert.equal(openPage({ narrow: true }).metadata.open, false);
+  assert.equal(openPage({ narrow: false }).metadata.open, true);
 });

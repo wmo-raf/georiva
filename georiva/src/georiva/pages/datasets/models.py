@@ -240,14 +240,22 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
         paginator = Paginator(catalogs, self.collections_per_page or DEFAULT_COLLECTIONS_PER_PAGE)
         page_obj = paginator.get_page(request.GET.get("page"))
 
+        # What each filter is set to, as its header says it: a value nothing here carries, as it was asked for.
+        options = self._catalog_filter_context(request)
+        topic_names = {topic.slug: topic.name for topic in options["topics"]}
+        resolution_names = dict(options["time_resolutions"])
+
         return render(
             request,
             "datasets/index.html",
             {
                 "page": self,
                 "catalogs": page_obj,
+                "page_range": paginator.get_elided_page_range(page_obj.number),
                 "filters": filters,
-                **self._catalog_filter_context(request),
+                "topic_label": topic_names.get(filters["topic"], filters["topic"]),
+                "resolution_label": resolution_names.get(filters["resolution"], filters["resolution"]),
+                **options,
             },
         )
 
@@ -352,6 +360,8 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
             active_var_slug = fallback.slug if fallback else active_var_slug
 
         active_variable = next((v for v in variables if v.slug == active_var_slug), None)
+        # Its level too: variables at different levels may share a name.
+        active_level = next((g["label"] for g in variable_groups if active_variable in g["variables"]), "")
 
         # --- Item queryset ---
         # Only items that have an asset the page can show for the active variable.
@@ -412,6 +422,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 "variable_groups": variable_groups,
                 "active_var_slug": active_var_slug,
                 "active_variable": active_variable,
+                "active_level": active_level,
                 "connect": connect_context(request, catalog, collection, active_variable, shapes=shapes_active),
                 "shapes_active": shapes_active,
                 "app_links": app_links.get(active_variable.pk, []) if active_variable else [],

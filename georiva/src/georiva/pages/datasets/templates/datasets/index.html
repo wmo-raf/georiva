@@ -5,6 +5,7 @@
 
 {% block extra_css %}
     <link rel="stylesheet" href="{% static 'css/georiva-home.css' %}">
+    <link rel="stylesheet" href="{% static 'css/georiva-pagination.css' %}">
     <style>
         .gr-page-intro { color: var(--gr-text-2); margin-bottom: 2rem; }
         .gr-results-count { margin-bottom: 1rem; font-size: 0.82rem; color: var(--gr-text-3); }
@@ -53,9 +54,10 @@
                     </form>
 
                     {# Filter: Topics #}
-                    <div class="gr-sidebar-filter is-open" id="filter-topic">
-                        <div class="gr-sidebar-filter-header" onclick="toggleFilter('filter-topic')">
+                    <div class="gr-sidebar-filter is-open" id="filter-topic" data-narrow="closed">
+                        <div class="gr-sidebar-filter-header" data-filter-toggle="filter-topic">
                             <span>Topics</span>
+                            <span class="gr-sidebar-filter-current">{% firstof topic_label _("All") %}</span>
                             <i class="bi bi-chevron-down"></i>
                         </div>
                         <div class="gr-sidebar-filter-body">
@@ -75,9 +77,10 @@
                     </div>
 
                     {# Filter: Time Resolution #}
-                    <div class="gr-sidebar-filter is-open" id="filter-resolution">
-                        <div class="gr-sidebar-filter-header" onclick="toggleFilter('filter-resolution')">
+                    <div class="gr-sidebar-filter is-open" id="filter-resolution" data-narrow="closed">
+                        <div class="gr-sidebar-filter-header" data-filter-toggle="filter-resolution">
                             <span>Time Resolution</span>
+                            <span class="gr-sidebar-filter-current">{% firstof resolution_label _("All") %}</span>
                             <i class="bi bi-chevron-down"></i>
                         </div>
                         <div class="gr-sidebar-filter-body">
@@ -147,33 +150,7 @@
                             {% endfor %}
                         </div>
 
-                        {# Pagination #}
-                        {% if catalogs.has_other_pages %}
-                            <nav class="gr-pagination" aria-label="Dataset pages">
-                                {% if catalogs.has_previous %}
-                                    <a class="gr-pagination-btn"
-                                       href="?{% query_params filters page=catalogs.previous_page_number %}">
-                                        <i class="bi bi-chevron-left"></i>
-                                    </a>
-                                {% endif %}
-
-                                {% for num in catalogs.paginator.page_range %}
-                                    {% if catalogs.number == num %}
-                                        <span class="gr-pagination-btn is-active">{{ num }}</span>
-                                    {% elif num >= catalogs.number|add:"-2" and num <= catalogs.number|add:"2" %}
-                                        <a class="gr-pagination-btn"
-                                           href="?{% query_params filters page=num %}">{{ num }}</a>
-                                    {% endif %}
-                                {% endfor %}
-
-                                {% if catalogs.has_next %}
-                                    <a class="gr-pagination-btn"
-                                       href="?{% query_params filters page=catalogs.next_page_number %}">
-                                        <i class="bi bi-chevron-right"></i>
-                                    </a>
-                                {% endif %}
-                            </nav>
-                        {% endif %}
+                        {% include "datasets/includes/pagination.html" with items=catalogs param="page" count_shown_above=True %}
 
                     {% else %}
                         <div class="gr-empty-state">
@@ -190,10 +167,6 @@
 
     {% block extra_js %}
     <script>
-        function toggleFilter(id) {
-            document.getElementById(id).classList.toggle('is-open');
-        }
-
         document.addEventListener('DOMContentLoaded', function () {
             const input = document.querySelector('[name="q"]');
             if (!input) return;

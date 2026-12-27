@@ -74,6 +74,46 @@
     });
 
     // -------------------------------------------------------------------------
+    // Filter cards — fold and unfold on their header. A card with `data-narrow`
+    // keeps a state of its own for a narrow page, where it is served
+    // folded (#1110); georiva-home.css reads both.
+    // -------------------------------------------------------------------------
+    const narrowPage = window.matchMedia('(max-width: 768px)');
+    document.querySelectorAll('[data-filter-toggle]').forEach((header) => {
+        const card = document.getElementById(header.dataset.filterToggle);
+        if (!card) return;
+
+        const hasNarrowState = () => card.dataset.narrow && narrowPage.matches;
+
+        function toggle() {
+            if (hasNarrowState()) {
+                card.dataset.narrow = card.dataset.narrow === 'open' ? 'closed' : 'open';
+            } else {
+                card.classList.toggle('is-open');
+            }
+        }
+
+        function sayState() {
+            const open = hasNarrowState() ? card.dataset.narrow === 'open' : card.classList.contains('is-open');
+            header.setAttribute('aria-expanded', String(open));
+        }
+
+        header.setAttribute('role', 'button');
+        header.setAttribute('tabindex', '0');
+        header.addEventListener('click', toggle);
+        header.addEventListener('keydown', (event) => {
+            if (event.key !== 'Enter' && event.key !== ' ') return;
+            event.preventDefault();
+            toggle();
+        });
+
+        // Watched, as a page's own script may fold its card too.
+        sayState();
+        new MutationObserver(sayState).observe(card, {attributeFilter: ['class', 'data-narrow']});
+        narrowPage.addEventListener('change', sayState);
+    });
+
+    // -------------------------------------------------------------------------
     // Dataset search — filter collection table rows by name
     // -------------------------------------------------------------------------
     const searchInput = document.getElementById('gr-dataset-search');

@@ -74,7 +74,6 @@ class ItemDetailMap {
         this.tsRequest = 0;
 
         this._initMap();
-        this._initFilterToggles();
     }
 
     // ── Map initialisation ─────────────────────────────────────────────────
@@ -844,22 +843,7 @@ class ItemDetailMap {
         msg.textContent = computing ? msg.dataset.computing : msg.dataset.loading;
     }
 
-    // ── Sidebar filter card toggles ────────────────────────────────────────
-
-    _initFilterToggles() {
-        document.querySelectorAll('[data-filter-toggle]').forEach(header => {
-            header.addEventListener('click', () => {
-                const panel = document.getElementById(header.dataset.filterToggle);
-                if (!panel) return;
-                // A card with a state of its own on a narrow page keeps the two apart.
-                if (panel.dataset.narrow && ItemDetailMap.matches(ItemDetailMap.NARROW)) {
-                    panel.dataset.narrow = panel.dataset.narrow === 'open' ? 'closed' : 'open';
-                } else {
-                    panel.classList.toggle('is-open');
-                }
-            });
-        });
-    }
+    // ── Variable picker ────────────────────────────────────────────────────
 
     /** Name the variable in the picker's header, and fold the picker off the map where it is above it. */
     _showChosenVariable(name) {
