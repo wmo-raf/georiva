@@ -210,7 +210,7 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     longer those it failed on.
 
 14. **Outputs are provisioned on publish.** The output Collections and Variables are created in the catalog chosen
-    in the wizard (by default, the first input's catalog), `private` by default, with name, unit and styling from the
+    in the wizard (by default, the first input's catalog; or a new one, clipped to a boundary chosen there), `private` by default, with name, unit and styling from the
     template's display hints, then changed on their usual settings tabs. A collection is written by one product only.
     Deleting a product asks whether to keep its outputs as plain data or retract them. It is refused while
     another product reads what it makes (made yet or not): its Delete page names those products, which are
@@ -374,7 +374,9 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
     objects (under `{org}/previews/`) expire after 24 hours, creates no Item and no lineage, is cached by the digest of the graph up to that
     step, the arguments and the unit, and may run at reduced resolution (512 px wide by default), which it says.
     Areas it draws are clipped to the boundary of the catalog the product writes to, as the published ones are; that
-    boundary and the clip mode are part of what it is cached by.
+    boundary and the clip mode are part of what it is cached by. In such a catalog a field too wide to
+    be read whole is read around the boundary only, so at a finer step (a country in a global grid), and what is
+    drawn, and its lowest and highest value, are of the boundary's box.
     One the queue or storage refuses fails at once with the reason (#1078); where storage refuses to keep that as
     well, the cache holds it, so that no page waits for a preview that is not coming.
 

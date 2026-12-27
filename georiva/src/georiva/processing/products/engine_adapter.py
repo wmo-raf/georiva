@@ -319,6 +319,12 @@ def _at(result, period):
     return result.isel(t=int(found[0]), drop=True)
 
 
+#: How far, in degrees, the border areas are cut along may be from the boundary's own: about 110 m, finer than any
+#: grid read. A boundary's file follows a coast in tens of thousands of points, and every level cut along it would
+#: carry them.
+BORDER_TOLERANCE = 0.001
+
+
 def _catalog_boundary(catalog):
     """The catalog's boundary (an ``AdminBoundary``), or ``None``. Raises ``BoundaryLost`` where
     the catalog clips to one that was deleted, a preview included."""
@@ -336,6 +342,15 @@ def boundary_shape(catalog):
     return _shape(boundary) if boundary is not None else None
 
 
+def clip_box(catalog) -> tuple | None:
+    """``(west, south, east, north)`` of the boundary ``catalog`` cuts what is written to it to; ``None`` where it
+    cuts nothing."""
+    from georiva.core.boundaries import boundary_to_clip_to
+
+    boundary = boundary_to_clip_to(catalog)
+    return tuple(boundary.bbox) if boundary is not None else None
+
+
 def clipped_as(catalog, areas):
     """``areas`` cut as vectors as ``catalog``, which they are written to, cuts its rasters: to its boundary,
     to that boundary's bounding box, or not at all. Published areas and previewed ones alike."""
@@ -348,10 +363,10 @@ def clipped_as(catalog, areas):
 
 
 def _shape(boundary):
-    """A boundary's shape, as shapely."""
+    """A boundary's shape, as shapely, its border simplified within :data:`BORDER_TOLERANCE`."""
     from shapely import wkt
 
-    return wkt.loads(boundary.geom.wkt)
+    return wkt.loads(boundary.geom.wkt).simplify(BORDER_TOLERANCE, preserve_topology=True)
 
 
 def _slot_loads(graph: dict) -> dict[str, str]:

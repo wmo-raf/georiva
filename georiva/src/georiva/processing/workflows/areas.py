@@ -39,6 +39,8 @@ class Areas:
     #: The ``y, x`` field they were drawn on, computed: what is inside the polygons is read from it.
     source: object = field(repr=False, compare=False)
     attrs: dict = field(default_factory=dict)
+    #: ``(west, south, east, north)`` of what they were clipped to; ``None`` for areas of the whole field.
+    within: tuple | None = None
 
     def compute(self):
         return self
@@ -79,17 +81,38 @@ class Areas:
         return {"type": "FeatureCollection", "features": features}
 
     def bounds(self) -> list[float]:
-        """``[west, south, east, north]`` of the field they were drawn over."""
+        """``[west, south, east, north]`` of what they were drawn over: the field, or the part of it inside what
+        they were clipped to. Not of the areas themselves: a dry day covers its country too."""
         x, y = self.source["x"].values, self.source["y"].values
         dx = abs(x[1] - x[0]) if len(x) > 1 else 0.0
         dy = abs(y[1] - y[0]) if len(y) > 1 else 0.0
-        return [float(x.min() - dx / 2), float(y.min() - dy / 2), float(x.max() + dx / 2), float(y.max() + dy / 2)]
+        whole = float(x.min() - dx / 2), float(y.min() - dy / 2), float(x.max() + dx / 2), float(y.max() + dy / 2)
+        return list(_overlap(whole, self.within) or whole)
 
     def clipped(self, boundary) -> Areas:
         """These areas inside ``boundary`` (a shapely geometry)."""
         return replace(
-            self, levels=tuple(Level(lv.level, geometry.clean(lv.shape, clip=boundary)) for lv in self.levels)
+            self,
+            levels=tuple(Level(lv.level, geometry.clean(lv.shape, clip=boundary)) for lv in self.levels),
+            within=self._within(boundary),
         )
+
+    def _within(self, boundary) -> tuple:
+        """The box they are inside once clipped to ``boundary`` too."""
+        return _overlap(self.within, boundary.bounds) or tuple(boundary.bounds)
+
+
+def _overlap(one, other) -> tuple | None:
+    """The box two boxes share; the other where one is ``None``, and ``None`` where they share none."""
+    if one is None or other is None:
+        return one or other
+    west, south, east, north = (
+        max(one[0], other[0]),
+        max(one[1], other[1]),
+        min(one[2], other[2]),
+        min(one[3], other[3]),
+    )
+    return (west, south, east, north) if west < east and south < north else None
 
 
 def _numbers(levels) -> list[float]:
@@ -209,4 +232,4 @@ def clean_polygons(
         )
         for level in data.levels
     )
-    return replace(data, levels=cleaned)
+    return replace(data, levels=cleaned, within=data._within(boundary) if boundary is not None else data.within)

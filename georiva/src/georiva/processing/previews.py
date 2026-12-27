@@ -67,6 +67,10 @@ KEY = re.compile(r"^[0-9a-f]{64}$")
 RUNNING, DONE, FAILED, MISSING = "running", "done", "failed", "missing"
 
 
+#: Which way previews are read and drawn. 2: around the boundary their output is cut to.
+DRAWING = 2
+
+
 def max_width() -> int:
     return int(getattr(settings, "GEORIVA_PREVIEW_MAX_WIDTH", 512))
 
@@ -205,6 +209,8 @@ def preview_key(product, unit: dict, step: str | None = None, *, width: int | No
         "max_width": width or max_width(),
         "drawn_as": drawn_as(target, step),
         "clipped_to": _clipped_to(written_to(target)),
+        # Bumped when a preview of the same thing is read or drawn another way, so that one kept is not shown for it.
+        "drawing": DRAWING,
     }
     return hashlib.sha256(workflow.canonical(payload).encode()).hexdigest()
 
@@ -332,12 +338,13 @@ def make(
     """
     from georiva.core import values
 
-    from .products.engine_adapter import boundary_shape, clipped_as
+    from .products.engine_adapter import boundary_shape, clip_box, clipped_as
     from .workflows.areas import Areas
 
     preview = Preview(key, organisation.slug)
     try:
         widths_read = []
+        near = clip_box(catalog) if catalog is not None else None
         with values.session() as reading:
             result = workflow.run_graph(
                 graph,
@@ -347,10 +354,11 @@ def make(
                 max_width=width,
                 boundary=boundary_shape(catalog) if catalog is not None else None,
                 widths_read=widths_read,
+                near=near,
             )
         if isinstance(result, Areas) and catalog is not None:
             result = clipped_as(catalog, result)
-        facts, picture = draw(_own_period(result, parameters), display)
+        facts, picture = draw(_own_period(result, parameters), display, near)
         areas = _areas_document(result)
         facts.update(_read_width(widths_read, width))
         if facts.get("min") is None:
@@ -467,16 +475,19 @@ def _read_width(widths_read: list, width: int) -> dict:
 BANDS = "bands"
 
 
-def draw(result, display: dict | None = None) -> tuple[dict, bytes]:
+def draw(result, display: dict | None = None, within: tuple | None = None) -> tuple[dict, bytes]:
     """``result`` as a picture over Web Mercator, and what to say beside it. Areas are shown
     by the field they were drawn on, with what they hold per level.
 
     It is coloured as ``display`` says for the field shown (``products.display.stops``), as the output is
-    once published; else by :data:`RAMP` over its own values."""
+    once published; else by :data:`RAMP` over its own values.
+
+    ``within`` is the box the output is cut to: only what is in it is drawn, and the values said are its own. Areas
+    say theirs."""
     from .workflows.areas import Areas
 
     if isinstance(result, Areas):
-        facts, picture = draw(result.source)
+        facts, picture = draw(result.source, within=result.within or within)
         facts["areas"] = result.summary()
         return facts, picture
     times = None
@@ -500,6 +511,12 @@ def draw(result, display: dict | None = None) -> tuple[dict, bytes]:
     x = np.asarray(result["x"].values, dtype="float64")
     if len(y) > 1 and y[0] < y[-1]:
         data, y = data[::-1], y[::-1]
+    if within is not None:
+        west, south, east, north = within
+        rows, columns = _cells_touching(y, south, north), _cells_touching(x, west, east)
+        # A field of one row or column has no spacing to be placed by.
+        if rows.sum() > 1 and columns.sum() > 1:
+            data, y, x = data[np.ix_(rows, columns)], y[rows], x[columns]
     inside = np.abs(y) <= MERCATOR_LIMIT - _spacing(y)
     data, y = data[inside], y[inside]
     if not len(y):
@@ -548,6 +565,12 @@ def _rgb(colour: str) -> tuple[int, int, int]:
     if len(digits) == 3:
         digits = "".join(c * 2 for c in digits)
     return tuple(int(digits[i : i + 2], 16) for i in (0, 2, 4))
+
+
+def _cells_touching(coords, low: float, high: float) -> np.ndarray:
+    """Which cells, by their centres, reach into ``low`` to ``high``."""
+    half = _spacing(coords)
+    return (coords + half > low) & (coords - half < high)
 
 
 def _spacing(coords) -> float:
