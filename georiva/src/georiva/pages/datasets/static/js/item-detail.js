@@ -705,6 +705,7 @@ class ItemDetailMap {
             panel.hidden = !open;
             settingsBtn.setAttribute('aria-expanded', String(open));
             settingsBtn.classList.toggle('is-active', open);
+            if (open) panel.scrollIntoView({block: 'nearest'});
         };
 
         [
