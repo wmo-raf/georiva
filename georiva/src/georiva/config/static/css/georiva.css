@@ -60,8 +60,21 @@
     --gr-ease: cubic-bezier(0.4, 0, 0.2, 1);
     --gr-dur: 180ms;
 
+    /* The least a text and an input may measure: none here, see below. */
+    --gr-font-min: 0px;
+    --gr-input-font-min: 0px;
+
     /* Native controls and scrollbars follow the same scheme as the tokens. */
     color-scheme: light dark;
+}
+
+/* A phone (#1110): text of 12px at least, and inputs of 16px, under which an
+   iPhone zooms in on the one being typed in. */
+@media (max-width: 768px) {
+    :root {
+        --gr-font-min: 0.75rem;
+        --gr-input-font-min: 1rem;
+    }
 }
 
 /* ==========================================================================
@@ -177,7 +190,7 @@ a:hover {
    ========================================================================== */
 .gr-label {
     font-family: var(--gr-font-mono);
-    font-size: 0.68rem;
+    font-size: max(0.68rem, var(--gr-font-min));
     letter-spacing: 0.14em;
     text-transform: uppercase;
 }
@@ -293,7 +306,7 @@ a:hover {
 
 .gr-section-action {
     font-family: var(--gr-font-mono);
-    font-size: 0.72rem;
+    font-size: max(0.72rem, var(--gr-font-min));
     letter-spacing: 0.06em;
     color: var(--gr-text-3);
     display: inline-flex;
@@ -342,4 +355,38 @@ a:hover {
 
 .gr-animate-5 {
     animation-delay: 0.36s;
+}
+
+/* ==========================================================================
+   Narrow: closer sections, and controls a finger can hit (#1110) — 44px for
+   the main ones, 32px for a small one in a line of text.
+   ========================================================================== */
+@media (max-width: 768px) {
+    .gr-section {
+        padding: 2.5rem 0;
+    }
+
+    .gr-section-header {
+        margin-bottom: 1.5rem;
+    }
+
+    .gr-section-action {
+        min-height: 2rem;
+    }
+
+    .gr-btn {
+        min-height: 2.75rem;
+    }
+
+    small,
+    code {
+        font-size: max(0.875em, var(--gr-font-min));
+    }
+
+    .gr-link {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+        min-height: 2rem;
+    }
 }

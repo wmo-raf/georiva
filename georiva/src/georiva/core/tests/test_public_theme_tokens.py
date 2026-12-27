@@ -18,6 +18,11 @@ CSS = Path(__file__).resolve().parents[2] / "config" / "static" / "css" / "geori
 # The tokens that sit on, or are, the content surface. The dark-surface tokens
 # (--gr-dark*, --gr-dark-text-*) are dark in both schemes and are not here.
 SWITCHING = re.compile(r"--gr-(?:light(?:-[\w-]+)?|text-\d)$")
+# The public site's own stylesheets, which `georiva.css` gives their tokens.
+SRC = CSS.parents[3]
+PUBLIC_CSS = [*sorted(CSS.parent.glob("georiva*.css")), *sorted(SRC.glob("pages/*/static/css/georiva-*.css"))]
+FONT_SIZE = re.compile(r"font-size:\s*([\d.]+)(rem|px|em)\b")
+RULE = re.compile(r"([^{};]+)\{([^{}]*)\}")
 DECLARATION = re.compile(r"(--[\w-]+)\s*:\s*([^;]+);")
 
 
@@ -63,3 +68,38 @@ class PublicThemeTokensTests(SimpleTestCase):
 
     def test_the_light_island_restores_the_root_values(self):
         self.assertEqual(self.island, self.light)
+
+
+class PublicTextSizeTests(SimpleTestCase):
+    """No text is under 12px on a phone (#1110): a size below that is written
+    ``max(0.65rem, var(--gr-font-min))``, whose minimum is nothing on a wide page."""
+
+    def test_the_stylesheets_are_found(self):
+        self.assertIn("georiva-map.css", {path.name for path in PUBLIC_CSS})
+        self.assertIn("georiva-home.css", {path.name for path in PUBLIC_CSS})
+
+    def test_text_smaller_than_12px_has_the_phone_minimum(self):
+        for path in PUBLIC_CSS:
+            css = re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.S)
+            # An `em` is of its parent's size, which may itself be the minimum.
+            least = {"rem": 0.75, "px": 12, "em": 1}
+            small = [m[0] for m in FONT_SIZE.finditer(css) if float(m[1]) < least[m[2]]]
+            with self.subTest(path.name):
+                self.assertEqual(small, [])
+
+    def test_what_is_typed_in_or_chosen_from_has_the_input_minimum(self):
+        found = []
+        for path in PUBLIC_CSS:
+            for selector, body in RULE.findall(re.sub(r"/\*.*?\*/", "", path.read_text(), flags=re.S)):
+                if re.search(r"(input|-select)$", selector.strip()) and "font-size" in body:
+                    found.append(selector.strip())
+                    with self.subTest(selector.strip()):
+                        self.assertIn("var(--gr-input-font-min)", body)
+        self.assertIn(".gr-date-picker-select", found)
+
+    def test_the_minimum_is_12px_and_an_input_16px_on_a_narrow_page_only(self):
+        css = re.sub(r"/\*.*?\*/", "", CSS.read_text(), flags=re.S)
+        wide = dict(DECLARATION.findall(_block(css, ":root")))
+        narrow = dict(DECLARATION.findall(_block(_block(css, "@media (max-width: 768px)"), ":root")))
+        self.assertEqual((wide["--gr-font-min"], wide["--gr-input-font-min"]), ("0px", "0px"))
+        self.assertEqual((narrow["--gr-font-min"], narrow["--gr-input-font-min"]), ("0.75rem", "1rem"))

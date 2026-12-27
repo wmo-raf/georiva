@@ -104,7 +104,7 @@
     align-items: center;
     gap: 0.6rem;
     font-family: var(--gr-font-mono);
-    font-size: 0.67rem;
+    font-size: max(0.67rem, var(--gr-font-min));
     letter-spacing: 0.16em;
     text-transform: uppercase;
     color: var(--gr-accent);
@@ -180,7 +180,7 @@
     padding: 0.8rem 0.75rem;
     color: var(--gr-dark-text-1);
     font-family: var(--gr-font-sans);
-    font-size: 0.9rem;
+    font-size: max(0.9rem, var(--gr-input-font-min));
     min-width: 0;
 }
 
@@ -268,9 +268,17 @@
     letter-spacing: -0.02em;
 }
 
+.gr-stat-value--date {
+    font-size: 1.1rem;
+}
+
+.gr-stat-value--custom {
+    font-size: 1.25rem;
+}
+
 .gr-stat-label {
     font-family: var(--gr-font-mono);
-    font-size: 0.61rem;
+    font-size: max(0.61rem, var(--gr-font-min));
     letter-spacing: 0.1em;
     text-transform: uppercase;
     color: var(--gr-dark-text-3);
@@ -424,7 +432,7 @@
 
 .gr-format-badge {
     font-family: var(--gr-font-mono);
-    font-size: 0.58rem;
+    font-size: max(0.58rem, var(--gr-font-min));
     letter-spacing: 0.08em;
     text-transform: uppercase;
     padding: 0.2rem 0.5rem;
@@ -443,7 +451,7 @@
 
 .gr-catalog-provider {
     font-family: var(--gr-font-mono);
-    font-size: 0.7rem;
+    font-size: max(0.7rem, var(--gr-font-min));
     color: var(--gr-text-3);
     margin-top: 0.2rem;
 }
@@ -473,7 +481,7 @@
     align-items: center;
     gap: 0.3rem;
     font-family: var(--gr-font-mono);
-    font-size: 0.7rem;
+    font-size: max(0.7rem, var(--gr-font-min));
     color: var(--gr-text-3);
 }
 
@@ -544,7 +552,7 @@
     outline: none;
     padding: 0.7rem 0.75rem;
     font-family: var(--gr-font-sans);
-    font-size: 0.88rem;
+    font-size: max(0.88rem, var(--gr-input-font-min));
     color: var(--gr-text-1);
     background: transparent;
 }
@@ -759,7 +767,7 @@
 
 .gr-dataset-catalog {
     font-family: var(--gr-font-mono);
-    font-size: 0.65rem;
+    font-size: max(0.65rem, var(--gr-font-min));
     letter-spacing: 0.1em;
     text-transform: uppercase;
     color: var(--gr-accent-dark);
@@ -792,7 +800,7 @@
 
 .gr-dataset-tag {
     font-family: var(--gr-font-mono);
-    font-size: 0.62rem;
+    font-size: max(0.62rem, var(--gr-font-min));
     letter-spacing: 0.05em;
     padding: 0.18rem 0.5rem;
     border-radius: 20px;
@@ -850,7 +858,6 @@
 @media (max-width: 768px) {
     .gr-hero {
         min-height: auto;
-        padding: 4rem 0 3rem;
     }
 
     .gr-hero-radar {
@@ -859,14 +866,6 @@
 
     .gr-hero-heading {
         font-size: 2rem;
-    }
-
-    .gr-stats-grid {
-        gap: 0;
-    }
-
-    .gr-stat-item {
-        padding: 0.4rem 1.25rem;
     }
 
     .gr-stat-item + .gr-stat-item::before {
@@ -896,12 +895,74 @@
         flex-direction: column;
     }
 
+    .gr-dataset-thumb {
+        display: none;
+    }
+}
+
+/* Narrow: closer sections, larger controls, the figures in one row (#1110). */
+@media (max-width: 768px) {
+    .gr-hero {
+        padding: 2.5rem 0 2rem;
+    }
+
+    .gr-datasets-section {
+        padding: 2.5rem 0;
+    }
+
+    .gr-datasets-layout {
+        gap: 1.25rem;
+    }
+
+    .gr-stats-bar {
+        padding: 0.75rem 0;
+    }
+
     .gr-stats-grid {
-        flex-direction: column;
+        flex-wrap: nowrap;
+        justify-content: space-around;
         gap: 0.5rem;
     }
 
-    .gr-dataset-thumb {
-        display: none;
+    .gr-stat-item {
+        min-width: 0;
+        padding: 0.4rem 0;
+        text-align: center;
+    }
+
+    .gr-stat-value--custom {
+        overflow-wrap: anywhere;
+    }
+
+    .gr-empty-state {
+        padding: 2.5rem 1rem;
+    }
+
+    .gr-stat-value {
+        font-size: 1.4rem;
+    }
+
+    /* A date or an editor's own figure, as tall as the numbers beside it. */
+    .gr-stat-value--date,
+    .gr-stat-value--custom {
+        font-size: 0.95rem;
+        line-height: 1.4rem;
+    }
+
+    .gr-stat-label {
+        letter-spacing: 0;
+    }
+
+    .gr-sidebar-search input,
+    .gr-filter-option {
+        min-height: 2.75rem;
+    }
+}
+
+/* Four figures do not fit side by side here: two rows of two. */
+@media (max-width: 480px) {
+    .gr-stats-grid:has(> :nth-child(4)) {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
     }
 }

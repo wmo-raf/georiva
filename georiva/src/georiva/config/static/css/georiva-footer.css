@@ -42,7 +42,7 @@
 
 .gr-badge {
     font-family: var(--gr-font-mono);
-    font-size: 0.57rem;
+    font-size: max(0.57rem, var(--gr-font-min));
     letter-spacing: 0.08em;
     text-transform: uppercase;
     padding: 0.18rem 0.45rem;
@@ -54,7 +54,7 @@
 /* Link columns */
 .gr-footer-col-title {
     font-family: var(--gr-font-mono);
-    font-size: 0.61rem;
+    font-size: max(0.61rem, var(--gr-font-min));
     letter-spacing: 0.12em;
     text-transform: uppercase;
     color: var(--gr-dark-text-3);
@@ -91,7 +91,7 @@
 
 .gr-footer-copy {
     font-family: var(--gr-font-mono);
-    font-size: 0.68rem;
+    font-size: max(0.68rem, var(--gr-font-min));
     color: var(--gr-dark-text-3);
 }
 
@@ -109,7 +109,7 @@
     align-items: center;
     gap: 0.4rem;
     font-family: var(--gr-font-mono);
-    font-size: 0.61rem;
+    font-size: max(0.61rem, var(--gr-font-min));
     letter-spacing: 0.08em;
     text-transform: uppercase;
     color: var(--gr-dark-text-3);
@@ -144,8 +144,28 @@
 }
 
 @media (max-width: 768px) {
+    .gr-footer {
+        padding: 2rem 0 1rem;
+    }
+
     .gr-footer-grid {
         grid-template-columns: 1fr;
-        gap: 2rem;
+        gap: 1.25rem;
+        margin-bottom: 1.25rem;
+    }
+
+    .gr-footer-col-title {
+        margin-bottom: 0.35rem;
+    }
+
+    .gr-footer-links {
+        gap: 0;
+    }
+
+    .gr-footer-links a,
+    .gr-footer-copy a {
+        display: inline-flex;
+        align-items: center;
+        min-height: 2rem;
     }
 }

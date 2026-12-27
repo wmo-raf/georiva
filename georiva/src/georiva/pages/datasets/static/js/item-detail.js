@@ -1165,6 +1165,7 @@ class ItemDetailMap {
         }
         this._tsData = responseData;
         const c = this._chartColours();
+        const fontSize = window.matchMedia(ItemDetailMap.NARROW).matches ? 12 : 11;
 
         const units = responseData.units || '';
         const values = responseData.data || [];
@@ -1197,7 +1198,7 @@ class ItemDetailMap {
                 axisLine: {lineStyle: {color: c.axis}},
                 axisTick: {lineStyle: {color: c.axis}},
                 axisLabel: {
-                    fontSize: 11,
+                    fontSize,
                     color: c.label,
                     hideOverlap: true,
                     formatter: value => this._axisLabel(value, spanMs),
@@ -1208,8 +1209,8 @@ class ItemDetailMap {
                 name: units,
                 nameLocation: 'end',
                 nameGap: 8,
-                nameTextStyle: {fontSize: 11, color: c.muted},
-                axisLabel: {fontSize: 11, color: c.label},
+                nameTextStyle: {fontSize, color: c.muted},
+                axisLabel: {fontSize, color: c.label},
                 splitLine: {lineStyle: {color: c.grid}},
             },
             series: [{
@@ -1227,7 +1228,7 @@ class ItemDetailMap {
                     symbol: ['none', 'none'],
                     data: [{
                         xAxis: this.config.itemTime,
-                        label: {formatter: 'Selected', position: 'insideEndTop', color: '#00c9b1', fontSize: 11},
+                        label: {formatter: 'Selected', position: 'insideEndTop', color: '#00c9b1', fontSize},
                         lineStyle: {color: '#00c9b1', width: 2, type: 'dashed'},
                     }],
                 },

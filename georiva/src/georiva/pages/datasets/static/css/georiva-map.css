@@ -151,7 +151,7 @@
 
 .gr-map-sidebar-label {
     font-family: var(--gr-font-mono);
-    font-size: 0.62rem;
+    font-size: max(0.62rem, var(--gr-font-min));
     letter-spacing: 0.12em;
     text-transform: uppercase;
     color: rgba(255, 255, 255, 0.75);
@@ -215,7 +215,7 @@
 }
 
 .gr-map-var-unit {
-    font-size: 0.65rem;
+    font-size: max(0.65rem, var(--gr-font-min));
     color: rgba(255, 255, 255, 0.5);
     flex-shrink: 0;
 }
@@ -270,7 +270,7 @@
 
 .gr-map-settings-title {
     font-family: var(--gr-font-mono);
-    font-size: 0.62rem;
+    font-size: max(0.62rem, var(--gr-font-min));
     letter-spacing: 0.08em;
     text-transform: uppercase;
     color: rgba(255, 255, 255, 0.5);
@@ -379,7 +379,7 @@
     border: 1px solid rgba(255, 255, 255, 0.08);
     border-radius: var(--gr-radius);
     font-family: var(--gr-font-sans);
-    font-size: 0.68rem;
+    font-size: max(0.68rem, var(--gr-font-min));
     color: rgba(255, 255, 255, 0.55);
     cursor: pointer;
     transition: all var(--gr-dur) var(--gr-ease);
@@ -446,7 +446,7 @@
     width: 100%;
     padding: 0.25rem 0.5rem;
     font-family: var(--gr-font-mono);
-    font-size: 0.62rem;
+    font-size: max(0.62rem, var(--gr-font-min));
     color: rgba(255, 255, 255, 0.5);
     pointer-events: none;
 }
@@ -481,7 +481,7 @@
 }
 
 .gr-map-time dt {
-    font-size: 0.62rem;
+    font-size: max(0.62rem, var(--gr-font-min));
     font-weight: 700;
     letter-spacing: 0.06em;
     text-transform: uppercase;
@@ -491,7 +491,7 @@
 .gr-map-time dd {
     margin: 0;
     font-family: var(--gr-font-mono);
-    font-size: 0.68rem;
+    font-size: max(0.68rem, var(--gr-font-min));
     color: rgba(255, 255, 255, 0.92);
 }
 
@@ -559,7 +559,7 @@
     border: none;
     color: rgba(255, 255, 255, 0.45);
     cursor: pointer;
-    font-size: 0.6rem;
+    font-size: max(0.6rem, var(--gr-font-min));
     line-height: 1;
     padding: 0;
     flex-shrink: 0;
@@ -601,7 +601,7 @@
 .gr-map-legend-units {
     text-align: center;
     font-family: var(--gr-font-mono);
-    font-size: 0.58rem;
+    font-size: max(0.58rem, var(--gr-font-min));
     color: rgba(255, 255, 255, 0.4);
     text-transform: uppercase;
     letter-spacing: 0.06em;
@@ -611,7 +611,7 @@
 .gr-map-legend-note {
     margin-top: 0.35rem;
     text-align: center;
-    font-size: 0.62rem;
+    font-size: max(0.62rem, var(--gr-font-min));
     color: rgba(255, 255, 255, 0.6);
 }
 
@@ -619,7 +619,7 @@
     display: flex;
     justify-content: space-between;
     align-items: center;
-    font-size: 0.62rem;
+    font-size: max(0.62rem, var(--gr-font-min));
     color: rgba(255, 255, 255, 0.4);
     margin-top: 0.75rem;
     padding-top: 0.6rem;
@@ -982,7 +982,7 @@
     border: 1px solid rgba(255, 255, 255, 0.15);
     border-radius: 20px;
     font-family: var(--gr-font-mono);
-    font-size: 0.7rem;
+    font-size: max(0.7rem, var(--gr-font-min));
     color: rgba(255, 255, 255, 0.65);
     cursor: pointer;
     transition: all var(--gr-dur) var(--gr-ease);
@@ -1085,7 +1085,7 @@
 }
 
 .gr-boundary-tooltip-label {
-    font-size: 0.68rem;
+    font-size: max(0.68rem, var(--gr-font-min));
     color: rgba(255, 255, 255, 0.45);
     text-transform: uppercase;
     letter-spacing: 0.06em;
@@ -1102,7 +1102,7 @@
 .gr-boundary-tooltip-note {
     max-width: 14rem;
     margin: 0;
-    font-size: 0.72rem;
+    font-size: max(0.72rem, var(--gr-font-min));
     line-height: 1.35;
     color: rgba(255, 255, 255, 0.7);
 }
@@ -1475,10 +1475,6 @@
         border-top-color: var(--gr-page-light-border);
     }
 
-    .gr-map-stage .gr-map-opacity-slider {
-        background: var(--gr-page-light-2);
-    }
-
     /* Settings come up from the bottom of the screen. */
     .gr-map-stage .gr-map-settings {
         position: fixed;
@@ -1518,5 +1514,46 @@
 
     .gr-map-settings .gr-map-tile {
         font-size: 0.8rem;
+    }
+}
+
+@media (max-width: 768px) {
+    .gr-map-toolbar-btn {
+        width: 2.75rem;
+        height: 2.75rem;
+    }
+
+    .gr-map-var-btn,
+    .gr-map-legend-header {
+        min-height: 2.75rem;
+    }
+
+    .gr-map-legend-header {
+        margin-bottom: 0;
+    }
+
+    /* The track stays thin: its height is the finger's. */
+    .gr-map-stage .gr-map-opacity-slider {
+        height: 2rem;
+        margin-top: 0;
+        background: linear-gradient(var(--gr-page-light-2), var(--gr-page-light-2)) center / 100% 3px no-repeat;
+    }
+
+    .gr-map-opacity-slider::-webkit-slider-thumb {
+        width: 1.25rem;
+        height: 1.25rem;
+    }
+
+    .gr-map-opacity-slider::-moz-range-thumb {
+        width: 1.25rem;
+        height: 1.25rem;
+    }
+
+    .gr-map-section {
+        padding: 1rem 0 1.5rem;
+    }
+
+    .gr-map-notice-btn {
+        min-height: 2.75rem;
     }
 }

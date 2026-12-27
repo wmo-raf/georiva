@@ -87,7 +87,7 @@
 .gr-meta-table th {
     width: 14rem;
     color: var(--gr-text-3);
-    font-size: 0.68rem;
+    font-size: max(0.68rem, var(--gr-font-min));
     font-weight: 700;
     letter-spacing: 0.06em;
     text-transform: uppercase;
@@ -182,7 +182,7 @@
 
 .gr-var-group-header i {
     color: var(--gr-text-3);
-    font-size: 0.7rem;
+    font-size: max(0.7rem, var(--gr-font-min));
     transition: transform var(--gr-dur) var(--gr-ease);
 }
 
@@ -254,7 +254,7 @@
 
 .gr-items-var-unit {
     color: var(--gr-text-3);
-    font-size: 0.68rem;
+    font-size: max(0.68rem, var(--gr-font-min));
 }
 
 /* ── Date picker ── */
@@ -278,7 +278,7 @@
     color: var(--gr-text-1);
     cursor: pointer;
     font-family: var(--gr-font-sans);
-    font-size: 0.82rem;
+    font-size: max(0.82rem, var(--gr-input-font-min));
     outline: none;
     padding: 0.45rem 0.6rem;
     transition: border-color var(--gr-dur) var(--gr-ease);
@@ -329,7 +329,7 @@
     border-radius: var(--gr-radius);
     color: var(--gr-text-1);
     font-family: var(--gr-font-sans);
-    font-size: 0.82rem;
+    font-size: max(0.82rem, var(--gr-input-font-min));
     outline: none;
     padding: 0.45rem 0.6rem;
     transition: border-color var(--gr-dur) var(--gr-ease);
@@ -372,7 +372,7 @@
     color: var(--gr-text-1);
     cursor: pointer;
     font-family: var(--gr-font-sans);
-    font-size: 0.82rem;
+    font-size: max(0.82rem, var(--gr-input-font-min));
     outline: none;
     padding: 0.45rem 0.6rem;
     transition: border-color var(--gr-dur) var(--gr-ease);
@@ -453,7 +453,7 @@
     border: 1px solid var(--gr-light-border);
     border-radius: 999px;
     color: var(--gr-text-2);
-    font-size: 0.72rem;
+    font-size: max(0.72rem, var(--gr-font-min));
     padding: 0.05rem 0.55rem;
 }
 
@@ -492,7 +492,7 @@
 
 .gr-app-strip-label {
     color: var(--gr-text-2);
-    font-size: 0.72rem;
+    font-size: max(0.72rem, var(--gr-font-min));
     font-weight: 600;
     letter-spacing: 0.05em;
     text-transform: uppercase;
@@ -550,7 +550,7 @@
 }
 
 .gr-app-chip-arrow {
-    font-size: 0.7rem;
+    font-size: max(0.7rem, var(--gr-font-min));
 }
 
 /* The apps that show a sidebar variable: marks, not links */
@@ -566,14 +566,14 @@
     border-radius: 4px;
     color: var(--gr-accent-dark);
     display: inline-flex;
-    font-size: 0.72rem;
+    font-size: max(0.72rem, var(--gr-font-min));
     height: 1.15rem;
     justify-content: center;
     min-width: 1.15rem;
 }
 
 .gr-app-mark-more {
-    font-size: 0.65rem;
+    font-size: max(0.65rem, var(--gr-font-min));
     font-weight: 600;
     padding: 0 0.2rem;
 }
@@ -620,7 +620,7 @@
 .gr-connect-row-label {
     color: var(--gr-text-1);
     font-family: var(--gr-font-mono);
-    font-size: 0.72rem;
+    font-size: max(0.72rem, var(--gr-font-min));
     font-weight: 600;
     letter-spacing: 0.08em;
     text-transform: uppercase;
@@ -827,7 +827,7 @@
     border: 1px solid var(--gr-light-border);
     border-radius: var(--gr-radius);
     font-family: var(--gr-font-mono);
-    font-size: 0.72rem;
+    font-size: max(0.72rem, var(--gr-font-min));
     line-height: 1.5;
     margin: 0;
     overflow-x: auto;
@@ -845,7 +845,7 @@
     border-radius: var(--gr-radius);
     display: block;
     font-family: var(--gr-font-mono);
-    font-size: 0.72rem;
+    font-size: max(0.72rem, var(--gr-font-min));
     margin-top: 0.3rem;
     overflow-wrap: anywhere;
     padding: 0.4rem 0.6rem;
@@ -927,7 +927,7 @@
 .gr-item-card-facts {
     display: flex;
     flex-direction: column;
-    font-size: 0.72rem;
+    font-size: max(0.72rem, var(--gr-font-min));
     gap: 0.15rem;
     margin: 0;
 }
@@ -972,7 +972,7 @@
     align-items: center;
     color: var(--gr-text-3);
     display: flex;
-    font-size: 0.72rem;
+    font-size: max(0.72rem, var(--gr-font-min));
     gap: 0.3rem;
     margin-top: 0.1rem;
 }
@@ -1025,7 +1025,7 @@
 
 .gr-items-filter-tag {
     color: var(--gr-text-3);
-    font-size: 0.8em;
+    font-size: max(0.8em, var(--gr-font-min));
 }
 
 /* The run is what is being viewed, not a filter to drop: a filled teal pill
@@ -1048,7 +1048,7 @@
     border-radius: 999px;
     background: rgba(255, 255, 255, 0.55);
     color: var(--gr-dark);
-    font-size: 0.68rem;
+    font-size: max(0.68rem, var(--gr-font-min));
     font-weight: 700;
     letter-spacing: 0.04em;
     text-transform: uppercase;
@@ -1076,4 +1076,57 @@
 .gr-items-filter-note {
     color: var(--gr-text-3);
     font-size: 0.85rem;
+}
+
+/* Narrow: closer sections, and controls a finger can hit (#1110). */
+@media (max-width: 768px) {
+    .gr-collection-metadata,
+    .gr-collection-metadata + .gr-section {
+        padding-top: 1.5rem;
+    }
+
+    .gr-items-var-radio,
+    .gr-date-picker-select,
+    .gr-date-picker-apply,
+    .gr-items-ref-select,
+    .gr-items-date-clear {
+        min-height: 2.75rem;
+    }
+
+    .gr-items-filter-clear {
+        align-items: center;
+        justify-content: center;
+        min-width: 2rem;
+        min-height: 2rem;
+        margin-block: -0.4rem;
+    }
+
+    .gr-open-data-copy {
+        min-width: 2rem;
+        min-height: 2rem;
+    }
+
+    .gr-app-chip,
+    .gr-tab,
+    .gr-var-group-header {
+        min-height: 2.75rem;
+    }
+
+    .gr-sidepanel-close {
+        top: 0.25rem;
+        right: 0.25rem;
+        width: 2.75rem;
+        height: 2.75rem;
+    }
+
+    .gr-api-pill-btn,
+    .gr-sidepanel-links a {
+        min-height: 2rem;
+    }
+
+    .gr-sidepanel-links a {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+    }
 }

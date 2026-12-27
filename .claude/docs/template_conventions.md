@@ -157,6 +157,14 @@ Key `--gr-*` tokens for public templates (full list in `georiva.css`):
 - Brand accent: `--gr-accent`, `--gr-accent-dark`, `--gr-accent-dim`
 - Text on light: `--gr-text-1`, `--gr-text-2`, `--gr-text-3`
 - Light surfaces: `--gr-light`, `--gr-light-1`, `--gr-light-2`
+- Smallest sizes: `--gr-font-min`, `--gr-input-font-min`
+
+### Public site: on a phone
+
+At 768px and below (#1110), text is at least 12px, inputs 16px (an iPhone zooms in on a smaller one), main controls 44px
+high and small ones in a line of text 32px. A size under 12px is written `font-size: max(0.65rem, var(--gr-font-min))`,
+and an input's `max(0.82rem, var(--gr-input-font-min))`: both minimums are nothing on a wide page. Enforced for the
+public stylesheets by `core/tests/test_public_theme_tokens.py`; sizes in a template or a script are yours to check.
 
 ### Public site: light and dark
 

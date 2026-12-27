@@ -13,7 +13,7 @@
     align-items: center;
     gap: 0.5rem;
     font-family: var(--gr-font-mono);
-    font-size: 0.72rem;
+    font-size: max(0.72rem, var(--gr-font-min));
     letter-spacing: 0.06em;
     color: var(--gr-dark-text-3);
     margin-bottom: 2rem;
@@ -61,7 +61,7 @@
 
 .gr-catalog-header-eyebrow {
     font-family: var(--gr-font-mono);
-    font-size: 0.65rem;
+    font-size: max(0.65rem, var(--gr-font-min));
     letter-spacing: 0.14em;
     text-transform: uppercase;
     color: var(--gr-accent);
@@ -96,7 +96,7 @@
 
 .gr-catalog-meta-item dt {
     font-family: var(--gr-font-mono);
-    font-size: 0.65rem;
+    font-size: max(0.65rem, var(--gr-font-min));
     letter-spacing: 0.1em;
     text-transform: uppercase;
     color: var(--gr-dark-text-3);
@@ -163,5 +163,18 @@
     /* The parent again. */
     .gr-catalog-header-eyebrow:has(.gr-eyebrow-link) {
         display: none;
+    }
+
+    .gr-catalog-header {
+        padding: 1rem 0 1.5rem;
+    }
+
+    /* A header's topics are links; a card's are not. */
+    .gr-catalog-meta-topics a,
+    .gr-catalog-meta-item dd a {
+        display: inline-flex;
+        align-items: center;
+        gap: 0.3rem;
+        min-height: 2rem;
     }
 }
