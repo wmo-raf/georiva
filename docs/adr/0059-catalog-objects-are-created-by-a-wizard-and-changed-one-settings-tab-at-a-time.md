@@ -8,6 +8,11 @@ accepted
 > tabs; the rejected alternative "the feed's page as the home of every setting" is taken up there, with shared objects
 > edited in place and saying so. Download access is set through `DatasetTree.propose`, from either place.
 
+> **Amended for derived products.** The product wizard's Outputs step also creates a Catalog, for the product to write
+> to: a name, and the boundary it is clipped to. A harvested Catalog's files stay upstream, so it has no Clipping tab,
+> and a product of one had nowhere to be clipped. It is not a Catalog nothing fills: it is deleted with the draft it was
+> made for, unless something has been put in it.
+
 ## Context
 
 A data manager could reach a Catalog, Collection or Variable from many places in the admin, and the places disagreed

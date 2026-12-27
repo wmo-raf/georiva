@@ -62,6 +62,18 @@ def boundary_to_clip_to(catalog):
     return catalog.boundary
 
 
+def clipping_of(catalog) -> str:
+    """Whether what is written to ``catalog`` is cut, and to what, for a person: "clipped to Kenya"."""
+    try:
+        boundary = boundary_to_clip_to(catalog)
+    except BoundaryLost:
+        return _("its boundary is no longer loaded")
+    if boundary is None:
+        return _("not clipped")
+    name = getattr(boundary, f"name_{boundary.level}", None) or " ".join(str(boundary).split())
+    return _("clipped to %(boundary)s") % {"boundary": name}
+
+
 def revive_files_of(catalog) -> None:
     """Give the files that ran out of attempts only because ``catalog`` had lost its boundary all of them back.
 

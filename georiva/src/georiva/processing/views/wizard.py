@@ -41,7 +41,9 @@ from django.urls import reverse
 from django.utils.text import slugify
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
+from wagtail.permission_policies import ModelPermissionPolicy
 
+from georiva.core.boundaries import clipping_of
 from georiva.core.models import Catalog
 from georiva.core.views.variable_settings import variable_settings
 from georiva.organisations.access import require_active_org
@@ -470,17 +472,27 @@ def step(request, step):
             organisation=organisation,
             product=_draft(request, state),
             initial=_output_initial(organisation, template, state),
+            may_create_catalog=may_add_catalog(request.user),
         )
         if data is not None and form.is_valid():
-            _save_state(
-                request,
-                name=form.cleaned_data["name"],
-                slug=form.cleaned_data["slug"],
-                catalog=form.cleaned_data["catalog"].pk,
-            )
             try:
-                _save_draft(request, organisation, template)
+                # A new catalog is kept only with the draft it was made for.
+                with transaction.atomic():
+                    chosen = form.output_catalog
+                    made = state.get("made_catalog")
+                    if form.cleaned_data["catalog"] is None:
+                        made = chosen.pk
+                    _save_state(
+                        request,
+                        name=form.cleaned_data["name"],
+                        slug=form.cleaned_data["slug"],
+                        catalog=chosen.pk,
+                        made_catalog=made,
+                    )
+                    _save_draft(request, organisation, template)
+                    _drop_made_catalog(organisation, state, but=chosen)
             except DraftRefused as e:
+                request.session[_SESSION_KEY] = state
                 form.add_error(None, str(e))
             else:
                 return redirect(next_url)
@@ -555,6 +567,10 @@ def _free_name(organisation, name: str) -> str:
     return f"{name} ({n})"
 
 
+def may_add_catalog(user) -> bool:
+    return ModelPermissionPolicy(Catalog).user_has_permission(user, "add")
+
+
 class DraftRefused(ValueError):
     """The answers so far make no product, in words; ``step`` is where to answer again."""
 
@@ -612,6 +628,17 @@ def _save_draft(request, organisation, template):
     return product
 
 
+def _drop_made_catalog(organisation, state, *, but=None) -> None:
+    """Delete the catalog the wizard made for its draft, now that the draft goes elsewhere or is gone — unless
+    something has been put in it, or is to be, since."""
+    catalog = rows_of(organisation, Catalog.objects.filter(pk=state.get("made_catalog"))).first()
+    if catalog is None or catalog == but or catalog.collections.exists():
+        return
+    fed = any(hasattr(catalog, feed) for feed in ("data_feed", "push_feed"))
+    if not fed and not DerivedProduct.objects.filter(output_catalog=catalog).exists():
+        catalog.delete()
+
+
 def _discard(request, organisation, state):
     """Delete the draft the wizard saved, and start again: from the product it was needed by, if any."""
     product = _draft(request, state)
@@ -621,6 +648,7 @@ def _discard(request, organisation, state):
         except ValueError as e:
             messages.error(request, str(e))
             return redirect(_step_url(PUBLISH))
+    _drop_made_catalog(organisation, state)
     messages.success(request, _("The new product is discarded."))
     parent = state.get("parent")
     if parent:
@@ -700,6 +728,7 @@ def _publish(request, organisation, template, state, context):
             "name": product.name,
             "slug": product.slug,
             "catalog": product.output_catalog,
+            "clipping": clipping_of(product.output_catalog) if product.output_catalog else "",
             "inputs": [
                 (
                     entry.description or _("Dataset %(n)s") % {"n": i},
