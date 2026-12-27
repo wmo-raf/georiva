@@ -67,7 +67,7 @@
         </div>
     </section>
 
-    {# ── Metadata — open by default; its summary folds it away ── #}
+    {# ── Metadata — open, folded on a narrow page (collection-detail.js); its summary changes it ── #}
     <section class="gr-section gr-section--alt gr-collection-metadata">
         <div class="gr-container">
             <details class="gr-collection-metadata-details" open>
@@ -172,9 +172,10 @@
 
                         {# Variable selector — radio group, drives item queryset + thumbnails #}
                         {% if variables %}
-                            <div class="gr-sidebar-filter is-open" id="filter-variables">
+                            <div class="gr-sidebar-filter is-open" id="filter-variables" data-narrow="closed">
                                 <div class="gr-sidebar-filter-header" data-filter-toggle="filter-variables">
                                     <span>{% trans "Variable" %}</span>
+                                    <span class="gr-sidebar-filter-current">{{ active_variable.name|default:"" }}{% if active_level %} · {{ active_level }}{% endif %}</span>
                                     <i class="bi bi-chevron-down"></i>
                                 </div>
                                 <div class="gr-sidebar-filter-body">
@@ -228,9 +229,10 @@
                         {# Levels shown depend on collection.date_picker_type.  #}
                         {# JS fetches available values per level via the         #}
                         {# /dates/ endpoint and populates each select in turn.   #}
-                        <div class="gr-sidebar-filter is-open" id="filter-date">
+                        <div class="gr-sidebar-filter is-open" id="filter-date" data-narrow="closed">
                             <div class="gr-sidebar-filter-header" data-filter-toggle="filter-date">
                                 <span>{% trans "Date" %}</span>
+                                <span class="gr-sidebar-filter-current">{% if date_label %}{{ date_label }}{% else %}{% trans "All" %}{% endif %}</span>
                                 <i class="bi bi-chevron-down"></i>
                             </div>
                             <div class="gr-sidebar-filter-body">
@@ -304,9 +306,10 @@
 
                         {# Forecast Run — one at a time, the latest complete one by default #}
                         {% if run.choices %}
-                            <div class="gr-sidebar-filter is-open" id="filter-reftime">
+                            <div class="gr-sidebar-filter is-open" id="filter-reftime" data-narrow="closed">
                                 <div class="gr-sidebar-filter-header" data-filter-toggle="filter-reftime">
                                     <span>{% trans "Forecast run" %}</span>
+                                    {% if run.selected %}<span class="gr-sidebar-filter-current">{{ run.selected.reference_time|date:"d M Y H:i" }} UTC</span>{% endif %}
                                     <i class="bi bi-chevron-down"></i>
                                 </div>
                                 <div class="gr-sidebar-filter-body">
@@ -358,7 +361,7 @@
                     {% endif %}
 
                     {% if items %}
-                        <div class="gr-item-cards-grid">
+                        <div class="gr-item-cards-grid{% if run.selected %} gr-item-cards-grid--one-run{% endif %}">
                             {% for item in items %}
                                 <a href="{{ page.url }}{{ catalog_slug }}/{{ collection_slug }}/items/{{ item.pk }}/{% if active_var_slug %}?variable={{ active_var_slug }}{% endif %}"
                                    class="gr-item-card">
@@ -391,7 +394,7 @@
                                             {{ item|item_display_time:collection.time_resolution }}
                                         </div>
                                         {% if item.reference_time %}
-                                            <span class="gr-item-card-meta">
+                                            <span class="gr-item-card-meta gr-item-card-run">
                                                 <i class="bi bi-arrow-repeat"></i>
                                                 {% trans "Run" %}: {{ item.reference_time|date:"d M Y H:i" }} UTC
                                             </span>

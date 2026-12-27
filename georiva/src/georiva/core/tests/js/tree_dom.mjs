@@ -41,7 +41,7 @@ export class Element {
       contains: (name) => classes().includes(name),
       add: (name) => this.classList.toggle(name, true),
       remove: (name) => this.classList.toggle(name, false),
-      toggle: (name, on) => {
+      toggle: (name, on = !classes().includes(name)) => {
         this.className = [...classes().filter((held) => held !== name), ...(on ? [name] : [])].join(" ");
       },
     };
@@ -109,8 +109,8 @@ export class Element {
     (this.listeners[type] ??= []).push(listener);
   }
 
-  dispatch(type) {
-    const event = { type, target: this, preventDefault() {} };
+  dispatch(type, detail = {}) {
+    const event = { type, target: this, preventDefault() {}, ...detail };
     for (let at = this; at; at = at.parentElement) {
       (at.listeners[type] ?? []).forEach((listener) => listener(event));
     }

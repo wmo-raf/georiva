@@ -599,6 +599,49 @@
     display: block;
 }
 
+/* What a folded card is set to, where cards are folded: a narrow page (#1110). */
+.gr-sidebar-filter-current {
+    display: none;
+}
+
+@media (max-width: 768px) {
+    .gr-sidebar-filter[data-narrow] > .gr-sidebar-filter-header {
+        gap: 0.75rem;
+        min-height: 2.75rem;
+    }
+
+    .gr-sidebar-filter-current {
+        display: block;
+        flex: 1;
+        min-width: 0;
+        overflow: hidden;
+        text-overflow: ellipsis;
+        white-space: nowrap;
+        text-align: right;
+        font-weight: 500;
+        color: var(--gr-accent-dark);
+    }
+
+    .gr-sidebar-filter[data-narrow="open"] > .gr-sidebar-filter-body {
+        display: block;
+    }
+
+    .gr-sidebar-filter[data-narrow="open"] > .gr-sidebar-filter-header i {
+        transform: rotate(180deg);
+    }
+}
+
+/* Folded only where a script can unfold it. */
+@media (max-width: 768px) and (scripting: enabled) {
+    .gr-sidebar-filter[data-narrow="closed"] > .gr-sidebar-filter-body {
+        display: none;
+    }
+
+    .gr-sidebar-filter[data-narrow="closed"] > .gr-sidebar-filter-header i {
+        transform: none;
+    }
+}
+
 /* Filter option button */
 .gr-filter-option {
     display: flex;

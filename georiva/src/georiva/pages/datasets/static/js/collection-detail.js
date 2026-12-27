@@ -2,14 +2,15 @@
 
 (function () {
 
-    // ── Filter accordion ──────────────────────────────────────────────────────
+    // ── Metadata ──────────────────────────────────────────────────────────────
+    // Served open; folded on a narrow page, where the items come first (#1110).
+    // Its table is held back by the stylesheet until this has run.
 
-    document.querySelectorAll('[data-filter-toggle]').forEach(header => {
-        header.addEventListener('click', () => {
-            const panel = document.getElementById(header.dataset.filterToggle);
-            if (panel) panel.classList.toggle('is-open');
-        });
-    });
+    const metadata = document.querySelector('.gr-collection-metadata-details');
+    if (metadata) {
+        if (window.matchMedia('(max-width: 768px)').matches) metadata.open = false;
+        metadata.dataset.ready = '';
+    }
 
     // ── Auto-submit filter form ───────────────────────────────────────────────
     // Variable and run selects submit on change. The run select's default

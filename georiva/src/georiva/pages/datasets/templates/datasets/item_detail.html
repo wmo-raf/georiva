@@ -108,7 +108,7 @@
                             <div class="gr-sidebar-filter-header" data-filter-toggle="map-filter-variables">
                                 <span>{% trans "Variable" %}</span>
                                 {# Said where the picker is folded above the map: which variable is on it #}
-                                <span class="gr-map-panel-current" id="grVariableCurrent">{% for asset in map_assets %}{% if asset.variable.slug == active_var_slug %}{{ asset.variable.name }}{% endif %}{% endfor %}</span>
+                                <span class="gr-sidebar-filter-current" id="grVariableCurrent">{% for asset in map_assets %}{% if asset.variable.slug == active_var_slug %}{{ asset.variable.name }}{% endif %}{% endfor %}</span>
                                 <i class="bi bi-chevron-down"></i>
                             </div>
                             <div class="gr-sidebar-filter-body">

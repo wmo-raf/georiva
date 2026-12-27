@@ -48,6 +48,13 @@
     margin-bottom: 1.5rem;
 }
 
+/* Until collection-detail.js has folded it, so that it does not open and shut. */
+@media (max-width: 768px) and (scripting: enabled) {
+    .gr-collection-metadata-details:not([data-ready]) .gr-meta-table {
+        display: none;
+    }
+}
+
 .gr-collection-metadata-details .gr-dataset-active-dot {
     margin-right: 0.35rem;
     vertical-align: middle;
@@ -983,6 +990,13 @@
 @media (max-width: 600px) {
     .gr-item-cards-grid {
         grid-template-columns: repeat(2, 1fr);
+    }
+}
+
+/* Every card is of the run named above them. */
+@media (max-width: 768px) {
+    .gr-item-cards-grid--one-run .gr-item-card-run {
+        display: none;
     }
 }
 

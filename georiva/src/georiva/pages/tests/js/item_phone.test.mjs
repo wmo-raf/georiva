@@ -267,28 +267,20 @@ test("Analyze in full screen goes back to the page, where the chart is", () => {
   assert.equal(charted.length, 1);
 });
 
-/** The variable picker, as the page is served: open beside the map, folded where the page is narrow. */
-function openPicker(narrow) {
+test("choosing a variable folds the picker off the map, and names it in its header", () => {
   const picker = new Element("div");
-  picker.id = "map-filter-variables";
-  picker.className = "gr-sidebar-filter is-open";
-  picker.setAttribute("data-narrow", "closed");
-  const header = picker.appendChild(new Element("div"));
-  header.setAttribute("data-filter-toggle", picker.id);
-  const current = header.appendChild(new Element("span"));
-  current.textContent = "Rainfall";
-  const button = picker.appendChild(new Element("button"));
-  button.className = "gr-map-var-btn";
+  picker.setAttribute("data-narrow", "open");
+  const current = new Element("span");
+  const button = new Element("button");
   button.setAttribute("data-variable-slug", "temp");
   button.setAttribute("data-variable-name", "Temperature");
   const byId = { "map-filter-variables": picker, grVariableCurrent: current };
   const { ItemDetailMap } = loadItemPage({
     document: {
       getElementById: (id) => byId[id],
-      querySelectorAll: (selector) => (selector.includes(" ") ? [] : picker.querySelectorAll(selector)),
+      querySelectorAll: (selector) => (selector === ".gr-map-var-btn" ? [button] : []),
       dispatchEvent() {},
     },
-    matchMedia: () => ({ matches: narrow }),
     CustomEvent: class {},
     history: { replaceState() {} },
     location: { href: "https://kmd.example/items/8/?variable=rain" },
@@ -296,29 +288,12 @@ function openPicker(narrow) {
   const page = Object.assign(Object.create(ItemDetailMap.prototype), {
     config: {}, currentVarSlug: "rain", tsPoint: null, _syncBoundaryControls() {}, async _applyLayerMode() {},
   });
-  page._initFilterToggles();
   page._setupVariableButtons();
-  return { picker, header, current, button };
-}
-
-test("on a narrow page the picker unfolds, and folds again on the variable chosen, which it names", () => {
-  const { picker, header, current, button } = openPicker(true);
-
-  header.dispatch("click");
-  assert.equal(picker.dataset.narrow, "open");
 
   button.dispatch("click");
+
   assert.equal(picker.dataset.narrow, "closed");
   assert.equal(current.textContent, "Temperature");
-});
-
-test("beside the map the picker stays open on a choice, and folds on its header", () => {
-  const { picker, header, button } = openPicker(false);
-
-  button.dispatch("click");
-  assert.ok(picker.classList.contains("is-open"));
-  header.dispatch("click");
-  assert.ok(!picker.classList.contains("is-open"));
 });
 
 test("in full screen nothing behind the map can be reached, and all of it can after", () => {
