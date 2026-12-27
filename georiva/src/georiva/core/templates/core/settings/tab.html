@@ -8,6 +8,11 @@
     set it up (ADR 0061 §3). Without `editable` the form is read-only and has no Save.
 {% endcomment %}
 
+{% block extra_css %}
+    {{ block.super }}
+    {{ form.media.css }}
+{% endblock %}
+
 {% block settings_body %}
     {% include "core/settings/_tab_strip.html" %}
 
@@ -45,4 +50,9 @@
             {% endif %}
         </form>
     </div>
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    {{ form.media.js }}
 {% endblock %}
