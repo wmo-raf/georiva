@@ -484,6 +484,10 @@ Issues live in GitHub Issues (`wmo-raf/georiva`). See `docs/agents/issue-tracker
 
 Using the five canonical default label strings. See `docs/agents/triage-labels.md`.
 
+### Pull requests
+
+Evidence for a change visible on a page goes in a pull request artifact. See `docs/agents/pull-requests.md`.
+
 ### Domain docs
 
 Single-context repo: one `CONTEXT.md` + `docs/adr/` at the repo root. See `docs/agents/domain.md`.
