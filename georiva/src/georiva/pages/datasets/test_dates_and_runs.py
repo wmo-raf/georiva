@@ -38,6 +38,15 @@ class ItemNeighbourTests(ForecastRunsFixture):
         self.assertEqual(self._neighbours(first), (None, last))
         self.assertEqual(self._neighbours(last), (first, None))
 
+    def test_the_row_beside_the_map_links_to_the_same_items(self):
+        first, middle, last = self.items[self.R2]
+        for pk, expected in ((first, [middle]), (middle, [first, last]), (last, [middle])):
+            response = self.client.get(f"{self.index.url}{self.catalog.slug}/{self.collection.slug}/items/{pk}/")
+            body = response.content.decode()
+            at = body.index('class="gr-item-nav gr-item-nav--map"')
+            row = body[at : body.index("</nav>", at)]
+            self.assertEqual([int(found) for found in re.findall(r"/items/(\d+)/", row)], expected)
+
     def test_items_without_a_run_step_among_themselves(self):
         first, middle, last = self.items[self.R1]
         Item.objects.filter(pk__in=[first, middle, last]).update(reference_time=None)

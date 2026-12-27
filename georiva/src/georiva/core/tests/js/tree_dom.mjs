@@ -60,6 +60,10 @@ export class Element {
     this.attributes[name] = String(value);
   }
 
+  removeAttribute(name) {
+    delete this.attributes[name];
+  }
+
   getAttribute(name) {
     return name === "hidden" ? (this.hidden ? "" : null) : (this.attributes[name] ?? null);
   }
