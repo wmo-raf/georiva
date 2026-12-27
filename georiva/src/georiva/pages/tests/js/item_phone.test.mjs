@@ -321,3 +321,15 @@ test("a point tapped is marked apart from the point charted", () => {
   assert.equal(colours.length, 2);
   assert.notEqual(colours[0], colours[1]);
 });
+
+test("the map's settings are brought into view where the map is partly scrolled away", () => {
+  const { el } = openPage();
+  const asked = [];
+  el("grMapSettings").scrollIntoView = (how) => asked.push([how.block, el("grMapSettings").hidden]);
+
+  const click = { stopPropagation() {} };
+  el("grSettingsBtn").dispatch("click", click);
+  el("grSettingsBtn").dispatch("click", click);
+
+  assert.deepEqual(asked, [["nearest", false]]);
+});

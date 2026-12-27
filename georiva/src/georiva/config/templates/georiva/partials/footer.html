@@ -36,7 +36,8 @@
                     </ul>
                 </div>
 
-                {# Org / Contact column #}
+                {# Org / Contact column, where there is something to say #}
+                {% if s.org_name or s.org_website %}
                 <div>
                     <p class="gr-footer-col-title">
                         {% if s.org_name %}{{ s.org_name }}{% else %}Contact{% endif %}
@@ -47,6 +48,7 @@
                         {% endif %}
                     </ul>
                 </div>
+                {% endif %}
 
             </div>
 

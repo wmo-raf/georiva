@@ -204,7 +204,8 @@
         scale.style.height = '1.25em';
         scale.style.marginLeft = clampedUnder ? `${ARROW_WIDTH}px` : '0';
         scale.style.marginRight = clampedOver ? `${ARROW_WIDTH}px` : '0';
-        scale.style.fontSize = '0.625rem';
+        // The public pages set a minimum for a phone; the admin sets none.
+        scale.style.fontSize = 'max(0.625rem, var(--gr-font-min, 0px))';
         scale.style.fontVariantNumeric = 'tabular-nums';
 
         const labelled = legend.labels || capped(ticks.length);

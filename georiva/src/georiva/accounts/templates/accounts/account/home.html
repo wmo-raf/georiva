@@ -29,22 +29,22 @@
             {% endfor %}
             {% if grants %}
                 <div class="table-container">
-                    <table class="table is-fullwidth is-narrow">
-                        <thead>
-                        <tr>
-                            <th>{% trans "Organisation" %}</th>
-                            <th>{% trans "Dataset" %}</th>
-                            <th>{% trans "Covers" %}</th>
-                            <th>{% trans "Ends after" %}</th>
-                            <th>{% trans "Valid times" %}</th>
-                            <th>{% trans "Through" %}</th>
+                    <table class="table is-fullwidth is-narrow gr-account-table" role="table">
+                        <thead role="rowgroup">
+                        <tr role="row">
+                            <th role="columnheader">{% trans "Organisation" %}</th>
+                            <th role="columnheader">{% trans "Dataset" %}</th>
+                            <th role="columnheader">{% trans "Covers" %}</th>
+                            <th role="columnheader">{% trans "Ends after" %}</th>
+                            <th role="columnheader">{% trans "Valid times" %}</th>
+                            <th role="columnheader">{% trans "Through" %}</th>
                         </tr>
                         </thead>
-                        <tbody>
+                        <tbody role="rowgroup">
                         {% for grant in grants %}
-                            <tr>
-                                <td>{{ grant.organisation.name }}</td>
-                                <td>
+                            <tr role="row">
+                                <td role="cell" data-label="{% trans "Organisation" %}">{{ grant.organisation.name }}</td>
+                                <td role="cell" data-label="{% trans "Dataset" %}">
                                     {% if grant.catalog %}
                                         {{ grant.catalog.name }}
                                     {% elif grant.collection %}
@@ -53,27 +53,27 @@
                                         {{ grant.variable.collection.catalog.name }} / {{ grant.variable.collection.name }} / {{ grant.variable.name }}
                                     {% endif %}
                                 </td>
-                                <td>
+                                <td role="cell" data-label="{% trans "Covers" %}">
                                     {% if grant.catalog %}{% trans "The whole catalog" %}
                                     {% elif grant.collection %}{% trans "The whole collection" %}
                                     {% else %}{% trans "One variable" %}{% endif %}
                                 </td>
-                                <td>
-                                    {% if grant.ends_at %}
+                                <td role="cell" data-label="{% trans "Ends after" %}">
+                                    <span>{% if grant.ends_at %}
                                         {% if grant.last_day %}{{ grant.last_day|date:"Y-m-d" }}{% else %}{{ grant.ends_at|date:"Y-m-d H:i e" }}{% endif %}
                                         {% if grant.ended %}<span class="tag is-light">{% trans "Ended" %}</span>{% endif %}
                                     {% else %}
                                         <span class="gr-account-muted">{% trans "No end date" %}</span>
-                                    {% endif %}
+                                    {% endif %}</span>
                                 </td>
-                                <td>
+                                <td role="cell" data-label="{% trans "Valid times" %}">
                                     {% if grant.valid_from or grant.valid_until %}
                                         {{ grant.valid_from|date:"Y-m-d H:i"|default:"…" }} – {{ grant.valid_until|date:"Y-m-d H:i"|default:"…" }}
                                     {% else %}
                                         <span class="gr-account-muted">{% trans "All" %}</span>
                                     {% endif %}
                                 </td>
-                                <td>
+                                <td role="cell" data-label="{% trans "Through" %}">
                                     {% if grant.group %}
                                         {% blocktrans with name=grant.group.name %}The group {{ name }}{% endblocktrans %}
                                     {% else %}
@@ -108,25 +108,25 @@
 
             {% if keys %}
                 <div class="table-container">
-                    <table class="table is-fullwidth is-narrow">
-                        <thead>
-                        <tr>
-                            <th>{% trans "Name" %}</th>
-                            <th>{% trans "Key" %}</th>
-                            <th>{% trans "Created" %}</th>
-                            <th>{% trans "Last used" %}</th>
-                            <th>{% trans "Status" %}</th>
-                            <th></th>
+                    <table class="table is-fullwidth is-narrow gr-account-table" role="table">
+                        <thead role="rowgroup">
+                        <tr role="row">
+                            <th role="columnheader">{% trans "Name" %}</th>
+                            <th role="columnheader">{% trans "Key" %}</th>
+                            <th role="columnheader">{% trans "Created" %}</th>
+                            <th role="columnheader">{% trans "Last used" %}</th>
+                            <th role="columnheader">{% trans "Status" %}</th>
+                            <th role="columnheader"></th>
                         </tr>
                         </thead>
-                        <tbody>
+                        <tbody role="rowgroup">
                         {% for key in keys %}
-                            <tr>
-                                <td>{{ key.name }}</td>
-                                <td><code>{{ key.prefix }}…</code></td>
-                                <td>{{ key.created|date:"Y-m-d" }}</td>
-                                <td>{{ key.last_used_at|date:"Y-m-d H:i"|default:"—" }}</td>
-                                <td>
+                            <tr role="row">
+                                <td role="cell" data-label="{% trans "Name" %}">{{ key.name }}</td>
+                                <td role="cell" data-label="{% trans "Key" %}"><code>{{ key.prefix }}…</code></td>
+                                <td role="cell" data-label="{% trans "Created" %}">{{ key.created|date:"Y-m-d" }}</td>
+                                <td role="cell" data-label="{% trans "Last used" %}">{{ key.last_used_at|date:"Y-m-d H:i"|default:"—" }}</td>
+                                <td role="cell" data-label="{% trans "Status" %}">
                                     {% if key.revoked_at %}
                                         {% if key.revoked_by_someone_else %}
                                             {% blocktrans with when=key.revoked_at|date:"Y-m-d" %}Revoked by an administrator, {{ when }}{% endblocktrans %}
@@ -134,7 +134,7 @@
                                     {% elif key.is_expired %}{% trans "Expired" %}
                                     {% else %}{% trans "Active" %}{% endif %}
                                 </td>
-                                <td>
+                                <td role="cell">
                                     {% if not key.revoked_at %}
                                         <form method="post" action="{% url 'account:key_revoke' key.pk %}">
                                             {% csrf_token %}

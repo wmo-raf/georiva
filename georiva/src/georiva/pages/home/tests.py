@@ -1,12 +1,13 @@
 from dataclasses import replace
 from unittest.mock import patch
 
-from django.test import RequestFactory, TestCase
+from django.test import RequestFactory, TestCase, override_settings
 from wagtail.admin.panels import get_edit_handler
 from wagtail.models import Page, Site
 from wagtail.test.utils import WagtailPageTestCase
 
 from georiva.core.web_apps import DEFAULT_ICON, AppLink, WebAppMount
+from georiva.organisations.provisioning import provision_organisation
 from georiva.pages.home.models import GeoRivaSettings, HomePage, PortalAppEntry
 from georiva.pages.home.portal_apps import portal_apps, variable_app_links
 from georiva.pages.home.widgets import PortalAppSelect
@@ -305,3 +306,25 @@ class PortalAppAdminTests(TestCase):
 
         self.assertFalse(form.is_valid())
         self.assertIn("plugin", form.formsets["app_entries"].forms[1].errors)
+
+
+@override_settings(GEORIVA_BASE_DOMAIN="georiva.test", ALLOWED_HOSTS=["*"])
+class FooterContactTests(TestCase):
+    """The footer's last column is there only when the organisation has filled it in (#1110)."""
+
+    @classmethod
+    def setUpTestData(cls):
+        cls.site = provision_organisation(name="Kenya Met", slug="kenya").site
+
+    def _columns(self, **contact):
+        filled_in = {"org_name": "", "org_website": "", **contact}
+        GeoRivaSettings.objects.update_or_create(site=self.site, defaults=filled_in)
+        body = self.client.get("/", HTTP_HOST="kenya.georiva.test").content.decode()
+        return [" ".join(part.split("</p>")[0].split()) for part in body.split('class="gr-footer-col-title">')[1:]]
+
+    def test_an_empty_contact_has_no_heading(self):
+        self.assertEqual(self._columns(), ["Platform"])
+
+    def test_a_website_or_a_name_brings_it_back(self):
+        self.assertEqual(self._columns(org_website="https://met.example"), ["Platform", "Contact"])
+        self.assertEqual(self._columns(org_name="Kenya Met"), ["Platform", "Kenya Met"])

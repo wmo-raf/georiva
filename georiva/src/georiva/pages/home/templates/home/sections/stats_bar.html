@@ -26,7 +26,7 @@
 
             {% if page.stats_show_last_updated %}
                 <div class="gr-stat-item gr-animate gr-animate-3">
-                    <span class="gr-stat-value gr-mono" style="font-size:1.1rem">
+                    <span class="gr-stat-value gr-stat-value--date gr-mono">
                         {% if stats.last_updated %}
                             {{ stats.last_updated|date:"d M Y" }}
                         {% else %}
@@ -41,7 +41,7 @@
 
             {% if page.stats_custom_label and page.stats_custom_value %}
                 <div class="gr-stat-item gr-animate gr-animate-4">
-                    <span class="gr-stat-value gr-mono" style="font-size:1.25rem">
+                    <span class="gr-stat-value gr-stat-value--custom gr-mono">
                         {{ page.stats_custom_value }}
                     </span>
                     <span class="gr-stat-label">

@@ -59,7 +59,7 @@
 
 .gr-navbar-org {
     font-family: var(--gr-font-mono);
-    font-size: 0.6rem;
+    font-size: max(0.6rem, var(--gr-font-min));
     letter-spacing: 0.1em;
     text-transform: uppercase;
     color: var(--gr-dark-text-3);
@@ -115,7 +115,7 @@
 }
 
 .gr-navbar-dropdown-caret {
-    font-size: 0.65rem !important;
+    font-size: max(0.65rem, var(--gr-font-min)) !important;
     transition: transform var(--gr-dur) var(--gr-ease);
 }
 
@@ -200,7 +200,7 @@
 /* API badge link */
 .gr-nav-api {
     font-family: var(--gr-font-mono);
-    font-size: 0.62rem;
+    font-size: max(0.62rem, var(--gr-font-min));
     letter-spacing: 0.08em;
     text-transform: uppercase;
     padding: 0.25rem 0.6rem;
@@ -304,5 +304,24 @@
         border: none;
         box-shadow: none;
         padding: 0 0 0 0.75rem;
+    }
+
+    .gr-navbar-inner {
+        padding-block: 0.4rem;
+    }
+
+    .gr-navbar-brand {
+        min-height: 2.75rem;
+    }
+
+    .gr-navbar-burger {
+        align-items: center;
+        width: 2.75rem;
+        height: 2.75rem;
+        margin-right: -0.7rem;
+    }
+
+    .gr-navbar-item {
+        min-height: 2.75rem;
     }
 }

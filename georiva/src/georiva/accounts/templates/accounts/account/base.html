@@ -98,6 +98,65 @@
         .gr-account-messages {
             margin-bottom: 1.5rem;
         }
+
+        @media (max-width: 768px) {
+            .gr-account {
+                padding: 1.5rem 1rem 2rem;
+            }
+
+            .gr-account-panel-header {
+                flex-direction: column;
+                gap: 0.25rem;
+            }
+
+            .gr-account .input,
+            .gr-account .button {
+                min-height: 2.75rem;
+            }
+
+            /* Each row stacked, its columns named beside their values. The
+               table's roles are in its markup: `display` here drops them. */
+            .gr-account-table,
+            .gr-account-table tbody {
+                display: block;
+            }
+
+            .gr-account-table thead {
+                display: none;
+            }
+
+            .gr-account-table tr {
+                display: block;
+                padding: 0.5rem 0;
+                border-bottom: 1px solid var(--gr-light-border);
+            }
+
+            .gr-account-table tr:last-child {
+                border-bottom: 0;
+            }
+
+            .gr-account-actions a {
+                display: inline-flex;
+                align-items: center;
+                min-height: 2.75rem;
+            }
+
+            .gr-account .gr-account-table td {
+                display: flex;
+                justify-content: space-between;
+                gap: 1rem;
+                border: 0;
+                text-align: right;
+                overflow-wrap: anywhere;
+            }
+
+            .gr-account-table td::before {
+                content: attr(data-label);
+                flex-shrink: 0;
+                color: var(--gr-text-3);
+                text-align: left;
+            }
+        }
     </style>
 {% endblock %}
 
