@@ -631,6 +631,14 @@
     }
 }
 
+/* A run's time does not fit on one line here, and is not to be cut. */
+@media (max-width: 360px) {
+    .gr-sidebar-filter-current {
+        white-space: normal;
+        overflow-wrap: anywhere;
+    }
+}
+
 /* Folded only where a script can unfold it. */
 @media (max-width: 768px) and (scripting: enabled) {
     .gr-sidebar-filter[data-narrow="closed"] > .gr-sidebar-filter-body {
@@ -830,7 +838,7 @@
 
 @media (max-width: 900px) {
     .gr-datasets-layout {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
     }
 
     .gr-sidebar {

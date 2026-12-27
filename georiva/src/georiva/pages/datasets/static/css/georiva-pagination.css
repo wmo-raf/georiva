@@ -159,6 +159,10 @@
 }
 
 @media (max-width: 768px) {
+    .pagination {
+        margin-inline: 0;
+    }
+
     .pagination__start,
     .pagination__end,
     .pagination li.pagination__page-number {
