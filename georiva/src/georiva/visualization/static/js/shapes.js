@@ -7,10 +7,14 @@
  * the two draw the same document the same way.
  *
  *     const data = await GeoRivaShapes.fetch(url);
- *     GeoRivaShapes.draw(map, data, {beforeId, opacity, key});
+ *     GeoRivaShapes.draw(map, data, {beforeId, opacity, key, levels});
  *     GeoRivaShapes.renderLegend(element, data.features, {map, key});
  *     GeoRivaShapes.setOpacity(map, 0.6);
  *     GeoRivaShapes.remove(map);
+ *
+ * `levels` is how the product says to show each: `[{level, color, name}]`. The
+ * document has neither, so a colour changed shows on areas already made; a level
+ * not in it takes the shade of its place.
  *
  * Each level is switched on and off in the legend. `key` names what is drawn (a
  * variable), and the levels switched off are remembered under it for the tab, so
@@ -34,11 +38,13 @@
         return response.json();
     }
 
-    /** Each feature's shade, in the order the levels were written. */
-    function shade(features) {
+    /** Each feature's shade and name: its product's, else the shade of its place among the levels. */
+    function shade(features, levels) {
         features.forEach((feature, i) => {
             feature.properties = feature.properties || {};
-            feature.properties.shade = SHADES[Math.min(i, SHADES.length - 1)];
+            const style = levels.find(entry => entry.level === feature.properties.level) || {};
+            feature.properties.shade = style.color || SHADES[Math.min(i, SHADES.length - 1)];
+            feature.properties.name = style.name || '';
         });
     }
 
@@ -92,10 +98,10 @@
     }
 
     /** Draw `data` under `beforeId` (the labels), replacing any Shapes drawn before, without the levels off under `key`. */
-    function draw(map, data, {beforeId, opacity = 1, key = ''} = {}) {
+    function draw(map, data, {beforeId, opacity = 1, key = '', levels = []} = {}) {
         remove(map);
         const features = data.features || [];
-        shade(features);
+        shade(features, levels || []);
         const off = key ? levelsOff(key) : [];
         features.forEach(feature => {
             feature.properties.off = off.includes(feature.properties.level);
@@ -143,7 +149,7 @@
         return ['', '1', '-', 'dimensionless', 'none', 'unitless'].includes(symbol.toLowerCase()) ? '' : symbol;
     }
 
-    /** One line per level: its switch, its shade, `≥ 10 mm`, and how many areas it has, or none. */
+    /** One line per level: its switch, its shade, `≥ 10 mm` or `Heavy rain (≥ 50 mm)`, and how many areas it has, or none. */
     function renderLegend(element, features, {map, key = ''} = {}) {
         const list = document.createElement('ul');
         list.style.cssText = 'list-style:none;margin:0;padding:0';
@@ -156,13 +162,14 @@
             const box = document.createElement('input');
             box.type = 'checkbox';
             box.checked = !p.off;
-            box.style.margin = '0';
+            box.style.cssText = 'flex:none;margin:0';
             box.addEventListener('change', () => switchLevel(map, features, feature, box.checked, key));
             const swatch = document.createElement('span');
-            swatch.style.cssText = `display:inline-block;width:0.9rem;height:0.9rem;border-radius:2px;background:${p.shade}`;
+            swatch.style.cssText = `flex:none;display:inline-block;width:0.9rem;height:0.9rem;border-radius:2px;background:${p.shade}`;
             const level = `${p.direction === 'below' ? '≤' : '≥'} ${p.level} ${shownUnit(p.units)}`.trim();
+            const said = p.name ? `${p.name} (${level})` : level;
             const count = p.polygons === 1 ? '1 area' : `${p.polygons ?? 0} areas`;
-            label.append(box, swatch, `${level} — ${p.empty ? 'none' : count}`);
+            label.append(box, swatch, `${said} — ${p.empty ? 'none' : count}`);
             entry.append(label);
             list.append(entry);
         });

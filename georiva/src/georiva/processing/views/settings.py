@@ -176,6 +176,9 @@ def editing(request, product) -> builder.Editing:
         may_change_variables=variable_settings.may_change(request.user),
         own_origin=product.engine_type,
         matches=_template_matches(product),
+        level_styles=product.level_styles or {},
+        save_level_styles=lambda styles: products.level_styles.save(product, styles),
+        live=bool(product.published_digest),
     )
     return found
 

@@ -36,7 +36,7 @@ function tab() {
 }
 
 /** A page drawing `data` under `key`: its levels' switches, and which levels the map draws. */
-function open(data, { storage = tab(), key = "aifs/areas/tp" } = {}) {
+function open(data, { storage = tab(), key = "aifs/areas/tp", styles } = {}) {
   const layers = new Map();
   const map = {
     getLayer: (id) => layers.get(id),
@@ -52,7 +52,7 @@ function open(data, { storage = tab(), key = "aifs/areas/tp" } = {}) {
   vm.createContext(page);
   vm.runInContext(SCRIPT, page, { filename: "shapes.js" });
   const legend = new Page("div");
-  page.GeoRivaShapes.draw(map, data, { key });
+  page.GeoRivaShapes.draw(map, data, { key, levels: styles });
   page.GeoRivaShapes.renderLegend(legend, data.features, { map, key });
   const boxes = legend.querySelectorAll("input");
   const levels = data.features.map((feature) => feature.properties.level);
@@ -81,6 +81,15 @@ test("every level is on at first, each with a labelled switch", () => {
   assert.deepEqual(page.drawn(), [10, 25, 50]);
   assert.deepEqual(page.checked(), [true, true, true]);
   assert.equal(page.legend.querySelectorAll("label")[0].textContent, "≥ 10 mm — 2 areas");
+});
+
+test("a level takes its product's colour and name, and another the shade of its place", () => {
+  const data = areas(10, 25, 50);
+  const styles = [{ level: 50, color: "#123456", name: "Heavy rain" }];
+  const page = open(data, { styles });
+  assert.deepEqual(data.features.map((feature) => feature.properties.shade), ["#fde68a", "#fbbf24", "#123456"]);
+  const said = page.legend.querySelectorAll("label").map((label) => label.textContent);
+  assert.deepEqual(said, ["≥ 10 mm — 2 areas", "≥ 25 mm — 2 areas", "Heavy rain (≥ 50 mm) — 2 areas"]);
 });
 
 test("a level is switched off and on by itself", () => {

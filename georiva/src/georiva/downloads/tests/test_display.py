@@ -18,6 +18,7 @@ from georiva.downloads.access import display_path
 from georiva.downloads.models import DownloadLog
 from georiva.organisations.provisioning import provision_organisation
 from georiva.organisations.tests.factories import PASSWORD, add_member, make_user
+from georiva.processing.models import DerivedProduct
 
 RUN = datetime(2026, 12, 20, tzinfo=UTC)
 VALID = datetime(2026, 12, 21, tzinfo=UTC)
@@ -142,11 +143,27 @@ class RunShapesTests(DisplayTestCase):
                     "time": VALID.isoformat(),
                     "window": self.WINDOW,
                     "url": display_path(self.shapes),
-                    "areas": self.AREAS,
+                    "areas": {
+                        **self.AREAS,
+                        "levels": [{"level": 10, "polygons": 1, "color": "#fde68a", "name": ""}],
+                    },
                 }
             ],
         )
         self.assertEqual(response["Cache-Control"], "no-store")
+
+    def test_a_level_is_shown_as_its_product_says_now(self):
+        product = DerivedProduct.objects.create(
+            organisation=self.catalog.organisation,
+            name="Rain areas",
+            slug="rain-areas",
+            graph={},
+            output_variable="areas",
+            level_styles={"10": {"color": "#00ff00", "name": "Rain"}},
+        )
+        Collection.objects.filter(pk=self.collection.pk).update(derived_by=product.engine_type)
+        (level,) = self.ask().json()["shapes"][0]["areas"]["levels"]
+        self.assertEqual((level["color"], level["name"]), ("#00ff00", "Rain"))
 
     def test_oldest_first_and_no_other_runs(self):
         later = self.another(datetime(2026, 12, 23, tzinfo=UTC))

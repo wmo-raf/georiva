@@ -39,14 +39,18 @@ decides how to present it.
    is `Cache-Control: private`; a public one's may be kept by shared caches, for five minutes.
 
 4. **One drawing module**, `visualization/static/js/shapes.js` (`GeoRivaShapes`): a fill and a line per feature, in a
-   fixed ramp of shades by the order the levels were written, a legend line per level (`≥ 10 mm — 119 areas`) and
-   the page's opacity. Each legend line switches its level on and off: a level's area holds those of the levels
+   each level's own colour, a legend line per level (`≥ 10 mm — 119 areas`, or `Heavy rain (≥ 50 mm) — 23 areas`) and
+   the page's opacity. **A level's colour and name are its product's**, chosen in the row its value is written in
+   (`DerivedProduct.level_styles`, `products.level_styles`). They are display: not in the product's arguments, digest or
+   draft, so a change shows at once over areas already made and makes nothing again; and not in the GeoJSON, which
+   would keep the old ones. A level nobody styled, or whose product was deleted, takes the shade of its place among
+   the levels. Each legend line switches its level on and off: a level's area holds those of the levels
    beyond it, so any of them stands alone. The levels switched off are remembered for the tab, per variable, as each
    day is a page of its own. The admin's item preview and the dataset item page both use it. A Variable style for Shapes is
    not decided here.
 
 5. **A run's Shapes are listed** at `/api/display/<catalog>/<collection>/?reference_time=<iso>`: each one's valid time,
-   the forecast window it covers, what it holds per level, and its display address, under the same visibility rule. It
+   the forecast window it covers, what it holds per level with the level's colour and name now, and its display address, under the same visibility rule. It
    is for an app that knows its run already. `/api/runs/` does not answer for a product's output: it lists run records
    (`RunIngestion`), and a derived collection has none, only Items naming the run they were made from.
 

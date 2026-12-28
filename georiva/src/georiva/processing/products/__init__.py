@@ -78,6 +78,7 @@ them adds the new units and retracts the removed, and rebuilds no other.
 
 from __future__ import annotations
 
+from . import level_styles
 from .arrivals import (
     arrival_units,
     catch_up,
@@ -271,6 +272,7 @@ __all__ = [
     "has_draft",
     "held_back",
     "inputs",
+    "level_styles",
     "lookback",
     "maker_of",
     "mark_linked_outputs_stale",

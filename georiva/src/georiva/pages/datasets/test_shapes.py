@@ -15,7 +15,7 @@ from django.test import TestCase, override_settings
 from georiva.core.models import Asset, Catalog, Collection, DownloadAccess, Item, Unit, Variable
 from georiva.downloads.access import display_path, download_gate_path
 from georiva.organisations.provisioning import provision_organisation
-from georiva.processing.models import ProductOutputPublished
+from georiva.processing.models import DerivedProduct, ProductOutputPublished
 
 RUN = datetime(2026, 12, 20, tzinfo=UTC)
 VALID = datetime(2026, 12, 21, tzinfo=UTC)
@@ -134,6 +134,22 @@ class ShapesPagesTests(TestCase):
         config = self._item_config(self._item_page())
         self.assertEqual(config["shapesUrls"], {"tp": display_path(self.shapes)})
         self.assertEqual(config["textureUrls"], {})
+
+    def test_the_levels_are_drawn_and_named_as_their_product_says(self):
+        product = DerivedProduct.objects.create(
+            organisation=self.organisation,
+            name="Rain areas",
+            slug="rain-areas",
+            graph={},
+            output_variable="areas",
+            level_styles={"10": {"color": "#00ff00", "name": "</script><script>alert(1)"}},
+        )
+        Collection.objects.filter(pk=self.collection.pk).update(derived_by=product.engine_type)
+        html = self._item_page()
+        written = html.split('<script id="shapesLevels" type="application/json">')[1].split("</script>")[0]
+        self.assertEqual(
+            json.loads(written), [{"level": 10.0, "color": "#00ff00", "name": "</script><script>alert(1)"}]
+        )
 
     def test_no_area_map_is_offered_for_shapes(self):
         config = self._item_config(self._item_page())

@@ -66,10 +66,13 @@
                     map.addSource('gr-preview', {type: 'image', url: config.image, coordinates: corners});
                     map.addLayer({id: 'gr-preview', type: 'raster', source: 'gr-preview', paint: {'raster-resampling': 'nearest'}}, GeoRivaBasemap.anchorId);
                     if (config.areas) {
-                        // The areas a step drew, over the field they were drawn on: outlined, lightly filled.
+                        // The areas a step drew, over the field they were drawn on: outlined, lightly filled,
+                        // each level in its own colour.
+                        const colors = (config.levels || []).flatMap(function (entry) { return [entry.level, entry.color]; });
+                        const color = colors.length ? ['match', ['get', 'level'], ...colors, '#d7301f'] : '#d7301f';
                         map.addSource('gr-preview-areas', {type: 'geojson', data: config.areas});
-                        map.addLayer({id: 'gr-preview-areas-fill', type: 'fill', source: 'gr-preview-areas', paint: {'fill-color': '#d7301f', 'fill-opacity': 0.15}});
-                        map.addLayer({id: 'gr-preview-areas-line', type: 'line', source: 'gr-preview-areas', paint: {'line-color': '#d7301f', 'line-width': 1.5}});
+                        map.addLayer({id: 'gr-preview-areas-fill', type: 'fill', source: 'gr-preview-areas', paint: {'fill-color': color, 'fill-opacity': 0.15}});
+                        map.addLayer({id: 'gr-preview-areas-line', type: 'line', source: 'gr-preview-areas', paint: {'line-color': color, 'line-width': 1.5}});
                     }
                 });
             });

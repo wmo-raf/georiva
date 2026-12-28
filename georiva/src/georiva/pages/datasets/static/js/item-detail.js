@@ -444,7 +444,10 @@ class ItemDetailMap {
         if (request !== this.layerRequest) return;
         // The levels switched off stay off on the variable's other items.
         const key = `${this.config.catalogSlug}/${this.config.collectionSlug}/${this.currentVarSlug}`;
-        GeoRivaShapes.draw(this.map, data, {beforeId: this._labelAnchorId(), opacity: this._sliderOpacity(), key});
+        const levels = JSON.parse(document.getElementById('shapesLevels')?.textContent || '[]');
+        GeoRivaShapes.draw(this.map, data, {
+            beforeId: this._labelAnchorId(), opacity: this._sliderOpacity(), key, levels,
+        });
         this.shapes = data;
 
         const button = document.querySelector(`.gr-map-var-btn[data-variable-slug="${this.currentVarSlug}"]`);

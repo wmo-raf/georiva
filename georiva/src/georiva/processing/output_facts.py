@@ -11,6 +11,7 @@ from django.utils.translation import gettext as _
 from django.utils.translation import ngettext
 
 from georiva.core.unit_utils import shown_unit
+from georiva.processing.products import level_styles
 
 
 def _number(value) -> str:
@@ -29,19 +30,28 @@ def _km2(value) -> str:
     return f"{value:,.0f}" if value >= 10 else f"{value:.1f}".rstrip("0").rstrip(".")
 
 
-def output_facts(summary: dict) -> tuple[list[tuple[str, str]], str]:
+def _level_label(level, direction: str, units: str, styles: dict | None) -> str:
+    """``Above 50 mm``, or ``Heavy rain (above 50 mm)`` for a level its product names."""
+    words = {"above": (_("Above"), _("above")), "below": (_("Below"), _("below"))}
+    capital, small = words["above" if direction == "above" else "below"]
+    value = f"{_value(level)} {units}".strip()
+    name = ((styles or {}).get(level_styles.key(level)) or {}).get("name") if level is not None else ""
+    return f"{name} ({small} {value})" if name else f"{capital} {value}"
+
+
+def output_facts(summary: dict, styles: dict | None = None) -> tuple[list[tuple[str, str]], str]:
     """``(facts, empty)``: an output's summary (ADR 0066 §15) as ``(label, value)`` pairs in words, and,
     when it holds nothing — no cell with a value, or no area at any level — that, in words. Areas say, per
     level, how many, how large and the most extreme value inside: the highest above a level, the lowest
-    below one."""
+    below one. ``styles`` are its product's ``level_styles``, whose names are said."""
     summary = summary or {}
     if "levels" in summary:
         facts = []
-        above = summary.get("direction", "above") == "above"
-        direction = _("Above") if above else _("Below")
+        direction = summary.get("direction", "above")
+        above = direction == "above"
         units = shown_unit(summary.get("units"))
         for level in summary.get("levels") or []:
-            label = f"{direction} {_value(level.get('level'))} {units}".strip()
+            label = _level_label(level.get("level"), direction, units, styles)
             if level.get("empty"):
                 facts.append((label, _("no area")))
                 continue
@@ -69,7 +79,7 @@ def output_facts(summary: dict) -> tuple[list[tuple[str, str]], str]:
     return facts, ""
 
 
-def area_counts(summary: dict) -> list[tuple[str, str]]:
+def area_counts(summary: dict, styles: dict | None = None) -> list[tuple[str, str]]:
     """Areas' summary as ``(level, count)`` pairs, short enough for a card: ``("Above 10 mm", "119 areas")``.
 
     Nothing for a summary that is not of areas.
@@ -77,12 +87,11 @@ def area_counts(summary: dict) -> list[tuple[str, str]]:
     summary = summary or {}
     if "levels" not in summary:
         return []
-    above = summary.get("direction", "above") == "above"
-    direction = _("Above") if above else _("Below")
+    direction = summary.get("direction", "above")
     units = shown_unit(summary.get("units"))
     counts = []
     for level in summary.get("levels") or []:
-        label = f"{direction} {_value(level.get('level'))} {units}".strip()
+        label = _level_label(level.get("level"), direction, units, styles)
         count = 0 if level.get("empty") else level.get("polygons", 0)
         said = ngettext("%(n)s area", "%(n)s areas", count) % {"n": count} if count else _("no area")
         counts.append((label, said))
@@ -100,6 +109,6 @@ def area_counts_by_item(item_ids) -> dict[int, list[tuple[str, str]]]:
         ProductOutputPublished.objects.filter(produced_item_id__in=list(item_ids))
         .order_by("produced_item_id", "-occurred_at")
         .distinct("produced_item_id")
-        .values_list("produced_item_id", "output_summary")
+        .values_list("produced_item_id", "output_summary", "product__level_styles")
     )
-    return {item_id: area_counts(summary) for item_id, summary in latest}
+    return {item_id: area_counts(summary, styles) for item_id, summary, styles in latest}

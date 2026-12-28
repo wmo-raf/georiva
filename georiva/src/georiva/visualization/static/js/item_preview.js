@@ -330,7 +330,8 @@
             const data = await GeoRivaShapes.fetch(assetElement.dataset.assetGeojsonUrl);
             if (request !== layerRequest) return;
             const key = `variable-${assetElement.dataset.assetVariable}`;
-            GeoRivaShapes.draw(map, data, {beforeId: GeoRivaBasemap.anchorId, key});
+            const levels = JSON.parse(document.getElementById('shapesLevels')?.textContent || '[]');
+            GeoRivaShapes.draw(map, data, {beforeId: GeoRivaBasemap.anchorId, key, levels});
             setAreasOpacity();
             document.getElementById('layerTitle').textContent = assetElement.dataset.assetName || 'Areas';
             // Each level says its unit (or none, for an index): none is printed again beneath.

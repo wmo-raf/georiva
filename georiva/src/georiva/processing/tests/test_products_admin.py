@@ -37,6 +37,20 @@ def _run_inline(**kwargs):
     return None
 
 
+def as_shown(soup, **changes) -> dict:
+    """What a browser posts from the page's form as it is shown, with ``changes``."""
+    form = soup.select_one("form.gr-product-builder") or soup.select_one(".gr-settings-tab form")
+    posted = {}
+    for field in form.select("input[name]"):
+        if field.get("type") == "checkbox" and not field.has_attr("checked"):
+            continue
+        posted[field["name"]] = field.get("value", "on" if field.get("type") == "checkbox" else "")
+    for select in form.select("select[name]"):
+        chosen = [o["value"] for o in select.select("option[selected]")]
+        posted[select["name"]] = chosen if select.has_attr("multiple") else (chosen or [""])[0]
+    return {**posted, **changes}
+
+
 class AdminTestCase(PublishedDailyTemperature):
     def setUp(self):
         super().setUp()

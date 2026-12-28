@@ -615,6 +615,14 @@ class DerivedProduct(TimeStampedModel):
             "The live version runs as it is until then (ADR 0066 §12)."
         ),
     )
+    level_styles = models.JSONField(
+        default=dict,
+        blank=True,
+        help_text=_(
+            "How each level of its areas is shown: {'50': {'color': '#f97316', 'name': 'Heavy rain'}}. Not in its "
+            "digest and never in its draft: a change shows at once and makes nothing again."
+        ),
+    )
 
     output_catalog = models.ForeignKey(
         "georivacore.Catalog",

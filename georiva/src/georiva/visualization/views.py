@@ -10,6 +10,7 @@ from georiva.core.models import Item
 from georiva.core.unit_utils import shown_unit
 from georiva.organisations.access import get_org_object_or_404
 from georiva.processing.lineage import item_lineage
+from georiva.processing.products import level_styles
 
 
 def map_bounds(bounds) -> list[float] | None:
@@ -65,6 +66,8 @@ def item_preview(request, item_id):
         "grids": grid_labels(item, assets),
         # The product that made it, what it was made from and what was made from it (ADR 0066 §23).
         "lineage": item_lineage(item),
+        # How the product says to show each level of its areas (ADR 0067).
+        "shapes_levels": level_styles.chosen(level_styles.of_collection(item.collection)),
     }
 
     return render(request, "visualization/item_preview.html", context)

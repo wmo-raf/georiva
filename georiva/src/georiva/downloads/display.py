@@ -26,6 +26,7 @@ from georiva.core.storage.asset_location import shapes_q
 from georiva.core.storage.manager import storage
 from georiva.core.utils import parse_time
 from georiva.organisations.access import get_org_object_or_404
+from georiva.processing.products import level_styles
 
 from .access import display_path
 from .addressing import addressed_asset
@@ -60,7 +61,11 @@ class _ShapesSerializer(serializers.Serializer):
     )
     url = serializers.CharField(help_text="Where to fetch the GeoJSON from, to draw it.")
     areas = serializers.DictField(
-        allow_null=True, help_text="What it holds: `direction`, `units` and, per level, `level`, `polygons`, `empty`."
+        allow_null=True,
+        help_text=(
+            "What it holds: `direction`, `units` and, per level, `level`, `polygons`, `empty`, and how it is shown: "
+            "its `color` (`#RRGGBB`) and its `name`, or an empty one."
+        ),
     )
 
 
@@ -71,13 +76,22 @@ class _RunShapesSerializer(serializers.Serializer):
     shapes = _ShapesSerializer(many=True)
 
 
-def _described(asset) -> dict:
+def _areas(asset, styles) -> dict | None:
+    """What ``asset`` holds, each level with how its product shows it now (``products.level_styles``)."""
+    areas = (asset.extra_fields or {}).get("areas")
+    if not areas or not areas.get("levels"):
+        return areas
+    shown = level_styles.shown(styles, [level["level"] for level in areas["levels"]])
+    return {**areas, "levels": [{**level, **style} for level, style in zip(areas["levels"], shown, strict=True)]}
+
+
+def _described(asset, styles) -> dict:
     return {
         "variable": asset.variable.slug,
         "time": asset.item.time.isoformat(),
         "window": (asset.item.properties or {}).get("georiva:window"),
         "url": display_path(asset),
-        "areas": (asset.extra_fields or {}).get("areas"),
+        "areas": _areas(asset, styles),
     }
 
 
@@ -118,12 +132,13 @@ class RunShapesView(APIView):
                 )
             assets = assets.filter(variable__slug=variable)
         assets = assets.select_related("item", "variable__collection__catalog").order_by("item__time", "variable__slug")
+        styles = level_styles.of_collection(collection)
         response = Response(
             {
                 "catalog": catalog_slug,
                 "collection": collection_slug,
                 "reference_time": reference_time.isoformat(),
-                "shapes": [_described(asset) for asset in assets],
+                "shapes": [_described(asset, styles) for asset in assets],
             }
         )
         # The URL carries no audience (ADR 0029), and a run's days arrive one by one.

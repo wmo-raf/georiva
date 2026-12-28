@@ -106,7 +106,9 @@ def preview_context(request, product, base_url):
             if found.facts.get("has_areas"):
                 context["map"]["areas"] = reverse("products_preview_areas", args=[product.pk, found.key])
             if found.facts.get("areas"):
-                context["preview_areas"] = output_facts(found.facts["areas"])[0]
+                levels = [level["level"] for level in found.facts["areas"].get("levels") or []]
+                context["map"]["levels"] = products.level_styles.shown(product.level_styles, levels)
+                context["preview_areas"] = output_facts(found.facts["areas"], product.level_styles)[0]
     return context
 
 

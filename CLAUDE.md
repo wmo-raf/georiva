@@ -189,7 +189,9 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   run_modes.py (what fixed/per_run/per_arrival decide), forecast_runs.py (the runs a
 │   │                         #   per-run product is run for, of a forecast or of another product's output),
 │   │                         #   forecast_windows.py (whether a run holds a whole window), arrivals.py, signals.py,
-│   │                         #   engine_adapter.py (`ProductUnits`: a product as the engine sees it), events.py
+│   │                         #   engine_adapter.py (`ProductUnits`: a product as the engine sees it), events.py,
+│   │                         #   level_styles.py (the colour and name each level of areas is shown with: beside the
+│   │                         #   arguments, never in them, so a change rebuilds nothing, ADR 0067 §4)
 │   ├── previews.py           # One unit up to any step, on georiva-processing, into the `previews` bucket
 │   │                         #   (expires after a day): no Item, no lineage; cached by digest, arguments, unit
 │   ├── workflows/            # openEO graphs: processes.py (`@process`, `process_registry`, its catalogue;

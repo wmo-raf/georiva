@@ -290,7 +290,9 @@ them `odc-stac`, `pystac-client`, `planetary-computer`, `stac-validator`, `geopa
 
 20. **Areas above or below thresholds are generic.** `contour_areas` contours the continuous field at a list of
     levels in a direction (`above` or `below`), not a mask, so edges are not staircased. `clean_polygons` closes,
-    drops small parts, simplifies, optionally removes holes and clips to the catalog boundary. One Item holds one
+    drops small parts, simplifies, optionally removes holes and clips to the catalog boundary. The levels are asked a row
+    each — its value, colour and name — and kept mildest first: upwards for `above`, downwards for `below`. Colour and
+    name are display only (ADR 0067 §4). One Item holds one
     GeoJSON asset with a feature per level. Core offers them as the template "Areas above or below thresholds" for
     any continuous Variable — as two templates under that one name: one `per_run` for a forecast (each day of each
     run), one `per_arrival` for anything else (each period as it arrives; a total over several periods is a
