@@ -259,9 +259,10 @@ class SpiProductTests(SpiTestCase):
         self.assertEqual(Asset.objects.get(item=item).variable.unit.symbol, "dimensionless")
 
 
-class ChangedFitTests(SpiTestCase):
+class ChangedFitTestCase(SpiTestCase):
     """A fit given another lookback than its index has: the index waits for the same one, and what it made
-    stands (#1078)."""
+    stands (#1078). Its tests are in three classes, as each fits and indexes anew, about 25 s in CI, and a class
+    is what the parallel runner hands to one worker."""
 
     def setUp(self):
         super().setUp()
@@ -291,6 +292,17 @@ class ChangedFitTests(SpiTestCase):
     def refit(self, lookback):
         products.edit(self.fit, arguments={**products.edited(self.fit).arguments, "lookback": lookback})
 
+    def publish_fit(self, lookback):
+        """Publish the fit with ``lookback``, running nothing of it."""
+        self.refit(lookback)
+        with self.captureOnCommitCallbacks(execute=True):
+            products.publish(self.fit)
+        self.fit.refresh_from_db()
+
+
+class ChangedFitTests(ChangedFitTestCase):
+    """What waits, and what is said of it."""
+
     def test_publishing_the_fit_says_which_products_will_wait(self):
         self.assertEqual(products.plan(self.fit).held, [])
         self.refit(6)
@@ -309,6 +321,28 @@ class ChangedFitTests(SpiTestCase):
         with self.assertRaisesMessage(ValueError, "give both one lookback"):
             products.run_units(self.spi)
         self.assertIsNone(products.product_units(self.spi.engine_type))
+
+    def test_its_page_and_the_fits_publish_page_say_so(self):
+        from django.contrib.auth import get_user_model
+        from django.urls import reverse
+
+        from georiva.organisations.testing import dial_org
+
+        dial_org(self.client, "kenya")
+        self.client.force_login(get_user_model().objects.create_superuser("admin", "admin@test.com", "pw"))
+        self.refit(6)
+
+        self.assertContains(
+            self.client.get(reverse("products_publish", args=[self.fit.pk])), "SPI-3 reads 3 periods of its data"
+        )
+        self.start(self.fit)
+        self.assertContains(
+            self.client.get(reverse("products_page", args=[self.spi.pk])), "is made from totals over 6 periods"
+        )
+
+
+class ChangedFitRunAgainTests(ChangedFitTestCase):
+    """The index runs again once both have one lookback."""
 
     def test_the_reader_runs_again_once_given_the_same_lookback(self):
         self.refit(6)
@@ -329,12 +363,9 @@ class ChangedFitTests(SpiTestCase):
         self.assertIn(self.spi, [call.args[0] for call in run.call_args_list])
         np.testing.assert_allclose(self.july(), self.before, rtol=1e-6, equal_nan=True)
 
-    def publish_fit(self, lookback):
-        """Publish the fit with ``lookback``, running nothing of it."""
-        self.refit(lookback)
-        with self.captureOnCommitCallbacks(execute=True):
-            products.publish(self.fit)
-        self.fit.refresh_from_db()
+
+class ChangedFitCatchUpTests(ChangedFitTestCase):
+    """Publishing the fit alone: what the index missed while it waited is made, and nothing else."""
 
     def test_an_output_deleted_while_it_waited_is_made_again_once_the_fit_has_its_lookback_back(self):
         self.publish_fit(6)
@@ -360,24 +391,6 @@ class ChangedFitTests(SpiTestCase):
 
         with self.assertNoLogs("georiva.processing.products", "WARNING"):
             self.assertEqual(queue_every_missed(), 0)
-
-    def test_its_page_and_the_fits_publish_page_say_so(self):
-        from django.contrib.auth import get_user_model
-        from django.urls import reverse
-
-        from georiva.organisations.testing import dial_org
-
-        dial_org(self.client, "kenya")
-        self.client.force_login(get_user_model().objects.create_superuser("admin", "admin@test.com", "pw"))
-        self.refit(6)
-
-        self.assertContains(
-            self.client.get(reverse("products_publish", args=[self.fit.pk])), "SPI-3 reads 3 periods of its data"
-        )
-        self.start(self.fit)
-        self.assertContains(
-            self.client.get(reverse("products_page", args=[self.spi.pk])), "is made from totals over 6 periods"
-        )
 
 
 class TemplateTests(SpiTestCase):
