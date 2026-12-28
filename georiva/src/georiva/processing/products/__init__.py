@@ -78,6 +78,7 @@ them adds the new units and retracts the removed, and rebuilds no other.
 
 from __future__ import annotations
 
+from . import level_styles
 from .arrivals import (
     arrival_units,
     catch_up,
@@ -171,6 +172,7 @@ from .lifecycle import (
 )
 from .reading import (
     Losing,
+    MadeShapes,
     ProductInput,
     distinct_inputs,
     inputs,
@@ -180,6 +182,7 @@ from .reading import (
     pausing_those_losing,
     producer_of,
     readers_of,
+    shapes_made_from,
 )
 from .run_modes import (
     PerArrival,
@@ -213,6 +216,8 @@ from .unit_list import (
 )
 
 __all__ = [
+    "MadeShapes",
+    "shapes_made_from",
     "band_label",
     "distinct_inputs",
     "BANDS",
@@ -267,6 +272,7 @@ __all__ = [
     "has_draft",
     "held_back",
     "inputs",
+    "level_styles",
     "lookback",
     "maker_of",
     "mark_linked_outputs_stale",

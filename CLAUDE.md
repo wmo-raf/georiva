@@ -189,7 +189,9 @@ georiva/src/georiva/          # Main Django application
 │   │                         #   run_modes.py (what fixed/per_run/per_arrival decide), forecast_runs.py (the runs a
 │   │                         #   per-run product is run for, of a forecast or of another product's output),
 │   │                         #   forecast_windows.py (whether a run holds a whole window), arrivals.py, signals.py,
-│   │                         #   engine_adapter.py (`ProductUnits`: a product as the engine sees it), events.py
+│   │                         #   engine_adapter.py (`ProductUnits`: a product as the engine sees it), events.py,
+│   │                         #   level_styles.py (the colour and name each level of areas is shown with: beside the
+│   │                         #   arguments, never in them, so a change rebuilds nothing, ADR 0067 §4)
 │   ├── previews.py           # One unit up to any step, on georiva-processing, into the `previews` bucket
 │   │                         #   (expires after a day): no Item, no lineage; cached by digest, arguments, unit
 │   ├── workflows/            # openEO graphs: processes.py (`@process`, `process_registry`, its catalogue;
@@ -357,7 +359,8 @@ Defined in `api/urls.py`:
   restricted asset's href; logs and redirects to a short-lived presigned URL. Build it with `download_gate_path`
 - `/api/display/<catalog>/<collection>/<stac item id>/<stac asset key>/` — Shapes (a product's GeoJSON) for a page
   to draw (ADR 0067): answered to whoever can see the collection, whatever its Download access. Build it with
-  `display_path`
+  `display_path`. `/api/display/<catalog>/<collection>/?reference_time=<iso>` lists a run's Shapes, each with its window
+  and display address; `/api/runs/` cannot, as a derived collection has no run records
 - `/api/upload-sessions/<id>/status/` — an upload session's status, polled by the Upload page
 - `/admin/` — Wagtail CMS admin (mounted in `config/urls.py`; the prefix is `GEORIVA_ADMIN_PATH_PREFIX`)
 - `/internal/tile-auth/` — the nginx `auth_request` target (ADR 0015); `/health/`; `/account/` (data-user sign-in)

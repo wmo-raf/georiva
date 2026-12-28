@@ -8,6 +8,7 @@ from . import (
 app_name = "display"
 
 urlpatterns = [
+    path("<slug:catalog_slug>/<slug:collection_slug>/", display.RunShapesView.as_view(), name="run-shapes"),
     path(
         "<slug:catalog_slug>/<slug:collection_slug>/<stacitem:item_id>/<slug:asset_key>/",
         display.shapes,

@@ -36,9 +36,12 @@ from django.utils.translation import gettext_lazy
 
 from georiva.geoprocessing import slots
 from georiva.geoprocessing.temporal import SEASONS
+from georiva.processing.products import level_styles
 from georiva.processing.workflows import load, refs, step_list
 from georiva.processing.workflows import run as workflow
 from georiva.processing.workflows.processes import Field, process_registry
+
+from .level_fields import LevelsField
 
 #: Posted with the form, so a form whose every field is an unticked box still says it was answered.
 ANSWERED = "steps_form"
@@ -117,20 +120,35 @@ class TextAsker(Asker):
 
 class LevelsAsker(Asker):
     def fields(self, current):
-        initial = ", ".join(str(v) for v in current) if isinstance(current, list | tuple) else ""
-        help_text = gettext_lazy("Numbers, separated by commas: 30, 50, 100.")
-        asked = forms.CharField(label=self.label, required=self.required, initial=initial, help_text=help_text)
+        #: The levels as they are, and the direction they are in: mildest first is told by it.
+        self.current = list(current) if isinstance(current, list | tuple) else []
+        self.direction = "below" if self.context.get("direction") == "below" else "above"
+        rows = {row["level"]: row for row in level_styles.shown(self.context.get("level_styles"), self.current)}
+        help_text = _("One area is drawn for each. Colours and names are how maps show it.")
+        if self.context.get("live"):
+            help_text = _(
+                "One area is drawn for each. Colours and names show on the maps as soon as you save; "
+                "a level added, changed or removed waits until you publish."
+            )
+        asked = LevelsField(
+            label=self.label,
+            required=self.required,
+            initial=[rows[level] for level in level_styles.by_severity(rows, self.direction)],
+            help_text=help_text,
+        )
         return {self.key: asked}
 
     def value(self, cleaned, form):
-        text = cleaned.get(self.key) or ""
-        try:
-            found = _numbers(text)
-        except ValueError:
-            form.add_error(self.key, _("Write numbers, separated by commas."))
-            return None
-        if self.required and not found:
-            form.add_error(self.key, _("Write at least one number."))
+        """The levels, mildest first; as they were when they are the same ones, whatever order that was, so
+        that a product saved as it is stays as it is."""
+        rows = cleaned.get(self.key) or []
+        direction = form.answer(self.context.get("node_id"), "direction", self.direction)
+        found = level_styles.by_severity([row["level"] for row in rows], direction)
+        form.level_styles.update(
+            {level_styles.key(row["level"]): {"color": row["color"], "name": row["name"]} for row in rows}
+        )
+        if direction == self.direction and sorted(found) == sorted(self.current):
+            return self.current
         return found
 
 
@@ -460,6 +478,8 @@ class Asked:
     default: object = None
     #: Asks whether it is one value or a variant's several, for a kind that may vary.
     variant: VariantAsker | None = None
+    #: What the field showed: a step's own argument it does not write, answered the same, stays unwritten.
+    shown: object = None
     #: For a step's own value made a variant: the parameter it becomes.
     new_parameter: str = ""
 
@@ -525,9 +545,15 @@ class StepsForm(forms.Form):
         own_values=True,
         own_origin="",
         matches=None,
+        level_styles=None,
+        live=False,
         **kwargs,
     ):
+        """``level_styles``: how the product's levels are shown now; ``live``: whether it is published, so that
+        what is changed here waits, but for these."""
         super().__init__(*args, **kwargs)
+        #: How each level answered is to be shown (``DerivedProduct.level_styles``), once cleaned.
+        self.level_styles: dict = {}
         self.graph, self.arguments = graph, dict(arguments or {})
         self.variants = dict(variants or {})
         taken = workflow.parameters_named(workflow.nodes(graph)) | set(self.arguments) | set(step_list.GIVEN_PARAMETERS)
@@ -563,6 +589,15 @@ class StepsForm(forms.Form):
                     "match": (matches or {}).get(node_id),
                     "run_mode": run_mode,
                 }
+                if kind == Field.LEVELS:
+                    direction = node.get("arguments", {}).get("direction")
+                    named = refs.parameter_of(direction)
+                    context.update(
+                        node_id=node_id,
+                        direction=self.arguments.get(named) if named else direction,
+                        level_styles=level_styles,
+                        live=live,
+                    )
                 if kind == Field.SLOT:
                     context["slot_resolutions"] = slot_resolutions(graph, node_id, inputs)
                 if kind == Field.YEARS:
@@ -623,7 +658,7 @@ class StepsForm(forms.Form):
                             made[single].required = False
                 self._names[key] = list(made)
                 self.fields.update(made)
-                self.asked[key] = Asked(asker, node_id, name, parameter_name, fallback, varying)
+                self.asked[key] = Asked(asker, node_id, name, parameter_name, fallback, varying, current)
                 varied = (f"{key}{VARIANT}", f"{key}{VALUES}")
                 self.by_node.setdefault(node_id, []).extend(n for n in made if n not in varied)
                 self.variant_by_node.setdefault(node_id, []).extend(n for n in made if n in varied)
@@ -678,6 +713,7 @@ class StepsForm(forms.Form):
     def clean(self):
         cleaned = super().clean()
         self.values = {}
+        self.level_styles = {}
         #: ``{key: (what it becomes, its values)}`` of each value answered as a variant, or as one value ("").
         self.varied = {}
         for key, asked in self.asked.items():
@@ -692,6 +728,14 @@ class StepsForm(forms.Form):
                 self.varied[key] = ("", None)
             self.values[key] = asked.asker.value(cleaned, self)
         return cleaned
+
+    def answer(self, node_id: str, name: str, otherwise=None):
+        """What the step ``node_id`` was answered for its argument ``name``; ``otherwise`` if not one value."""
+        for key, asked in self.asked.items():
+            if (asked.node_id, asked.name) == (node_id, name) and key not in self.kept:
+                several = asked.variant is not None and asked.variant.becomes(self.cleaned_data)
+                return otherwise if several else self.cleaned_data.get(key) or otherwise
+        return otherwise
 
     def apply(self, graph: dict, arguments: dict, variants=None, *, organisation=None) -> tuple[dict, dict, dict]:
         """``(graph, arguments, variants)`` with the answers written in: a parameter into the arguments, a
@@ -739,8 +783,9 @@ class StepsForm(forms.Form):
                 written = asked.name in node.get("arguments", {})
                 if empty:
                     node.get("arguments", {}).pop(asked.name, None)
-                elif written or asked.default is None or value != asked.default:
-                    # A default the step does not write stays unwritten: writing it would be a change to the
-                    # graph, and rebuild a product saved as it was (a process may gain a parameter).
+                elif written or (value != asked.shown and (asked.default is None or value != asked.default)):
+                    # A default the step does not write stays unwritten, no value (a dataset's whole time)
+                    # included: writing it would be a change to the graph, and rebuild a product saved as it
+                    # was (a process may gain a parameter).
                     node.setdefault("arguments", {})[asked.name] = value
         return graph, arguments, variants

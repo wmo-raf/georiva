@@ -37,6 +37,7 @@ from georiva.pages.datasets.open_data import download_rows, iso_utc, slice_value
 from georiva.pages.datasets.runs import listed_run, parse_run
 from georiva.pages.home.portal_apps import variable_app_links
 from georiva.processing.output_facts import area_counts_by_item
+from georiva.processing.products import level_styles
 from georiva.stac.ids import stac_item_path
 
 ITEMS_PER_PAGE = 24
@@ -612,6 +613,7 @@ class DatasetsIndexPage(RoutablePageMixin, Page):
                 "texture_bounds": texture_bounds,
                 "grids": grid_labels(item, map_assets),
                 "shapes_urls": shapes_urls,
+                "shapes_levels": level_styles.chosen(level_styles.of_collection(collection)) if shapes_urls else [],
                 "ungrouped_map_assets": ungrouped_map_assets,
                 "map_asset_groups": map_asset_groups,
                 "map_layers": map_layers,

@@ -329,12 +329,14 @@
         try {
             const data = await GeoRivaShapes.fetch(assetElement.dataset.assetGeojsonUrl);
             if (request !== layerRequest) return;
-            GeoRivaShapes.draw(map, data, {beforeId: GeoRivaBasemap.anchorId});
+            const key = `variable-${assetElement.dataset.assetVariable}`;
+            const levels = JSON.parse(document.getElementById('shapesLevels')?.textContent || '[]');
+            GeoRivaShapes.draw(map, data, {beforeId: GeoRivaBasemap.anchorId, key, levels});
             setAreasOpacity();
             document.getElementById('layerTitle').textContent = assetElement.dataset.assetName || 'Areas';
             // Each level says its unit (or none, for an index): none is printed again beneath.
             document.getElementById('layerUnits').textContent = '';
-            GeoRivaShapes.renderLegend(document.getElementById('legendScale'), data.features);
+            GeoRivaShapes.renderLegend(document.getElementById('legendScale'), data.features, {map, key});
             document.getElementById('layerInfo').classList.add('visible');
         } catch (err) {
             console.error('Areas could not be drawn: ', err);

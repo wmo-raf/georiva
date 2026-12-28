@@ -1,0 +1,28 @@
+{% load i18n l10n wagtailadmin_tags %}
+{% comment %}
+    The levels of a step, a row each (processing.views.level_fields.LevelsWidget): value, colour and name.
+    The buttons are those of Wagtail's inline panel. There is always one row, which products.js copies to add another and empties rather than remove.
+{% endcomment %}
+<div class="gr-levels" data-gr-levels data-shades="{{ widget.shades }}">
+    <table class="gr-levels__table">
+        <thead>
+            <tr>
+                <th scope="col">{% trans "Value" %}</th>
+                <th scope="col">{% trans "Colour" %}</th>
+                <th scope="col">{% trans "Name (optional)" %}</th>
+                <td></td>
+            </tr>
+        </thead>
+        <tbody>
+            {% for row in widget.rows %}
+                <tr data-gr-level>
+                    <td><input type="text" inputmode="decimal" autocomplete="off" name="{{ widget.name }}" value="{{ row.level|unlocalize }}"{% if forloop.first and widget.attrs.id %} id="{{ widget.attrs.id }}"{% endif %} aria-label="{% trans 'Value' %}"{% if widget.attrs.disabled %} disabled{% endif %}></td>
+                    <td><input type="color" name="{{ widget.color_name }}" value="{{ row.color }}" aria-label="{% trans 'Colour' %}"{% if widget.attrs.disabled %} disabled{% endif %}></td>
+                    <td><input type="text" autocomplete="off" name="{{ widget.name_name }}" value="{{ row.name }}" maxlength="{{ widget.name_length }}" aria-label="{% trans 'Name' %}"{% if widget.attrs.disabled %} disabled{% endif %}></td>
+                    <td>{% if not widget.attrs.disabled %}<button type="button" class="button button--icon text-replace white" data-gr-level-remove title="{% trans 'Delete' %}">{% icon name="bin" %}</button>{% endif %}</td>
+                </tr>
+            {% endfor %}
+        </tbody>
+    </table>
+    {% if not widget.attrs.disabled %}<button type="button" class="button button-small button-secondary chooser__choose-button" data-gr-level-add>{% icon name="plus-inverse" %}{% trans "Add level" %}</button>{% endif %}
+</div>

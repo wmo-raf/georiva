@@ -329,6 +329,10 @@ def _editing(request, template, organisation, state) -> builder.Editing:
         may_view_json=may(request.user, "view_json"),
         may_change_variables=variable_settings.may_change(request.user),
         matches={i.node: i.match for i in template.inputs},
+        level_styles=state.get("level_styles") or {},
+        save_level_styles=lambda styles: _save_state(
+            request, level_styles={**(state.get("level_styles") or {}), **styles}
+        ),
     )
 
 
@@ -616,6 +620,7 @@ def _save_draft(request, organisation, template):
                 variants=_variants_of(template, state),
                 into=_draft(request, state),
             )
+            products.level_styles.save(product, state.get("level_styles") or {})
     except IntegrityError as e:
         raise DraftRefused(_("Another product is already called this.")) from e
     except load.CollectionNotFound as e:

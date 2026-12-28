@@ -252,7 +252,7 @@ def _output_catalog(product):
 def overview(request, pk):
     product = get_product(request, pk)
     latest = ProductOutputPublished.objects.filter(product=product).order_by("-occurred_at").first()
-    facts, empty = output_facts(latest.output_summary if latest else {})
+    facts, empty = output_facts(latest.output_summary if latest else {}, product.level_styles)
     template = template_catalogue.get(product.template) if product.template else None
     return render(
         request,

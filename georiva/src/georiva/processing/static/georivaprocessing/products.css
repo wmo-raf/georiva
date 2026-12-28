@@ -319,3 +319,27 @@
 .help-block.help-critical { --gr-help-tint: var(--w-color-critical-200); }
 .help-block.help-warning { --gr-help-tint: var(--w-color-warning-100); }
 .help-block.help-info { --gr-help-tint: var(--w-color-info-100); }
+
+/* The levels a step takes, a row each: value, colour, name. */
+.gr-levels__table { width: 100%; max-width: 40rem; margin-bottom: 0.5rem; border-collapse: collapse; }
+.gr-levels__table th {
+    padding: 0 0.5rem 0.25rem 0;
+    font-size: 0.8125rem;
+    font-weight: 600;
+    text-align: start;
+    color: var(--w-color-text-meta);
+}
+.gr-levels__table td { padding: 0 0.5rem 0.5rem 0; vertical-align: middle; }
+.gr-levels__table td:first-child { width: 7rem; }
+.gr-levels__table td:nth-child(2) { width: 4rem; }
+.gr-levels__table td:last-child { width: 1%; padding-inline-end: 0; }
+.w-field__input .gr-levels input[type="color"] {
+    border: 1px solid var(--w-color-border-field-default);
+    border-radius: 0.3125rem;
+    background: var(--w-color-surface-field);
+    width: 3rem;
+    height: 2.5rem;
+    min-height: 0;
+    padding: 0.2rem;
+    cursor: pointer;
+}

@@ -15,7 +15,7 @@ from georiva.processing.workflows.processes import Group, ProcessRegistry, proce
 from georiva.processing.workflows.templates import template_catalogue
 
 from .plugin_with_climate_templates.product_templates import ANOMALY
-from .test_products_admin import MEAN, AdminTestCase
+from .test_products_admin import MEAN, AdminTestCase, as_shown
 from .test_template_dependencies import WizardTestCase
 from .test_threshold_admin import TEMPLATE, ThresholdAdminTestCase
 from .workflow_data import BASELINE_RANGE, RANGE, arrive, publish_daily, publish_forecast_run, reduce_over_t
@@ -29,20 +29,6 @@ def step_url(step):
 
 def settings_url(product, step):
     return reverse("products_settings_step", args=[product.pk, step])
-
-
-def as_shown(soup, **changes) -> dict:
-    """What a browser posts from the page's form as it is shown, with ``changes``."""
-    form = soup.select_one("form.gr-product-builder") or soup.select_one(".gr-settings-tab form")
-    posted = {}
-    for field in form.select("input[name]"):
-        if field.get("type") == "checkbox" and not field.has_attr("checked"):
-            continue
-        posted[field["name"]] = field.get("value", "")
-    for select in form.select("select[name]"):
-        chosen = [o["value"] for o in select.select("option[selected]")]
-        posted[select["name"]] = chosen if select.has_attr("multiple") else (chosen or [""])[0]
-    return {**posted, **changes}
 
 
 class ReadingOneOfSeveralCollectionsTests(WizardTestCase):

@@ -22,6 +22,7 @@ from urllib.parse import urlencode
 
 from django.contrib import messages
 from django.core.exceptions import PermissionDenied
+from django.db import transaction
 from django.http import HttpResponseRedirect
 from django.utils.translation import gettext as _
 
@@ -46,6 +47,8 @@ class Editing:
     inputs_of: Callable
     #: Keeps a changed graph and arguments, and variants when given (``None``: unchanged).
     save: Callable
+    #: Keeps how levels are shown (``products.level_styles``): apart from ``save``, as it never waits in a draft.
+    save_level_styles: Callable
     #: The Steps page, and the palette's page.
     page_url: str
     add_url: str
@@ -57,6 +60,10 @@ class Editing:
     own_origin: str = ""
     #: What each load fits, by its step's id: its template input's ``Match``.
     matches: dict = field(default_factory=dict)
+    #: How its levels are shown now.
+    level_styles: dict = field(default_factory=dict)
+    #: Whether it is published: a change to its steps waits in its draft.
+    live: bool = False
 
     @property
     def inputs(self) -> list:
@@ -74,6 +81,8 @@ class Editing:
             own_values=listed,
             own_origin=self.own_origin,
             matches=self.matches,
+            level_styles=self.level_styles,
+            live=self.live,
         )
 
 
@@ -222,9 +231,13 @@ def post(request, editing: Editing, *, next_url: str | None = None):
     except step_list.StepRefused as e:
         messages.error(request, str(e))
     arguments, variants = step_list.only_read(editing.graph, graph, arguments, variants)
-    if (graph, arguments, variants) != (editing.graph, editing.arguments, editing.variants or {}):
-        editing.save(graph, arguments, variants)
-        editing.variants = variants
+    restyled = {level: style for level, style in form.level_styles.items() if editing.level_styles.get(level) != style}
+    with transaction.atomic():
+        if restyled:
+            editing.save_level_styles(restyled)
+        if (graph, arguments, variants) != (editing.graph, editing.arguments, editing.variants or {}):
+            editing.save(graph, arguments, variants)
+            editing.variants = variants
     if kind == "add":
         lane_key, _sep, at = target.rpartition(":")
         return HttpResponseRedirect(f"{editing.add_url}?{urlencode({'lane': lane_key, 'at': at})}")

@@ -720,6 +720,8 @@
 {% block extra_js %}
     {{ stac_item_paths|json_script:"grStacItemPaths" }}
     {# Item config injected for JS — time is fixed, no time selector needed #}
+    {# Levels carry names people wrote: escaped, unlike the config below. #}
+    {{ shapes_levels|json_script:"shapesLevels" }}
     <script id="grItemConfig" type="application/json">
         {
             "catalogSlug":          "{{ catalog_slug }}",

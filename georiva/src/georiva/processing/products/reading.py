@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 
 from django.db import transaction
+from django.db.models import Exists, OuterRef
 
 from georiva.organisations.ownership import rows_of
 
@@ -122,6 +123,39 @@ def readers_of(collection, organisation) -> list:
         if any(entry.collection == collection for entry in inputs(product)):
             readers.append(product)
     return readers
+
+
+@dataclass
+class MadeShapes:
+    """A Variable of Shapes (ADR 0067) a product makes, and the Variable it is made from."""
+
+    product: object
+    source_variable: object
+    variable: object
+
+
+def shapes_made_from(collection) -> list[MadeShapes]:
+    """The Shapes made straight from ``collection``: each Variable holding some, with the Variable of
+    ``collection`` its product reads. An app offers them over the data they outline.
+
+    Nothing on the output says what it outlines; its product does. A product reading several Variables of
+    ``collection`` is left out, as which one its areas are of cannot be told. One that has made nothing yet is too.
+    """
+    from georiva.core.models import Asset, Variable
+    from georiva.core.storage.asset_location import shapes_q
+
+    made = []
+    for product in readers_of(collection, collection.catalog.organisation):
+        sources = {entry.variable.pk: entry.variable for entry in inputs(product) if entry.collection == collection}
+        if len(sources) != 1:
+            continue
+        (source,) = sources.values()
+        holding = Asset.objects.filter(shapes_q(), variable=OuterRef("pk"))
+        variables = Variable.objects.filter(
+            Exists(holding), collection__in=output_collections(product), is_active=True
+        ).select_related("collection__catalog")
+        made += [MadeShapes(product, source, variable) for variable in variables.order_by("pk")]
+    return made
 
 
 @dataclass

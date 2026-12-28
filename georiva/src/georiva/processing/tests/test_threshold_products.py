@@ -118,6 +118,9 @@ class MadeFromTheTemplateTests(ThresholdProductTestCase):
         self.assertEqual(made.arguments["statistic"], "max")
         self.assertNotIn("deaccumulate", workflow.process_ids(made.graph))
 
+    def test_a_product_that_has_made_nothing_offers_no_shapes(self):
+        self.assertEqual(products.shapes_made_from(self.forecast), [])
+
     def test_what_the_person_gives_wins(self):
         made = products.from_template(
             template_catalogue.get(TEMPLATE),
@@ -290,6 +293,12 @@ class PerRunOutputTests(ThresholdProductTestCase):
         self.assertEqual((collection.time_start, collection.time_end), (first.time, last.time))
         self.assertIsNotNone(collection.bounds)
         self.assertEqual(collection.bounds, first.bounds)
+
+    def test_its_shapes_are_found_from_the_data_they_outline(self):
+        (made,) = products.shapes_made_from(self.forecast)
+        self.assertEqual((made.product, made.source_variable), (self.product, self.tp))
+        self.assertEqual(made.variable.collection, self.product.output_collection)
+        self.assertEqual(products.shapes_made_from(self.product.output_collection), [])
 
     def test_the_day_total_is_what_fell_that_day(self):
         _, document = self.document(self.outputs()[0])

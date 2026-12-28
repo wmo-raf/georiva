@@ -782,6 +782,7 @@
                                  data-asset-id="{{ asset.pk }}"
                                  data-asset-url="{{ asset.url }}"
                                  data-asset-texture-url="{{ asset.texture_url|default:'' }}"
+                                 data-asset-variable="{{ asset.variable_id|unlocalize }}"
                                  data-asset-geojson-url="{{ asset.geojson_url|default:'' }}"
                                  data-asset-format="{{ asset.format }}"
                                  data-asset-bounds="{{ asset.map_bounds|join:',' }}"
@@ -940,6 +941,7 @@
     <script src="{% static 'js/georiva-basemap.js' %}"></script>
     <script src="{% static 'js/colour_table.js' %}"></script>
     <script src="{% static 'js/legend.js' %}"></script>
+    {{ shapes_levels|json_script:"shapesLevels" }}
     <script src="{% static 'js/shapes.js' %}"></script>
     <script src="{% static 'js/item_preview.js' %}"></script>
 {% endblock %}

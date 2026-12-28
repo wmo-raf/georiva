@@ -5,19 +5,27 @@ wizard suggests *Undo running total* for it, and asks the levels, the direction 
 how many days of each run.
 """
 
+from bs4 import BeautifulSoup
 from django.test import SimpleTestCase
 from django.urls import reverse
 
 from georiva.ingestion.models import RunIngestion
 from georiva.processing import products, suggestions
 from georiva.processing.models import DerivedProduct
+from georiva.processing.products.level_styles import SHADES
 from georiva.processing.workflows import run as workflow
 from georiva.processing.workflows.templates import template_catalogue
 
-from .test_products_admin import AdminTestCase
+from .test_products_admin import AdminTestCase, as_shown
 from .workflow_data import PublishedForecastRainfall
 
 TEMPLATE = "core:areas-above-or-below-thresholds"
+
+
+def level_rows(page) -> list[tuple[str, str, str]]:
+    """Each level row on a page: its value, colour and name."""
+    soup = BeautifulSoup(page, "html.parser") if isinstance(page, bytes) else page
+    return [tuple(field.get("value", "") for field in row.select("input")) for row in soup.select("[data-gr-level]")]
 
 
 class ThresholdAdminTestCase(AdminTestCase, PublishedForecastRainfall):
@@ -138,7 +146,7 @@ class WizardTests(ThresholdAdminTestCase):
         self.assertEqual(refused.status_code, 200)
 
         answers = {
-            "levels": "30, 50, 100",
+            "levels": ["100", "30", "50"],
             "direction": "above",
             "statistic": "sum",
             "close_km": "10",
@@ -164,6 +172,96 @@ class WizardTests(ThresholdAdminTestCase):
         self.assertEqual(product.arguments["days"], 3)
         self.assertIn("deaccumulate", workflow.process_ids(product.graph))
         products.validate(product)
+        # Not chosen, each has the shade of its place.
+        shown = products.level_styles.shown(product.level_styles, product.arguments["levels"])
+        self.assertEqual([level["color"] for level in shown], list(SHADES[:3]))
+
+    def test_the_colours_and_names_chosen_in_the_wizard_are_the_products(self):
+        self.begin()
+        steps = reverse("products_wizard", args=["steps"])
+        answers = {"levels": ["30", "50"], "levels__color": ["#00ff00", "#FF0000"], "levels__name": ["", "Heavy rain"]}
+        self.client.post(steps, {**answers, "direction": "above", "statistic": "sum"})
+        self.assertEqual(level_rows(self.soup(steps)), [("30", "#00ff00", ""), ("50", "#ff0000", "Heavy rain")])
+        self.client.post(reverse("products_wizard", args=["schedule"]), {"days": "3"})
+        self.client.post(
+            reverse("products_wizard", args=["outputs"]),
+            {"name": "Heavy rain", "slug": "heavy-rain", "catalog": self.ecmwf.pk},
+        )
+        self.client.post(reverse("products_wizard", args=["publish"]), {"action": "draft"})
+        self.assertEqual(
+            DerivedProduct.objects.get(slug="heavy-rain").level_styles,
+            {"30": {"color": "#00ff00", "name": ""}, "50": {"color": "#ff0000", "name": "Heavy rain"}},
+        )
+
+
+class LevelRowsTests(ThresholdAdminTestCase):
+    """A step's levels, a row each: what is shown at once, and what waits in the draft."""
+
+    def setUp(self):
+        super().setUp()
+        self.made = products.from_template(
+            template_catalogue.get(TEMPLATE),
+            organisation=self.organisation,
+            name="Heavy rain",
+            slug="heavy-rain",
+            inputs={"load": self.tp},
+            arguments={"levels": [10, 50]},
+        )
+        self.url = reverse("products_settings_step", args=[self.made.pk, "steps"])
+
+    def publish(self):
+        DerivedProduct.objects.filter(pk=self.made.pk).update(published_digest=self.made.digest())
+
+    def save(self, *rows, **others):
+        levels, colors, names = zip(*rows, strict=True)
+        posted = {"levels": levels, "levels__color": colors, "levels__name": names, **others}
+        response = self.client.post(self.url, {**as_shown(self.soup(self.url)), **posted})
+        self.made.refresh_from_db()
+        return response
+
+    def test_a_product_never_styled_shows_its_levels_in_the_shades_they_are_drawn_in(self):
+        self.assertEqual(level_rows(self.soup(self.url)), [("10", SHADES[0], ""), ("50", SHADES[1], "")])
+
+    def test_a_colour_or_a_name_shows_at_once_and_makes_no_draft(self):
+        self.publish()
+        digest = self.made.digest()
+        self.save(("10", "#00ff00", ""), ("50", "#ff0000", "Heavy rain"))
+        self.assertIsNone(self.made.draft)
+        self.assertEqual(self.made.digest(), digest)
+        self.assertEqual(self.made.level_styles["50"], {"color": "#ff0000", "name": "Heavy rain"})
+
+    def test_a_level_changed_waits_in_the_draft_with_its_rows_colour_and_the_live_one_keeps_its_own(self):
+        self.publish()
+        self.save(("10", "#00ff00", ""), ("50", "#ff0000", "Heavy rain"))
+        self.save(("10", "#00ff00", ""), ("60", "#ff0000", "Heavy rain"))
+        self.assertEqual(self.made.arguments["levels"], [10, 50])
+        self.assertEqual(self.made.draft["arguments"]["levels"], [10, 60])
+        self.assertEqual(self.made.level_styles["60"], self.made.level_styles["50"])
+        self.assertEqual(level_rows(self.soup(self.url))[1], ("60", "#ff0000", "Heavy rain"))
+
+    def test_levels_written_in_another_order_are_shown_mildest_first_and_not_changed_by_saving(self):
+        DerivedProduct.objects.filter(pk=self.made.pk).update(arguments={**self.made.arguments, "levels": [50, 10]})
+        self.made.refresh_from_db()
+        self.publish()
+        # 50 was written first: it is drawn in the first shade, and keeps it.
+        self.assertEqual(level_rows(self.soup(self.url)), [("10", SHADES[1], ""), ("50", SHADES[0], "")])
+        self.save(("10", "#00ff00", ""), ("50", "#ff0000", ""))
+        self.assertIsNone(self.made.draft)
+
+    def test_what_is_wrong_is_said_and_the_rows_stay_as_typed(self):
+        for rows, said in (
+            ([("10", "#00ff00", ""), ("10.0", "#ff0000", "")], "10.0 is there twice."),
+            ([("10, 20", "#00ff00", "")], "“10, 20” is not a number"),
+            ([("nan", "#00ff00", "")], "“nan” is not a number"),
+            ([("", "#00ff00", "Heavy rain")], "Write the value of “Heavy rain”."),
+            ([("10", "red;}", "")], "is not a colour"),
+            ([("", "#00ff00", "")], "Add at least one level."),
+        ):
+            with self.subTest(said):
+                response = self.save(*rows)
+                self.assertContains(response, said)
+                self.assertEqual([row[0] for row in level_rows(response.content)], [row[0] for row in rows])
+                self.assertEqual((self.made.arguments["levels"], self.made.level_styles), ([10, 50], {}))
 
 
 class SettingsTests(ThresholdAdminTestCase):
@@ -185,7 +283,7 @@ class SettingsTests(ThresholdAdminTestCase):
         self.client.post(
             self.url("steps"),
             {
-                "levels": "20, 40",
+                "levels": ["20", "40"],
                 "direction": "below",
                 "statistic": "min",
                 "close_km": "0",
@@ -195,7 +293,8 @@ class SettingsTests(ThresholdAdminTestCase):
             },
         )
         self.made.refresh_from_db()
-        self.assertEqual(self.made.arguments["levels"], [20, 40])
+        # Below a level, the lower is the more severe: mildest first.
+        self.assertEqual(self.made.arguments["levels"], [40, 20])
         self.assertEqual(self.made.arguments["direction"], "below")
         self.assertTrue(self.made.arguments["holes"])
 
@@ -383,6 +482,14 @@ class OutputFactsTests(SimpleTestCase):
                 ("Above 100 mm", "1 area, 4.3 km², highest inside 101 mm"),
             ],
         )
+
+    def test_a_level_its_product_names_is_said_by_its_name(self):
+        from georiva.processing.output_facts import area_counts, output_facts
+
+        summary = {"direction": "above", "units": "mm", "levels": [{"level": 50.0, "polygons": 3, "area_km2": 12}]}
+        styles = {"50": {"color": "#ff0000", "name": "Heavy rain"}}
+        self.assertEqual(output_facts(summary, styles)[0][0][0], "Heavy rain (above 50 mm)")
+        self.assertEqual(area_counts(summary, styles), [("Heavy rain (above 50 mm)", "3 areas")])
 
     def test_below_a_level_the_lowest_inside_is_said(self):
         from georiva.processing.views.product_page import output_facts

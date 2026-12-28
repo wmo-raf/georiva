@@ -51,6 +51,9 @@ class FakeMap {
   removeSource(id) {
     this.sources.delete(id);
   }
+  setFilter(id, filter) {
+    this.layers.get(id).filter = filter;
+  }
   setPaintProperty(id, name, value) {
     this.layers.get(id).paint[name] = value;
   }
