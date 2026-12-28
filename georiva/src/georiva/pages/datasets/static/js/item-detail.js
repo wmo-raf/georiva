@@ -442,7 +442,9 @@ class ItemDetailMap {
         }
         // Another layer was asked for meanwhile.
         if (request !== this.layerRequest) return;
-        GeoRivaShapes.draw(this.map, data, {beforeId: this._labelAnchorId(), opacity: this._sliderOpacity()});
+        // The levels switched off stay off on the variable's other items.
+        const key = `${this.config.catalogSlug}/${this.config.collectionSlug}/${this.currentVarSlug}`;
+        GeoRivaShapes.draw(this.map, data, {beforeId: this._labelAnchorId(), opacity: this._sliderOpacity(), key});
         this.shapes = data;
 
         const button = document.querySelector(`.gr-map-var-btn[data-variable-slug="${this.currentVarSlug}"]`);
@@ -451,7 +453,9 @@ class ItemDetailMap {
         // Each level says its own unit.
         document.getElementById('grLegendUnits').textContent = '';
         document.getElementById('grLegendNote').hidden = true;
-        GeoRivaShapes.renderLegend(document.getElementById('grLegendScale'), data.features || []);
+        GeoRivaShapes.renderLegend(document.getElementById('grLegendScale'), data.features || [], {
+            map: this.map, key,
+        });
     }
 
     // Its legend goes with it, as the raster's does.

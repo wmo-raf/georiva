@@ -171,6 +171,7 @@ from .lifecycle import (
 )
 from .reading import (
     Losing,
+    MadeShapes,
     ProductInput,
     distinct_inputs,
     inputs,
@@ -180,6 +181,7 @@ from .reading import (
     pausing_those_losing,
     producer_of,
     readers_of,
+    shapes_made_from,
 )
 from .run_modes import (
     PerArrival,
@@ -213,6 +215,8 @@ from .unit_list import (
 )
 
 __all__ = [
+    "MadeShapes",
+    "shapes_made_from",
     "band_label",
     "distinct_inputs",
     "BANDS",

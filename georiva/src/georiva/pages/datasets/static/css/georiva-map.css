@@ -535,6 +535,11 @@
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.35);
 }
 
+/* A level's line has a switch too, and stays one line. */
+.gr-map-legend:has(.gr-shapes-level) {
+    max-width: 250px;
+}
+
 .gr-map-legend-header {
     display: flex;
     align-items: center;
@@ -1490,6 +1495,11 @@
     .gr-map-stage .gr-map-legend-opacity {
         font-size: 0.75rem;
         color: var(--gr-page-text-2);
+    }
+
+    /* A level's switch, a finger's height. */
+    .gr-map-stage .gr-shapes-level {
+        min-height: 2.75rem;
     }
 
     .gr-map-stage .gr-map-legend-opacity {

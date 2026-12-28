@@ -7,10 +7,14 @@
  * the two draw the same document the same way.
  *
  *     const data = await GeoRivaShapes.fetch(url);
- *     GeoRivaShapes.draw(map, data, {beforeId, opacity});
- *     GeoRivaShapes.renderLegend(element, data.features);
+ *     GeoRivaShapes.draw(map, data, {beforeId, opacity, key});
+ *     GeoRivaShapes.renderLegend(element, data.features, {map, key});
  *     GeoRivaShapes.setOpacity(map, 0.6);
  *     GeoRivaShapes.remove(map);
+ *
+ * Each level is switched on and off in the legend. `key` names what is drawn (a
+ * variable), and the levels switched off are remembered under it for the tab, so
+ * the next day's page of the same variable opens as this one was left.
  */
 (function (global) {
     'use strict';
@@ -18,6 +22,7 @@
     const SOURCE = 'gr-shapes';
     const FILL = 'gr-shapes-fill';
     const LINE = 'gr-shapes-line';
+    const OFF_PREFIX = 'gr-shapes-off:';
     const SHADES = ['#fde68a', '#fbbf24', '#f97316', '#dc2626', '#991b1b', '#4c0519'];
     // A fill is see-through at full opacity, so the map beneath is read through it.
     const FILL_SHARE = 0.6;
@@ -37,6 +42,43 @@
         });
     }
 
+    // Storage may be missing or refuse (a private window): the switches still work, unremembered.
+    function levelsOff(key) {
+        try {
+            const levels = JSON.parse(global.sessionStorage.getItem(OFF_PREFIX + key));
+            return Array.isArray(levels) ? levels : [];
+        } catch (err) {
+            return [];
+        }
+    }
+
+    function rememberOff(key, levels) {
+        try {
+            global.sessionStorage.setItem(OFF_PREFIX + key, JSON.stringify(levels));
+        } catch (err) {
+            // Not remembered.
+        }
+    }
+
+    /** Draw the levels of `features` that are on. A level holds the ones beyond it, so each stands alone. */
+    function filterLevels(map, features) {
+        const off = features.filter(feature => feature.properties.off).map(feature => feature.properties.level);
+        [FILL, LINE].forEach(id => {
+            if (map.getLayer(id)) map.setFilter(id, ['!', ['in', ['get', 'level'], ['literal', off]]]);
+        });
+    }
+
+    /** Switch one level, on the map and for the pages after this one. */
+    function switchLevel(map, features, feature, on, key) {
+        feature.properties.off = !on;
+        filterLevels(map, features);
+        if (!key) return;
+        // A level this document does not have keeps what was chosen for it.
+        const level = feature.properties.level;
+        const others = levelsOff(key).filter(other => other !== level);
+        rememberOff(key, on ? others : [...others, level]);
+    }
+
     function remove(map) {
         [FILL, LINE].forEach(id => {
             if (map.getLayer(id)) map.removeLayer(id);
@@ -49,10 +91,15 @@
         if (map.getLayer(LINE)) map.setPaintProperty(LINE, 'line-opacity', Math.max(opacity, 0.2));
     }
 
-    /** Draw `data` under `beforeId` (the labels), replacing any Shapes drawn before. */
-    function draw(map, data, {beforeId, opacity = 1} = {}) {
+    /** Draw `data` under `beforeId` (the labels), replacing any Shapes drawn before, without the levels off under `key`. */
+    function draw(map, data, {beforeId, opacity = 1, key = ''} = {}) {
         remove(map);
-        shade(data.features || []);
+        const features = data.features || [];
+        shade(features);
+        const off = key ? levelsOff(key) : [];
+        features.forEach(feature => {
+            feature.properties.off = off.includes(feature.properties.level);
+        });
         map.addSource(SOURCE, {type: 'geojson', data});
         map.addLayer({
             id: FILL,
@@ -66,10 +113,11 @@
             source: SOURCE,
             paint: {'line-color': ['get', 'shade'], 'line-width': 1.5},
         }, beforeId);
+        filterLevels(map, features);
         setOpacity(map, opacity);
     }
 
-    /** `[west, south, east, north]` of everything drawn, or null when there is nothing. */
+    /** `[west, south, east, north]` of the levels that are on, or null when nothing is drawn. */
     function bounds(data) {
         let west = Infinity, south = Infinity, east = -Infinity, north = -Infinity;
         const visit = coordinates => {
@@ -83,6 +131,7 @@
             coordinates.forEach(visit);
         };
         (data.features || []).forEach(feature => {
+            if (feature.properties?.off) return;
             if (feature.geometry?.coordinates) visit(feature.geometry.coordinates);
         });
         return west === Infinity ? null : [west, south, east, north];
@@ -94,19 +143,27 @@
         return ['', '1', '-', 'dimensionless', 'none', 'unitless'].includes(symbol.toLowerCase()) ? '' : symbol;
     }
 
-    /** One line per level: its shade, `≥ 10 mm`, and how many areas it has, or none. */
-    function renderLegend(element, features) {
+    /** One line per level: its switch, its shade, `≥ 10 mm`, and how many areas it has, or none. */
+    function renderLegend(element, features, {map, key = ''} = {}) {
         const list = document.createElement('ul');
         list.style.cssText = 'list-style:none;margin:0;padding:0';
         features.forEach(feature => {
             const p = feature.properties || {};
             const entry = document.createElement('li');
-            entry.style.cssText = 'display:flex;align-items:center;gap:0.4rem;font-size:0.8rem';
+            const label = document.createElement('label');
+            label.className = 'gr-shapes-level';
+            label.style.cssText = 'display:flex;align-items:center;gap:0.4rem;font-size:0.8rem;cursor:pointer';
+            const box = document.createElement('input');
+            box.type = 'checkbox';
+            box.checked = !p.off;
+            box.style.margin = '0';
+            box.addEventListener('change', () => switchLevel(map, features, feature, box.checked, key));
             const swatch = document.createElement('span');
             swatch.style.cssText = `display:inline-block;width:0.9rem;height:0.9rem;border-radius:2px;background:${p.shade}`;
             const level = `${p.direction === 'below' ? '≤' : '≥'} ${p.level} ${shownUnit(p.units)}`.trim();
             const count = p.polygons === 1 ? '1 area' : `${p.polygons ?? 0} areas`;
-            entry.append(swatch, `${level} — ${p.empty ? 'none' : count}`);
+            label.append(box, swatch, `${level} — ${p.empty ? 'none' : count}`);
+            entry.append(label);
             list.append(entry);
         });
         element.replaceChildren(list);

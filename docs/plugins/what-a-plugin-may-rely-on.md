@@ -12,6 +12,7 @@ Core changes these deliberately: the pull request says so, and the known plugins
 |------|-------|-------|
 | Data source and feed base classes, fetch strategies, collection definitions | `georiva.sources` (`source`, `models`, `fetch`, `collection_definitions`) | [Writing a source plugin](writing-a-source-plugin.md) |
 | Product templates and processes | `georiva.processing.workflows` (`templates`, `processes`), `georiva.geoprocessing` | [Derived products](derived-products.md) |
+| Which Shapes (areas) are made from a collection | `shapes_made_from` in `georiva.processing.products` | [ADR 0067](../adr/0067-shapes-are-shown-on-the-dataset-pages.md) |
 | Format plugins | `georiva.formats` | [Format plugins](../format-plugins.md) |
 | Domain events, Domain signals, task base classes and the Celery app | `georiva.events`, `georiva.ingestion.domain_signals`, `georiva.config.celery` | [Domain events](domain-events.md) |
 | Routes and pages: the `api_urls` and `web_app` modules | `georiva.core.web_apps` | [Installation](installation.md) |

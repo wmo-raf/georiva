@@ -357,7 +357,8 @@ Defined in `api/urls.py`:
   restricted asset's href; logs and redirects to a short-lived presigned URL. Build it with `download_gate_path`
 - `/api/display/<catalog>/<collection>/<stac item id>/<stac asset key>/` — Shapes (a product's GeoJSON) for a page
   to draw (ADR 0067): answered to whoever can see the collection, whatever its Download access. Build it with
-  `display_path`
+  `display_path`. `/api/display/<catalog>/<collection>/?reference_time=<iso>` lists a run's Shapes, each with its window
+  and display address; `/api/runs/` cannot, as a derived collection has no run records
 - `/api/upload-sessions/<id>/status/` — an upload session's status, polled by the Upload page
 - `/admin/` — Wagtail CMS admin (mounted in `config/urls.py`; the prefix is `GEORIVA_ADMIN_PATH_PREFIX`)
 - `/internal/tile-auth/` — the nginx `auth_request` target (ADR 0015); `/health/`; `/account/` (data-user sign-in)

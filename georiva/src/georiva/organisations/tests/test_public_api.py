@@ -363,6 +363,10 @@ class PublicApiUrlSweepTests(TestCase):
     #: serves Shapes only, keyed ``<variable>_geojson`` (ADR 0067).
     _SWEEP_ROUTE_FILLS = {"api/display/": {"asset_key": f"{UGANDA_ONLY_SLUG}_geojson"}}
 
+    #: What a route must be asked with, or it answers 400 on its owner's host too: a run's
+    #: Shapes are listed for a run that is named (ADR 0067).
+    _SWEEP_QUERIES = {"api/display/<slug:catalog_slug>/<slug:collection_slug>/": "?reference_time=2026-01-01T00:00:00Z"}
+
     def _api_routes(self, *, plugins):
         """Every ``/api/`` route the sweep may drive: core's, and the plugins' if ``plugins``."""
         for route, from_plugin in api_routes(get_resolver().url_patterns, plugin_api_urlpatterns()):
@@ -382,7 +386,7 @@ class PublicApiUrlSweepTests(TestCase):
             def fill(match, fills=fills):
                 return fills.get(match.group(2), self._SWEEP_FILLS[match.group(1)])
 
-            urls.append("/" + re.sub(r"<([a-z]+):(\w+)>", fill, route))
+            urls.append("/" + re.sub(r"<([a-z]+):(\w+)>", fill, route) + self._SWEEP_QUERIES.get(route, ""))
         return urls
 
     def test_the_download_gate_is_swept(self):
@@ -392,6 +396,10 @@ class PublicApiUrlSweepTests(TestCase):
     def test_the_display_address_is_swept(self):
         display = f"/api/display/{UGANDA_ONLY_SLUG}/{UGANDA_ONLY_SLUG}/20260101T000000Z/{UGANDA_ONLY_SLUG}_geojson/"
         self.assertIn(display, self._foreign_api_urls())
+
+    def test_a_runs_shapes_are_swept(self):
+        listing = f"/api/display/{UGANDA_ONLY_SLUG}/{UGANDA_ONLY_SLUG}/?reference_time=2026-01-01T00:00:00Z"
+        self.assertIn(listing, self._foreign_api_urls())
 
     def test_no_public_api_url_serves_another_organisations_row(self):
         checked = 0

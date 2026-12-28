@@ -40,10 +40,20 @@ decides how to present it.
 
 4. **One drawing module**, `visualization/static/js/shapes.js` (`GeoRivaShapes`): a fill and a line per feature, in a
    fixed ramp of shades by the order the levels were written, a legend line per level (`≥ 10 mm — 119 areas`) and
-   the page's opacity. The admin's item preview and the dataset item page both use it. A Variable style for Shapes is
+   the page's opacity. Each legend line switches its level on and off: a level's area holds those of the levels
+   beyond it, so any of them stands alone. The levels switched off are remembered for the tab, per variable, as each
+   day is a page of its own. The admin's item preview and the dataset item page both use it. A Variable style for Shapes is
    not decided here.
 
-5. **On the dataset pages**:
+5. **A run's Shapes are listed** at `/api/display/<catalog>/<collection>/?reference_time=<iso>`: each one's valid time,
+   the forecast window it covers, what it holds per level, and its display address, under the same visibility rule. It
+   is for an app that knows its run already. `/api/runs/` does not answer for a product's output: it lists run records
+   (`RunIngestion`), and a derived collection has none, only Items naming the run they were made from.
+
+6. **Which data Shapes outline is asked of their product** (`products.shapes_made_from(collection)`): nothing on the
+   output says it.
+
+7. **On the dataset pages**:
     - an item card of Shapes has no thumbnail; it says, per level, how many areas the item holds, from the summary
       its `ProductOutputPublished` event carries (ADR 0066 §15), read for the whole page in one query;
     - the item page draws the Shapes, takes them to "Zoom to data", offers no area map and reads no value at a
