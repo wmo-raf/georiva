@@ -82,8 +82,10 @@ jobs:
 
       - uses: docker/setup-buildx-action@v4
 
-      # Reads the cache ci.yml's run on main writes, and writes none itself.
+      # Reads the cache ci.yml's run on main writes, and writes none itself. The
+      # time limit is ci.yml's, for the reason given there.
       - name: Build dev image
+        timeout-minutes: 10
         uses: docker/build-push-action@v7
         with:
           context: .

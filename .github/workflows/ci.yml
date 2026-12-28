@@ -141,7 +141,12 @@ jobs:
       # ignore-error keeps the remaining write from ever doing that again: a
       # failed cache export should cost the next run some time, not fail this
       # one.
+      #
+      # The time limit is for a stuck download of the cached layers: one took 31
+      # minutes where the step takes about one. Re-running the job gets another
+      # machine. The longest honest build so far, writing the cache, took five.
       - name: Build dev image
+        timeout-minutes: 10
         uses: docker/build-push-action@v7
         with:
           context: .
@@ -161,6 +166,7 @@ jobs:
       # One shard proves it builds; the others would prove the same thing again.
       - name: Build prod image
         if: matrix.shard == 0
+        timeout-minutes: 10
         uses: docker/build-push-action@v7
         with:
           context: .
