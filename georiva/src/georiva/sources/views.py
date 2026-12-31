@@ -1020,7 +1020,9 @@ def wizard_step2_feed(request, model_name):
     if request.method == "POST":
         new_feed_name = request.POST.get("new_feed_name", "").strip()
         new_feed_interval = int(request.POST.get("new_feed_interval") or 360)
-        extra_form = extra_form_cls(request.POST) if extra_form_cls else None
+        # What an earlier visit kept, too: a key is not shown again, and left empty it is that one.
+        kept = session_data.get("global_config", {})
+        extra_form = extra_form_cls(request.POST, initial=kept) if extra_form_cls else None
 
         errors = []
         if not new_feed_name:

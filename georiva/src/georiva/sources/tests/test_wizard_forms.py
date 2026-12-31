@@ -124,6 +124,63 @@ class RefusedStepTests(WizardStepBase):
         self.assertTrue(soup.select_one("#collections-form").has_attr("novalidate"))
 
 
+KEY = "k3y-of-the-provider"
+
+
+class SecretTests(WizardStepBase):
+    """A plugin's key is on no page once it is given, whatever its panel asks (#1129).
+
+    A field of the base DataFeed stands for it: core ships no feed that has one.
+    """
+
+    def setUp(self):
+        super().setUp()
+        panels = [
+            *DataFeed.base_panels,
+            FieldPanel("last_run_message", widget=forms.PasswordInput(render_value=True)),
+        ]
+        for patcher in (
+            patch.object(DataFeed, "panels", panels),
+            patch("georiva.sources.views.get_child_model_by_name", return_value=DataFeed),
+        ):
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def test_the_wizard_keeps_a_key_it_does_not_show_again(self):
+        session = self.client.session
+        session[SESSION_KEY] = {"catalog_mode": "select", "catalog_id": self.catalog.pk}
+        session.save()
+        url = reverse("wizard_step2_feed", kwargs={"model_name": MODEL_NAME})
+        self.assertNotContains(self.client.get(url), "One is saved")
+
+        refused = self.client.post(url, {"new_feed_name": "", "last_run_message": KEY})
+        self.assertNotContains(refused, KEY)
+        self.assertContains(refused, "type it again")
+
+        self.client.post(url, {"new_feed_name": "Rain", "last_run_message": KEY})
+        again = self.client.get(url)
+        self.assertNotContains(again, KEY)
+        self.assertContains(again, "One is saved: leave this empty to keep it.")
+
+        self.client.post(url, {"new_feed_name": "Rainfall", "last_run_message": ""})
+        kept = self.client.session[SESSION_KEY]
+        self.assertEqual((kept["new_feed_name"], kept["global_config"]["last_run_message"]), ("Rainfall", KEY))
+
+    def test_a_feeds_settings_keep_the_key_unless_another_is_typed(self):
+        feed = DataFeed.objects.create(name="Rain", catalog=self.catalog, last_run_message=KEY)
+        url = reverse("data_feed_edit", args=[feed.pk])
+        page = self.client.get(url)
+        self.assertNotContains(page, KEY)
+        self.assertContains(page, "One is saved: leave this empty to keep it.")
+
+        for typed, saved in (("", KEY), ("another", "another")):
+            with self.subTest(typed=typed):
+                sent = {"name": "Rainfall", "is_active": "on", "interval_minutes": 60, "last_run_message": typed}
+                self.assertRedirects(self.client.post(url, sent), url)
+                feed.refresh_from_db()
+                self.assertEqual((feed.name, feed.last_run_message), ("Rainfall", saved))
+
+
 class ExistingCatalogTests(Step1Base):
     def test_only_a_catalog_of_the_files_the_source_brings_is_offered(self):
         grib = Catalog.objects.create(

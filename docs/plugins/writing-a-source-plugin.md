@@ -78,6 +78,12 @@ The hooks, in the order the setup wizard calls them:
 | `get_loader_config()`                  | Feed-level config dict passed to the data source                           |
 | `get_wizard_defaults()`                | Field values applied when the wizard creates the instance                  |
 
+**A key or password** is a field whose panel asks for it with a `PasswordInput`:
+`FieldPanel("api_key", widget=forms.PasswordInput())`. Core never sends its value
+back to a page, in the wizard or in the feed's Settings: the box opens empty and says
+when one is saved, and left empty it keeps it. A plugin with a `base_form_class` of
+its own extends `DataFeedForm` to have the same.
+
 `get_link_config_for_definition` is worth understanding: CHIRPS derives `period`
 (`monthly` / `pentadal` / `dekadal`) from the definition key so the operator
 never sees it as an editable field. Use it for anything that is a property of
