@@ -7,12 +7,12 @@ import vm from "node:vm";
 
 const SCRIPT = new URL("../../static/core/js/unit_choices.js", import.meta.url);
 
-const option = (value, kind, selected = false) => ({
+const option = (value, fits = "", selected = false) => ({
   value,
   selected,
   hidden: false,
   disabled: false,
-  dataset: kind ? { kind } : {},
+  dataset: { fits },
 });
 const list = (dataset, options) => ({
   dataset,
@@ -35,38 +35,53 @@ function load(elements = {}) {
   return { choices: page.GeoRivaUnitChoices, open: (select) => listeners.focusin({ target: select }) };
 }
 
+// Kelvin is shown in °C and in a difference of °C, neither of which is shown in the other.
+const [KELVIN, CELSIUS, DIFFERENCE, MM] = ["1", "2", "3", "14"];
+const FITS_KELVIN = `${KELVIN} ${CELSIUS} ${DIFFERENCE} `;
+
 const units = (chosen) => [
-  option("", null, !chosen),
-  option("K", "K"),
-  option("degC", "K"),
-  option("mm", "mm", chosen === "mm"),
+  option("", "", !chosen),
+  option("__create__"),
+  option(KELVIN),
+  option(CELSIUS),
+  option(DIFFERENCE),
+  option(MM, "", chosen === MM),
 ];
 
-test("only units of the incoming unit's kind stay, with the blank", () => {
-  const select = list({ unitKind: "K" }, units());
+test("only the units the incoming one is shown in stay, with the choices that are no unit", () => {
+  const select = list({ unitFits: FITS_KELVIN }, units());
   load().open(select);
-  assert.deepEqual(offered(select), ["", "K", "degC"]);
+  assert.deepEqual(offered(select), ["", "__create__", KELVIN, CELSIUS, DIFFERENCE]);
 });
 
 test("what is chosen already stays, fit or not", () => {
-  const select = list({ unitKind: "K" }, units("mm"));
+  const select = list({ unitFits: FITS_KELVIN }, units(MM));
   load().open(select);
-  assert.deepEqual(offered(select), ["", "K", "degC", "mm"]);
+  assert.deepEqual(offered(select), ["", "__create__", KELVIN, CELSIUS, DIFFERENCE, MM]);
+});
+
+test("a caller gives the ids as numbers, and none to offer every unit", () => {
+  const { choices } = load();
+  const select = list({}, units());
+  choices.narrow(select, [14]);
+  assert.deepEqual(offered(select), ["", "__create__", MM]);
+  choices.narrow(select, []);
+  assert.equal(offered(select).length, 6);
 });
 
 test("the list follows the one its incoming unit is chosen from", () => {
-  const from = list({}, [option("", null, true), option("K", "K"), option("mm", "mm")]);
+  const from = list({}, [option("", "", true), option(KELVIN, FITS_KELVIN), option(MM, "14 ")]);
   const { open } = load({ source_unit_0: from });
   const select = list({ unitFrom: "source_unit_0" }, units());
 
   open(select);
-  assert.deepEqual(offered(select), ["", "K", "degC", "mm"], "not chosen yet: every unit");
+  assert.equal(offered(select).length, 6, "not chosen yet: every unit");
 
   from.selectedIndex = 1;
   open(select);
-  assert.deepEqual(offered(select), ["", "K", "degC"]);
+  assert.deepEqual(offered(select), ["", "__create__", KELVIN, CELSIUS, DIFFERENCE]);
 
   from.selectedIndex = 2;
   open(select);
-  assert.deepEqual(offered(select), ["", "mm"]);
+  assert.deepEqual(offered(select), ["", "__create__", MM]);
 });

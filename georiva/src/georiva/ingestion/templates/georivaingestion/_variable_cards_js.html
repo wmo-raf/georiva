@@ -84,7 +84,7 @@ window.GrVariableCards = (function () {
                 esc(T.createUnit) + ' &quot;' + esc(createSymbol) + '&quot;</option>';
         }
         cfg.units.forEach(function (u) {
-            html += '<option value="' + u.id + '" data-kind="' + esc(u.kind) + '"' + (selectedId === u.id ? ' selected' : '') + '>' +
+            html += '<option value="' + u.id + '"' + (selectedId === u.id ? ' selected' : '') + '>' +
                 esc(u.name) + ' (' + esc(u.symbol) + ')</option>';
         });
         return html;
@@ -113,7 +113,7 @@ window.GrVariableCards = (function () {
     /** The output units on offer: those the incoming unit converts to. Unknown, or no unit of ours: every one. **/
     function narrowOutput(card) {
         const incoming = cfg.units.find(function (u) { return u.id === unitIdBySymbol(incomingSymbol(card)); });
-        GeoRivaUnitChoices.narrow(card.querySelector('.gr-vc-out'), incoming ? incoming.kind : '');
+        GeoRivaUnitChoices.narrow(card.querySelector('.gr-vc-out'), incoming ? incoming.fits : []);
     }
 
     function showNote(card, text, isError) {

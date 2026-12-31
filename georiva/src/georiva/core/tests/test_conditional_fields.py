@@ -10,7 +10,8 @@ from django.urls import reverse
 from django.utils.html import escape
 
 from georiva.core.conditional_fields import TICKED, UNTICKED, ConditionalFieldsMixin
-from georiva.core.unit_utils import unit_kinds
+from georiva.core.models import Unit
+from georiva.core.unit_utils import ConversionRefused, affine_conversion, units_fitting, units_offered
 from georiva.organisations.testing import dial_org
 
 
@@ -93,15 +94,32 @@ class ConditionalFieldsTests(SimpleTestCase):
         self.assertNotIn("data-w-rules", self.render(Plain(), "name"))
 
 
-class UnitKindTests(SimpleTestCase):
-    def test_units_shown_as_each_other_are_of_a_kind(self):
-        kinds = unit_kinds(("K", "degC", "m/s", "km/h", "mm", "kg m-2", "dBZ", "Pa"))
+class UnitsFittingTests(TestCase):
+    def test_a_unit_fits_those_its_values_can_be_shown_in(self):
+        # In this order, as listed by name: a difference of degrees comes before the degrees and before K.
+        fitting = units_fitting(("delta_degC", "°C", "°F", "K", "m/s", "km/h", "mm", "kg m-2", "dBZ", "Pa"))
 
-        self.assertEqual(kinds["K"], kinds["degC"])
-        self.assertEqual(kinds["m/s"], kinds["km/h"])
+        self.assertEqual(fitting["K"], ("delta_degC", "°C", "°F", "K"))
+        self.assertEqual(fitting["°C"], ("°C", "°F", "K"))
+        self.assertEqual(fitting["m/s"], ("m/s", "km/h"))
         # For water only, which the form asks beside it.
-        self.assertEqual(kinds["mm"], kinds["kg m-2"])
-        self.assertEqual(len(set(kinds.values())), 5)
+        self.assertEqual(fitting["mm"], ("mm", "kg m-2"))
+        self.assertEqual(fitting["dBZ"], ("dBZ",))
+
+    def test_a_form_leaves_out_no_unit_a_save_would_take_and_no_other(self):
+        for symbol in ("delta_degC", "°C", "K", "Pa", "hPa"):
+            Unit.objects.get_or_create(symbol=symbol, defaults={"name": symbol})
+        units = {unit.pk: unit for unit in units_offered()}
+
+        for unit in units.values():
+            for other in units.values():
+                with self.subTest(unit=unit.symbol, shown_in=other.symbol):
+                    try:
+                        affine_conversion(unit.symbol, other.symbol, water=True)
+                        converts = True
+                    except ConversionRefused:
+                        converts = False
+                    self.assertEqual(other.pk in unit.fits, converts)
 
 
 class PortalAppRowTests(TestCase):

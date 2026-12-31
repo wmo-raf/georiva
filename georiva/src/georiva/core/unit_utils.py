@@ -350,40 +350,38 @@ def affine_conversion(source_symbol: str, served_symbol: str, *, water: bool = F
 
 
 @lru_cache(maxsize=8)
-def unit_kinds(symbols: tuple[str, ...]) -> dict[str, str]:
-    """``{symbol: kind}``: two units of one kind can be shown as each other, for a list of units to be cut to
-    those that fit. Water's bridge counts, ticked or not: the list offers mm for a kg m-2, and the save says
-    what the tick is for. A unit that converts to no other is a kind of its own."""
-    kinds: dict[str, str] = {}
-    for symbol in symbols:
-        found = dict.fromkeys(kinds.values())
-        kinds[symbol] = next((kind for kind in found if _converts_both_ways(kind, symbol)), symbol)
-    return kinds
+def units_fitting(symbols: tuple[str, ...]) -> dict[str, tuple[str, ...]]:
+    """``{symbol: the symbols its values can be shown in}``, for a list of units to be cut to those that fit.
+
+    Asked pair by pair, not by sorting units into kinds: K is shown in °C and in a difference of °C, neither of
+    which is shown in the other. Water's bridge counts, ticked or not: the list offers mm for a kg m-2, and the
+    save says what the tick is for."""
+    return {symbol: tuple(other for other in symbols if _converts(symbol, other)) for symbol in symbols}
 
 
-def _converts_both_ways(one: str, other: str) -> bool:
+def _converts(source: str, served: str) -> bool:
     try:
-        affine_conversion(one, other, water=True)
-        affine_conversion(other, one, water=True)
+        affine_conversion(source, served, water=True)
     except ConversionRefused:
         return False
     return True
 
 
 def units_offered() -> list:
-    """Every unit by name, each with its ``kind`` (:func:`unit_kinds`), for a form to offer."""
+    """Every unit by name, each with ``fits``, the ids of those it can be shown in, for a form to offer."""
     from georiva.core.models import Unit
 
     units = list(Unit.objects.order_by("name"))
-    kinds = unit_kinds(tuple(unit.symbol for unit in units))
+    ids = {unit.symbol: unit.pk for unit in units}
+    fitting = units_fitting(tuple(ids))
     for unit in units:
-        unit.kind = kinds[unit.symbol]
+        unit.fits = [ids[symbol] for symbol in fitting[unit.symbol]]
     return units
 
 
 def units_offered_json() -> list[dict]:
     """:func:`units_offered`, for a page's script."""
-    return [{"id": unit.pk, "name": unit.name, "symbol": unit.symbol, "kind": unit.kind} for unit in units_offered()]
+    return [{"id": unit.pk, "name": unit.name, "symbol": unit.symbol, "fits": unit.fits} for unit in units_offered()]
 
 
 def same_quantity_conversion(source_symbol: str, unit_symbol: str, *, water: bool = False) -> Conversion:
