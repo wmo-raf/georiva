@@ -4,6 +4,7 @@ import contextlib
 import math
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 import pint
@@ -346,6 +347,43 @@ def affine_conversion(source_symbol: str, served_symbol: str, *, water: bool = F
     # Rounded where it is made, so every reader — the read module, Titiler,
     # Martin's SQL, STAC and CF — gets 1.8 and 32 rather than 1.7999999999999972.
     return Conversion(significant(scale), significant(offset), served_symbol)
+
+
+@lru_cache(maxsize=8)
+def unit_kinds(symbols: tuple[str, ...]) -> dict[str, str]:
+    """``{symbol: kind}``: two units of one kind can be shown as each other, for a list of units to be cut to
+    those that fit. Water's bridge counts, ticked or not: the list offers mm for a kg m-2, and the save says
+    what the tick is for. A unit that converts to no other is a kind of its own."""
+    kinds: dict[str, str] = {}
+    for symbol in symbols:
+        found = dict.fromkeys(kinds.values())
+        kinds[symbol] = next((kind for kind in found if _converts_both_ways(kind, symbol)), symbol)
+    return kinds
+
+
+def _converts_both_ways(one: str, other: str) -> bool:
+    try:
+        affine_conversion(one, other, water=True)
+        affine_conversion(other, one, water=True)
+    except ConversionRefused:
+        return False
+    return True
+
+
+def units_offered() -> list:
+    """Every unit by name, each with its ``kind`` (:func:`unit_kinds`), for a form to offer."""
+    from georiva.core.models import Unit
+
+    units = list(Unit.objects.order_by("name"))
+    kinds = unit_kinds(tuple(unit.symbol for unit in units))
+    for unit in units:
+        unit.kind = kinds[unit.symbol]
+    return units
+
+
+def units_offered_json() -> list[dict]:
+    """:func:`units_offered`, for a page's script."""
+    return [{"id": unit.pk, "name": unit.name, "symbol": unit.symbol, "kind": unit.kind} for unit in units_offered()]
 
 
 def same_quantity_conversion(source_symbol: str, unit_symbol: str, *, water: bool = False) -> Conversion:
