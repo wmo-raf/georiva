@@ -8,6 +8,7 @@ from wagtail.models import Orderable, Page
 from wagtail_color_panel.edit_handlers import NativeColorPanel
 from wagtail_color_panel.fields import ColorField
 
+from georiva.core.conditional_fields import UNTICKED, WATCHES, ShownWhen
 from georiva.organisations.lookups import PAGE_TREE, via_related
 
 from .widgets import PortalAppSelect
@@ -108,6 +109,7 @@ class GeoRivaSettings(BaseSiteSetting, ClusterableModel):
                 InlinePanel("app_entries", label="App"),
             ],
             heading="Apps",
+            attrs=WATCHES,
         ),
     ]
 
@@ -241,9 +243,10 @@ class PortalAppEntry(Orderable):
     panels = [
         FieldPanel("plugin", widget=PortalAppSelect),
         FieldPanel("hidden"),
+        # The admin still names a hidden app, by this title, where it links to it (``portal_apps``).
         FieldPanel("title"),
-        FieldPanel("description"),
-        FieldPanel("icon"),
+        ShownWhen("description", other="hidden", values=UNTICKED),
+        ShownWhen("icon", other="hidden", values=UNTICKED),
     ]
 
     class Meta(Orderable.Meta):

@@ -1,5 +1,5 @@
 {% extends "georivaharvest/settings_add_base.html" %}
-{% load i18n wagtailadmin_tags %}
+{% load conditional_tags i18n static wagtailadmin_tags %}
 {% comment %}
     "Add from the catalog" on a feed of images (ADR 0061 §6): the wizard's images picker
     (`includes/pick_images.html`), offering only what the feed does not read yet.
@@ -8,7 +8,8 @@
 {% block add_body %}
     {% include "georivaharvest/includes/already_read.html" %}
     {% if anything %}
-        <form method="post" action="">
+        {# Unchecked by the browser: an image left unticked is hidden, and must not stop the rest. The server checks. #}
+    <form method="post" action="" novalidate{% watches_conditions %}>
             {% csrf_token %}
             {% include "georivaharvest/includes/pick_images.html" %}
             <p class="gr-settings-actions">
@@ -26,4 +27,9 @@
             <a href="{{ cancel_url }}" class="button button-secondary">{% trans "Back" %}</a>
         </p>
     {% endif %}
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    <script src="{% static 'core/js/unit_choices.js' %}"></script>
 {% endblock %}

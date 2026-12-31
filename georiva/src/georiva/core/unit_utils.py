@@ -4,6 +4,7 @@ import contextlib
 import math
 import re
 from dataclasses import dataclass
+from functools import lru_cache
 
 import numpy as np
 import pint
@@ -346,6 +347,41 @@ def affine_conversion(source_symbol: str, served_symbol: str, *, water: bool = F
     # Rounded where it is made, so every reader — the read module, Titiler,
     # Martin's SQL, STAC and CF — gets 1.8 and 32 rather than 1.7999999999999972.
     return Conversion(significant(scale), significant(offset), served_symbol)
+
+
+@lru_cache(maxsize=8)
+def units_fitting(symbols: tuple[str, ...]) -> dict[str, tuple[str, ...]]:
+    """``{symbol: the symbols its values can be shown in}``, for a list of units to be cut to those that fit.
+
+    Asked pair by pair, not by sorting units into kinds: K is shown in °C and in a difference of °C, neither of
+    which is shown in the other. Water's bridge counts, ticked or not: the list offers mm for a kg m-2, and the
+    save says what the tick is for."""
+    return {symbol: tuple(other for other in symbols if _converts(symbol, other)) for symbol in symbols}
+
+
+def _converts(source: str, served: str) -> bool:
+    try:
+        affine_conversion(source, served, water=True)
+    except ConversionRefused:
+        return False
+    return True
+
+
+def units_offered() -> list:
+    """Every unit by name, each with ``fits``, the ids of those it can be shown in, for a form to offer."""
+    from georiva.core.models import Unit
+
+    units = list(Unit.objects.order_by("name"))
+    ids = {unit.symbol: unit.pk for unit in units}
+    fitting = units_fitting(tuple(ids))
+    for unit in units:
+        unit.fits = [ids[symbol] for symbol in fitting[unit.symbol]]
+    return units
+
+
+def units_offered_json() -> list[dict]:
+    """:func:`units_offered`, for a page's script."""
+    return [{"id": unit.pk, "name": unit.name, "symbol": unit.symbol, "fits": unit.fits} for unit in units_offered()]
 
 
 def same_quantity_conversion(source_symbol: str, unit_symbol: str, *, water: bool = False) -> Conversion:

@@ -1,10 +1,11 @@
-{% load i18n %}
+{% load i18n l10n %}
 {% comment %}
     One card's units (ADR 0046 §6, §9), a field to a row. The source unit is the
     provider's: shown when it declares one, asked — as what its values are in —
     when it does not. The operator chooses only what to show them in, and
     confirms the water flag. The range below is typed in the unit named by
     `range_unit_<index>`; empty, in the provider's own, which it does not declare.
+    The page loads `core/js/unit_choices.js`, which leaves on offer only the units those values convert to.
 {% endcomment %}
 {% if row.source_unit %}
     <div class="w-field__wrapper">
@@ -19,7 +20,7 @@
         <select name="source_unit_{{ row.index }}" id="source_unit_{{ row.index }}" class="w-field__input">
             <option value="">— {% trans "Choose" %} —</option>
             {% for unit in units %}
-                <option value="{{ unit.pk }}" {% if unit.pk == row.source_unit_id %}selected{% endif %}>{{ unit.name }} ({{ unit.symbol }})</option>
+                <option value="{{ unit.pk }}" data-fits="{% for id in unit.fits %}{{ id|unlocalize }} {% endfor %}" {% if unit.pk == row.source_unit_id %}selected{% endif %}>{{ unit.name }} ({{ unit.symbol }})</option>
             {% endfor %}
         </select>
         <p class="w-field__help-text">
@@ -33,7 +34,8 @@
 {% endif %}
 <div class="w-field__wrapper">
     <label class="w-field__label" for="unit_{{ row.index }}">{% trans "Show them in" %}</label>
-    <select name="unit_{{ row.index }}" id="unit_{{ row.index }}" class="w-field__input">
+    <select name="unit_{{ row.index }}" id="unit_{{ row.index }}" class="w-field__input"
+            {% if row.source_unit %}{% for unit in units %}{% if unit.pk == row.source_unit.pk %}data-unit-fits="{% for id in unit.fits %}{{ id|unlocalize }} {% endfor %}"{% endif %}{% endfor %}{% else %}data-unit-from="source_unit_{{ row.index }}"{% endif %}>
         <option value="">— {% trans "Choose" %} —</option>
         {% for unit in units %}
             <option value="{{ unit.pk }}" {% if unit.pk == row.unit_id %}selected{% endif %}>{{ unit.name }} ({{ unit.symbol }})</option>

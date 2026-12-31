@@ -269,7 +269,8 @@
         </span>
     </div>
 
-    <form method="post" id="collections-form">
+    {# Unchecked by the browser: a collection left unticked is folded away, and must not stop the rest. The server checks. #}
+    <form method="post" id="collections-form" novalidate>
         {% csrf_token %}
 
         {% if messages %}
@@ -368,7 +369,7 @@
                                                            value="{{ var.key }}"
                                                            data-defn="{{ defn.key }}"
                                                            data-group="{{ grp.key }}"
-                                                           checked>
+                                                           {% if var.key in entry.ticked_variables %}checked{% endif %}>
                                                     <span class="gcol-var-name">
                                                         {{ var.name }}
                                                     </span>
@@ -506,6 +507,14 @@
                 master.checked = n === all.length;
                 master.indeterminate = n > 0 && n < all.length;
             }
+
+            // As the page came: a group and its collection follow the variables ticked in them.
+            document.querySelectorAll('.gcol-group-cb').forEach(function (gc) {
+                syncGroup(gc.dataset.defn, gc.dataset.group);
+            });
+            document.querySelectorAll('.gcol-select-all').forEach(function (master) {
+                syncMaster(master.dataset.defn);
+            });
         });
     </script>
 {% endblock %}

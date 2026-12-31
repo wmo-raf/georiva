@@ -1110,6 +1110,11 @@ class WizardAsksWhatATotalIsOverTests(StoreWizardMixin, TestCase):
 
         self.assertEqual(Variable.objects.get().declared, Declared("sum", "since_reset", 6))
 
+    def test_its_hours_are_asked_only_of_a_total_that_resets(self):
+        rule = 'data-w-rules="{&quot;window_0&quot;: [&quot;since_reset&quot;]}"'
+        # The field, and its input: disabled too, so that the browser does not check it.
+        self.assertContains(self.tick(0), rule, count=2)
+
     def test_a_total_that_resets_needs_its_hours(self):
         for hours in ("", "0", "six", "²"):
             with self.subTest(hours):

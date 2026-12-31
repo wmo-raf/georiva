@@ -1,4 +1,4 @@
-{% load i18n wagtailadmin_tags %}
+{% load conditional_tags i18n wagtailadmin_tags %}
 {% comment %}
     The editor of a style applied from a Style template (#806): its name and
     the template it came from. The stops are the template's bands; "Customise
@@ -17,7 +17,7 @@
 <div class="vs-field-row">
     {% include "core/_style_name_field.html" %}
 </div>
-<fieldset class="vs-template-source vs-template-picker" id="{{ ids }}-template-source">
+<fieldset class="vs-template-source vs-template-picker" id="{{ ids }}-template-source"{% watches_conditions %}>
     <legend class="w-label-3">{% trans "Template" %}</legend>
     <details class="vs-template-change" id="{{ ids }}-template-change"{% if template_change_open %} open{% endif %}>
         <summary class="vs-disclosure vs-template-current">
@@ -64,12 +64,12 @@
                 </details>
             {% endif %}
             {% if template_picker.offered and offer_template_encoding %}
-                <div class="vs-field">
+                {# It says something of another template only: hidden while the one in use is picked. #}
+                <div class="vs-field"{{ encoding_shown }}>
                     <label class="vs-template-encoding-choice">
                         <input type="checkbox" name="accept_encoding" checked>
                         {% trans "Also use its range and curve (applies to every style of this variable)" %}
                     </label>
-                    <p class="help-text">{% trans "Only when you pick another template." %}</p>
                 </div>
             {% endif %}
         </div>

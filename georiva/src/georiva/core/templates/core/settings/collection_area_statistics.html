@@ -1,11 +1,11 @@
 {% extends "core/settings/tab.html" %}
-{% load i18n wagtailadmin_tags %}
+{% load conditional_tags i18n wagtailadmin_tags %}
 
 {% comment %}
     The Area statistics tab (ADR 0065): when they are computed, each choice
     explained beside it, then the boundary levels they are computed at, with a
     warning where areas are too small for the grid (#985), and the variables that
-    have an area map.
+    have an area map. All but the choice are hidden while it is Off, and kept for when it is not.
 {% endcomment %}
 
 {% block tab_fields %}
@@ -27,10 +27,10 @@
         </div>
     {% endif %}
 
-    {% formattedfield form.boundary_stats_levels %}
+    {% conditionalfield form.boundary_stats_levels %}
 
     {% if small_areas %}
-        <div class="help-block help-warning" data-small-areas>
+        <div class="help-block help-warning" data-small-areas{% shown_with form.boundary_stats_levels %}>
             {% icon name="warning" classname="default" %}
             <p>{% trans "Some areas are too small for this collection's grid. Each is given the value of the one grid cell it lies in, and is marked so on the map. It has no sum." %}</p>
             <ul>
@@ -44,7 +44,7 @@
     {% endif %}
 
     {% if form.area_map_variables %}
-        {% formattedfield form.area_map_variables %}
+        {% conditionalfield form.area_map_variables %}
         {% for variable in form.area_map_variables.field.queryset %}
             <input type="hidden" name="listed_variables" value="{{ variable.pk }}">
         {% endfor %}

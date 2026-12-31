@@ -77,7 +77,10 @@ class ClippingTab(_LocalFilesTab):
     widgets = {"clip_mode": forms.RadioSelect}
     labels = {"boundary": _("Boundary"), "clip_mode": _("Clip mode")}
     help_texts = {
-        "boundary": _("The boundary data is clipped to. With none chosen, nothing is clipped."),
+        "boundary": _(
+            "The boundary data is clipped to, and the area a derived product in this catalog is computed over. "
+            "With none chosen, nothing is clipped."
+        ),
         # Each choice is explained beside the field, in the tab's template.
         "clip_mode": "",
     }

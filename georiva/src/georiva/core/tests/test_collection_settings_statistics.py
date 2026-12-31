@@ -62,6 +62,15 @@ class AreaStatisticsTabTests(_Settings):
 
         self.assertContains(self.client.get(self.url), told)
 
+    def test_off_hides_the_levels_and_variables_and_keeps_them(self):
+        rule = "&quot;boundary_stats_timing&quot;: [&quot;on_view&quot;, &quot;on_arrival&quot;]"
+        self.assertContains(self.client.get(self.url), rule, count=2)
+
+        self.post({**OFF, "boundary_stats_levels": ["2"]})
+
+        self.assertEqual(self.saved().boundary_stats_levels, [2])
+        self.assertTrue(self.variable.__class__.objects.get(pk=self.variable.pk).has_area_map)
+
     def test_a_new_collection_is_off(self):
         response = self.client.get(self.url)
 

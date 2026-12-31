@@ -9,6 +9,8 @@ import json
 from django import forms
 from django.utils.translation import gettext_lazy as _
 
+from georiva.core.conditional_fields import ConditionalFieldsMixin
+
 from .forms import fixed_field_problem, lost_vector_parts, selection_problem, vector_mapping_problem, windows_in_utc
 from .models import HarvestFeed, VariableMapping
 
@@ -87,11 +89,15 @@ class OptionalJSONField(forms.JSONField):
         return super().prepare_value(value)
 
 
-class VariableMappingForm(forms.Form):
+class VariableMappingForm(ConditionalFieldsMixin, forms.Form):
     """What one Variable of a Harvest feed is read from (ADR 0061 §2): an upstream asset key —
     for a store, an array at a Selection — or nothing, when it is not mapped. A Variable has at
     most one row (``unique_variable_per_harvest_feed``); the rows of the others are judged with
-    it, as the whole mapping would stand."""
+    it, as the whole mapping would stand.
+
+    A Selection is asked only of an array with extra axes to choose a value of, and one left from
+    another array goes with it. A Fixed field is asked only of a mapped array, and of a Variable
+    that may be one."""
 
     asset_key = forms.CharField(required=False, max_length=255)
     selection = OptionalJSONField(required=False)
@@ -125,6 +131,16 @@ class VariableMappingForm(forms.Form):
             self.fields["selection"].help_text = VariableMapping._meta.get_field("selection").help_text
             self.fields["fixed_field"].label = VariableMapping._meta.get_field("fixed_field").verbose_name
             self.fields["fixed_field"].help_text = VariableMapping._meta.get_field("fixed_field").help_text
+            if fixed_field_problem(variable.time_statistic) and not (self.row and self.row.fixed_field):
+                # It would only be refused. One ticked already is shown, so that it can be unticked.
+                self.fields.pop("fixed_field")
+            if keys:
+                # Typed by hand, the array is not known to have axes or not: then both are always asked.
+                chosen_from = [key for key, _label in keys if self._has_axes(key)]
+                self.conditions = {
+                    "selection": {"asset_key": chosen_from},
+                    "fixed_field": {"asset_key": [key for key, _label in keys]},
+                }
         else:
             self.fields["asset_key"].label = _("Upstream asset key")
             self.fields["asset_key"].help_text = _(
@@ -134,10 +150,15 @@ class VariableMappingForm(forms.Form):
             self.fields.pop("selection")
             self.fields.pop("fixed_field")
 
+    def _has_axes(self, key) -> bool:
+        """Whether an array is read at a value of an axis: so the survey says, or the mapping it has."""
+        mapped = self.row is not None and self.row.asset_key == key and self.row.selection
+        return bool(self.feed.surveyed_selectable.get(key) or mapped)
+
     def clean(self):
         cleaned = super().clean()
         key = (cleaned.get("asset_key") or "").strip()
-        selection = cleaned.get("selection") or {}
+        selection = (cleaned.get("selection") or {}) if self.applies("selection") else {}
         others = self.feed.variable_mappings.exclude(variable=self.variable)
         kept = [(row.asset_key, row.selection) for row in others]
         if key:

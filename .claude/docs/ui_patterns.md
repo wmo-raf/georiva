@@ -146,3 +146,30 @@ A wizard kept in the session is one wizard however many tabs it is open in. In t
 (`includes/wizard_page.html`), and the step refuses one sent after another tab moved on, says so, and shows the wizard
 as it now stands; a step that reads something slowly takes up the session again before it saves
 (`read_session_again`).
+
+## Conditional fields
+
+A field that does nothing for what another field holds is hidden until it does. On any layout, one helper does it:
+`core/conditional_fields.py`, over Wagtail's own `w-rules` controller.
+
+- **Hide only what the code proves unused.** Find the code that reads the field and see that it is ignored for those
+  values. A field that is only unusual, or that something else still reads (a command, an API), stays in view.
+- **Declare it once.** A form mixes in `ConditionalFieldsMixin` and sets `conditions`, `{field: {other field: values}}`;
+  a Settings tab sets `conditions` on its `SettingsTab`; a Wagtail panel uses `ShownWhen`. A tick box is `TICKED` or
+  `UNTICKED`. A template draws the field with `{% conditionalfield field %}` inside an element carrying
+  `{% watches_conditions %}` (`{% load conditional_tags %}`); a page with no Django form writes `{% shown_when "name"
+  "value" %}` itself.
+- **Hiding never changes what is saved.** The field is still posted, so switching back finds what it held. What is
+  cleared on save is the form's or the model's own rule, said there.
+- **A hidden field never stops a save.** The mixin drops the errors of a field that does not apply. Where the browser
+  checks the form too, put `novalidate` on it, or `{% enabled_when … %}` on the input when its value need not be kept.
+- **A field with an error is in view**, folded sections included.
+- **Without JavaScript every field shows.** Never send one hidden to a person who may change it. For a reader the
+  fields are disabled and `w-rules` cannot read them, so the server hides what does not apply.
+- **A field that can never apply is not on the form at all**: remove it on the server (a forecast collection has no
+  chunk period).
+- Test each one: what is left in it when it does not apply is saved over by nothing and stops nothing, and an error
+  in it when it applies is shown.
+
+A list of choices is shortened by the same rule: leave out only what a save would refuse, and always keep what is
+already chosen. Units follow the incoming unit through `core/js/unit_choices.js`.

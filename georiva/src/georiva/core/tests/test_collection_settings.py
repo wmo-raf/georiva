@@ -246,7 +246,7 @@ class AnotherTabsFaultTests(_Settings):
 
     def test_the_tab_that_holds_the_fault_still_reports_it(self):
         response = self.client.post(
-            self.tab_url("timeseries"), {"timeseries_route": "direct", "timeseries_tile_height": "64"}
+            self.tab_url("timeseries"), {"timeseries_route": "full_zarr", "timeseries_tile_height": "64"}
         )
 
         self.assertEqual(response.status_code, 200)

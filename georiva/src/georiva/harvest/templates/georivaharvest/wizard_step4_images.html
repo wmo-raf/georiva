@@ -1,8 +1,9 @@
 {% extends "georivaharvest/wizard_base.html" %}
-{% load i18n wagtailadmin_tags %}
+{% load conditional_tags i18n static wagtailadmin_tags %}
 {% block titletag %}{% trans "Show data from an online catalog — Images and files" %}{% endblock %}
 {% block wizard_content %}
-    <form method="post" action="">
+    {# Unchecked by the browser: an image left unticked is hidden, and must not stop the rest. The server checks. #}
+    <form method="post" action="" novalidate{% watches_conditions %}>
         {% csrf_token %}
         {% include "georivaharvest/includes/wizard_page.html" %}
         {% include "georivaharvest/includes/pick_images.html" %}
@@ -18,4 +19,9 @@
         {% endfragment %}
         {% include "georivaharvest/includes/wizard_footer.html" with actions=wizard_actions %}
     </form>
+{% endblock %}
+
+{% block extra_js %}
+    {{ block.super }}
+    <script src="{% static 'core/js/unit_choices.js' %}"></script>
 {% endblock %}

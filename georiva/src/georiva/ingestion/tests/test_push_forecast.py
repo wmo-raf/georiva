@@ -116,6 +116,23 @@ class Step3AsksWhetherForecastsAreKeptTests(SignedIn):
 
         self.assertFalse(self.client.session[SESSION_KEY]["retain_past_forecasts"])
 
+    def test_a_forecasts_files_per_run_are_saved(self):
+        self.post(is_forecast="1", files_per_run="4")
+
+        self.assertEqual(self.client.session[SESSION_KEY]["files_per_run"], 4)
+        self.assertContains(self.client.get(STEP3_URL), 'name="files_per_run"')
+
+    def test_a_forecasts_files_per_run_must_be_a_count(self):
+        for count in ("0", "some"):
+            with self.subTest(count):
+                self.assertContains(self.post(is_forecast="1", files_per_run=count), "Files per run must be")
+
+    def test_what_is_no_forecast_has_no_runs_to_count_the_files_of(self):
+        for count in ("4", "0", "some"):
+            with self.subTest(count):
+                self.assertEqual(self.post(files_per_run=count).status_code, 302)
+                self.assertEqual(self.client.session[SESSION_KEY]["files_per_run"], 1)
+
     def test_the_review_says_both(self):
         _seed_session(self.client, {**_full_session(), "is_forecast": True, "retain_past_forecasts": False})
 

@@ -51,6 +51,8 @@ def push_feed_delete(request, pk):
 class PushFeedEditForm(forms.ModelForm):
     """A push feed's Feed step (ADR 0061 §2): what the wizard's Feed Settings asked, and where
     a run's time is read from. How its files' times are read is its File format step's.
+    The two about runs are a forecast's alone (``PushFeed.forecast_feed_of``), and a feed's
+    being one is settled when it is set up.
 
     Whether a collection keeps its past forecasts is the collection's to say, on
     its Forecast retention tab (ADR 0059), under the feed's Collections step."""
@@ -75,6 +77,8 @@ class PushFeedEditForm(forms.ModelForm):
 
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
+        if not self.instance.is_forecast:
+            del self.fields["files_per_run"], self.fields["reference_time_source"]
         interval = self.instance.expected_interval
         if interval is not None:
             self.initial["expected_interval_hours"] = interval.total_seconds() / 3600

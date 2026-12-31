@@ -36,5 +36,5 @@
 
 {% block extra_js %}
     {{ block.super }}
-    {% if anything %}<script src="{% static 'georivaharvest/pick_fields.js' %}"></script>{% endif %}
+    {% if anything %}<script src="{% static 'core/js/unit_choices.js' %}"></script><script src="{% static 'georivaharvest/pick_fields.js' %}"></script>{% endif %}
 {% endblock %}

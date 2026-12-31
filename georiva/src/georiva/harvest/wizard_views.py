@@ -58,7 +58,7 @@ from georiva.core import feed_permissions
 from georiva.core.feed_permissions import adds_a_feed
 from georiva.core.selection import chooses, described, field_key, selection_of
 from georiva.core.time_statistic import INSTANT, PRECEDING_INTERVAL, RUN_START, SINCE_RESET, Declared
-from georiva.core.unit_utils import Conversion, ConversionRefused, proposes_water
+from georiva.core.unit_utils import Conversion, ConversionRefused, proposes_water, units_offered
 from georiva.ingestion.upload_wizard_views import _nice_bounds, _resolve_unit
 from georiva.organisations.access import require_active_org, scoped_queryset
 
@@ -526,7 +526,6 @@ def settle_images(survey: dict, posted, none_chosen: str) -> tuple[list[dict], l
 def image_step_context(survey: dict, posted, chosen=None, confirmed=()) -> dict:
     """What the images picker (`includes/pick_images.html`) shows: a card per
     image, and each place to confirm, as posted or as chosen earlier."""
-    from georiva.core.models import Unit
 
     return {
         "rows": _image_rows(survey, chosen, posted),
@@ -538,7 +537,7 @@ def image_step_context(survey: dict, posted, chosen=None, confirmed=()) -> dict:
             }
             for index, location in _asked_places(survey)
         ],
-        "units": Unit.objects.order_by("name"),
+        "units": units_offered(),
     }
 
 
@@ -1148,7 +1147,6 @@ def store_step_context(session: dict, posted, pinned=()) -> dict:
     """What the fields picker (`includes/pick_fields.html`) shows: the store's
     own place and each place its data lives, the fields on offer and how each
     ticked one appears. A place in `pinned` is one the feed reads from already."""
-    from georiva.core.models import Unit
 
     store = session["survey"]["store"]
     own = session["survey"]["locations"][0]
@@ -1172,7 +1170,7 @@ def store_step_context(session: dict, posted, pinned=()) -> dict:
             }
             for place in _chunk_places(store)
         ],
-        "units": Unit.objects.order_by("name"),
+        "units": units_offered(),
     }
 
 
@@ -1219,7 +1217,6 @@ def read_fields_answer(request, session: dict, keep, pinned=()) -> JsonResponse 
     wizard's, or one adding fields to a feed after setup, whose store places
     already `pinned` are allowed without asking. Calls `keep()` once what was
     read is in `session["samples"]`; `None` when it answers that the step is no longer open."""
-    from georiva.core.models import Unit
 
     survey = session["survey"]
     store, own = survey["store"], survey["locations"][0]
@@ -1237,7 +1234,7 @@ def read_fields_answer(request, session: dict, keep, pinned=()) -> JsonResponse 
             return None
 
     shown = _store_fields(session, offered, posted)
-    units = Unit.objects.order_by("name")
+    units = units_offered()
     already = dict.fromkeys(_read_and_ticked(store, posted), _("This feed reads it already. Untick it."))
     return JsonResponse(
         {
@@ -1417,6 +1414,9 @@ def _field_row(array: dict, earlier: dict, samples: dict, posted, proposed: set)
             about=array["description"],
             forecast="run" in array["axes"],
             fixed=key in proposed,
+            # A statistic is never at a run's first step, and would be refused (``fixed_field_problem``).
+            offers_fixed="run" in array["axes"]
+            and not fixed_field_problem(sample.get("time_statistic", INSTANT.statistic)),
             asks_window=_asks_window(sample),
             windows=_windows(array),
             comment=sample.get("comment", ""),
@@ -1442,6 +1442,8 @@ def _field_row(array: dict, earlier: dict, samples: dict, posted, proposed: set)
                 reset_hours=posted.get(f"reset_hours_{index}", ""),
                 **_units_posted(row, index, posted),
             )
+        # One ticked already is shown whatever it is, so that it can be unticked.
+        row["offers_fixed"] = row["offers_fixed"] or (row["forecast"] and row["fixed"])
     return row if row["detailed"] else None
 
 

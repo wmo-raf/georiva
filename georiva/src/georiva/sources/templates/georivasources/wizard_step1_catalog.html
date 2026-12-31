@@ -1,5 +1,5 @@
 {% extends "wagtailadmin/generic/base.html" %}
-{% load i18n wagtailadmin_tags %}
+{% load conditional_tags i18n wagtailadmin_tags %}
 
 {% block titletag %}
     {% trans "Setup Wizard — Catalog" %}
@@ -40,10 +40,6 @@
             user-select: none;
         }
 
-        .gwiz-hidden {
-            display: none;
-        }
-
         .gwiz-actions {
             display: flex;
             gap: 1em;
@@ -75,16 +71,12 @@
         </span>
     </div>
 
-    <form method="post" action="">
+    <form method="post" action=""{% watches_conditions %}>
         {% csrf_token %}
         {% if unclaimed_catalogs %}
             <div class="w-field__wrapper gwiz-field--lg">
                 <label class="w-field__label" for="catalog_mode">{% trans "Catalog" %}</label>
-                <select name="catalog_mode" id="catalog_mode" class="w-field__input" onchange="
-                    const v = this.value;
-                    document.getElementById('section-create').classList.toggle('gwiz-hidden', v !== 'create');
-                    document.getElementById('section-select').classList.toggle('gwiz-hidden', v !== 'select');
-                ">
+                <select name="catalog_mode" id="catalog_mode" class="w-field__input">
                     <option value="create" {% if session.catalog_mode != "select" %}selected{% endif %}>
                         {% trans "Create New Catalog" %}
                     </option>
@@ -98,7 +90,7 @@
         {% endif %}
 
         {# Create new catalog #}
-        <div id="section-create" {% if session.catalog_mode == "select" %}class="gwiz-hidden"{% endif %}>
+        <div id="section-create"{% shown_when "catalog_mode" "create" %}>
             <div class="w-field__wrapper gwiz-field">
                 <label class="w-field__label" for="new_catalog_name">
                     {% trans "Name" %} <sup>*</sup>
@@ -116,7 +108,7 @@
                 </label>
                 <input type="text" name="new_catalog_slug" id="new_catalog_slug" class="w-field__input"
                        value="{% if session.new_catalog_name %}{{ session.new_catalog_slug }}{% else %}{{ catalog_defaults.name|slugify }}{% endif %}"
-                       pattern="[a-z0-9\-]+">
+                       pattern="[a-z0-9\-]+"{% enabled_when "catalog_mode" "create" %}>
                 <p class="w-field__help-text">
                     {% trans "Lowercase letters, digits, and hyphens. Type one if the name has no Latin letters. Cannot be changed after data is ingested." %}
                 </p>
@@ -150,7 +142,7 @@
 
         {# Select existing (unclaimed) catalog #}
         {% if unclaimed_catalogs %}
-            <div id="section-select" {% if session.catalog_mode != "select" %}class="gwiz-hidden"{% endif %}>
+            <div id="section-select"{% shown_when "catalog_mode" "select" %}>
                 <div class="w-field__wrapper gwiz-field">
                     <label class="w-field__label" for="catalog_id">
                         {% trans "Catalog" %}
@@ -167,7 +159,11 @@
                         {% endfor %}
                     </select>
                     <p class="w-field__help-text">
-                        {% trans "Only catalogs not yet linked to a feed are shown." %}
+                        {% if catalog_format_label %}
+                            {% blocktrans with format=catalog_format_label %}Only catalogs of {{ format }} files, which this source brings, and not yet linked to a feed are shown.{% endblocktrans %}
+                        {% else %}
+                            {% trans "Only catalogs not yet linked to a feed are shown." %}
+                        {% endif %}
                     </p>
                 </div>
             </div>

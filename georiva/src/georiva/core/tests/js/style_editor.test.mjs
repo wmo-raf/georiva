@@ -41,6 +41,7 @@ function element(value = "") {
       listeners.input.forEach((listener) => listener({ target: this }));
     },
     click: () => listeners.click.forEach((listener) => listener({})),
+    change: () => listeners.change.forEach((listener) => listener({})),
   };
 }
 
@@ -190,4 +191,50 @@ test("the classes table: a class made transparent stays so when its colour is pi
   classRows[0].parts[".vs-stop-picker"].type("#ff0000");
 
   assert.deepEqual(colors(), ["#ff000000", "#ff000000", "#ffffff", "#ffffff"]);
+});
+
+/** The editor of a ramp style of `steps` classes, stepped, opened: its mode's list and its classes. */
+function openRamp(steps) {
+  const page = load({
+    "vs-origin-values": { textContent: '{"RAMP": "ramp", "TEMPLATE": "template", "CUSTOM": "custom"}' },
+    "vs-ramp-input": element("1"),
+    "vs-ramp-toggle-bar": element(),
+    "vs-ramp-toggle-name": element(),
+    "vs-steps-field": element(),
+    "vs-stops-body": tableBody(),
+  });
+  page.fetch = () => new Promise(() => {});
+  page.URLSearchParams = URLSearchParams;
+  page.FormData = class {};
+  const mode = element("stepped");
+  const classes = element(steps);
+  classes.checkValidity = () => classes.value === "" || Number(classes.value) >= 2;
+  const fields = { '[name="mode"]': mode, '[name="steps"]': classes, '[name="reverse"]': element() };
+  fields['[name="under"]'] = element();
+  fields['[name="over"]'] = element();
+  const form = {
+    dataset: { ids: "vs", origin: "ramp", defaultSteps: "10" },
+    querySelector: (selector) => fields[selector] ?? null,
+    querySelectorAll: () => [],
+  };
+  page.GeoRivaStyleEditor.create(form, {}).start();
+  return {
+    classes,
+    choose: (to) => {
+      mode.value = to;
+      mode.change();
+    },
+  };
+}
+
+test("a number of classes the browser refuses is not left behind a smooth ramp, where it would stop every save", () => {
+  const { classes, choose } = openRamp("1");
+  choose("continuous");
+  assert.equal(classes.value, "10");
+});
+
+test("a number of classes it accepts is kept for when the ramp is stepped again", () => {
+  const { classes, choose } = openRamp("7");
+  choose("continuous");
+  assert.equal(classes.value, "7");
 });

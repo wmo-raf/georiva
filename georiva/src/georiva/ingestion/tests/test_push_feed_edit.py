@@ -110,7 +110,13 @@ class PushFeedEditBase(TestCase):
         Asset.objects.create(item=item, variable=self.variable, href="x.tif")
 
 
-class PushFeedEditTests(PushFeedEditBase):
+class ForecastFeedEditTests(PushFeedEditBase):
+    """What only a forecast's Feed step asks: its runs' files, and where a run's time is stated."""
+
+    def setUp(self):
+        super().setUp()
+        PushFeed.objects.filter(pk=self.feed.pk).update(is_forecast=True)
+
     def test_get_renders_both_units(self):
         response = self.client.get(self.variables_url)
         self.assertEqual(response.status_code, 200)
@@ -142,6 +148,19 @@ class PushFeedEditTests(PushFeedEditBase):
         self.assertContains(response, "is not a run time source")
         self.feed.refresh_from_db()
         self.assertEqual(self.feed.reference_time_source, "auto")
+
+
+class PushFeedEditTests(PushFeedEditBase):
+    def test_a_feed_that_is_no_forecast_is_not_asked_about_runs(self):
+        form = self.client.get(self.url).context["form"]
+        self.assertEqual(set(form.fields), {"name", "expected_interval_hours"})
+
+        self.client.post(self.url, {"name": "Renamed", "files_per_run": 0, "reference_time_source": "global:init"})
+
+        self.feed.refresh_from_db()
+        self.assertEqual(
+            (self.feed.name, self.feed.files_per_run, self.feed.reference_time_source), ("Renamed", 1, "auto")
+        )
 
     def test_the_page_shows_what_the_file_calls_the_variable(self):
         Variable.objects.filter(pk=self.variable.pk).update(source_long_name="2 metre temperature")

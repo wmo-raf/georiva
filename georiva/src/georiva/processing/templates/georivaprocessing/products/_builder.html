@@ -1,4 +1,4 @@
-{% load i18n wagtailadmin_tags %}
+{% load conditional_tags i18n wagtailadmin_tags %}
 {% comment %}
     The Steps page's body, the wizard's and Settings' (processing.views.builder): what does not
     fit yet, a running total's suggestion, then one form holding the list of steps and the
@@ -24,7 +24,7 @@
 {% endif %}
 {% include "georivaprocessing/products/_running_totals.html" %}
 {# Posted to the page itself, never with a #step-… anchor: Next would carry it to the step after. #}
-<form method="post" action="{{ request.path }}" novalidate class="gr-product-builder">
+<form method="post" action="{{ request.path }}" novalidate class="gr-product-builder"{% watches_conditions %}>
     {% csrf_token %}
     {% comment %}
         Pressing Enter in a field submits the first button of the form: this one, which
@@ -39,7 +39,7 @@
         {% include "georivaprocessing/products/_step_list.html" with steps=steps lane_key="" needs_data=main_needs_data %}
     {% else %}
         {% include "georivaprocessing/products/_steps.html" %}
-        {% for field in form.unasked_fields %}{% formattedfield field %}{% endfor %}
+        {% for field in form.unasked_fields %}{% conditionalfield field %}{% endfor %}
     {% endif %}
     {% include actions_template %}
 </form>

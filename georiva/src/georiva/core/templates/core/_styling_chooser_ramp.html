@@ -1,4 +1,4 @@
-{% load i18n wagtailadmin_tags %}
+{% load conditional_tags i18n wagtailadmin_tags %}
 {% comment %}
     A ramp's stops generated over the variable's current range, saved as
     the new style; the editor then opens on it. The range is shown, not
@@ -40,16 +40,17 @@
                 </p>
             {% endfor %}
         </div>
-        <div class="vs-field-row">
+        <div class="vs-field-row"{% watches_conditions %}>
             <fieldset class="vs-field vs-chooser-mode">
                 <legend>{% trans "Rendering" %}</legend>
                 {% for value, label in mode_choices %}
                     <label><input type="radio" name="mode" value="{{ value }}"{% if forloop.first %} checked{% endif %}> {{ label }}</label>
                 {% endfor %}
             </fieldset>
-            <div class="vs-field">
-                <label for="{{ ids }}-chooser-steps">{% trans "Classes, when stepped" %}</label>
-                <input type="number" name="steps" id="{{ ids }}-chooser-steps" min="2" value="{{ default_stepped_classes }}">
+            {# Disabled too while hidden: the browser checks this form, and would refuse a number nobody can see. #}
+            <div class="vs-field"{% shown_when "mode" "stepped" %}>
+                <label for="{{ ids }}-chooser-steps">{% trans "Classes" %}</label>
+                <input type="number" name="steps" id="{{ ids }}-chooser-steps" min="2" value="{{ default_stepped_classes }}"{% enabled_when "mode" "stepped" %}>
             </div>
         </div>
         {% if area %}

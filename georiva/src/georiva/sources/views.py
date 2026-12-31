@@ -2,7 +2,7 @@ import json
 import logging
 
 from django.contrib import messages
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import NON_FIELD_ERRORS, PermissionDenied
 from django.db.models import Count
 from django.http import Http404
 from django.shortcuts import redirect, render
@@ -801,6 +801,27 @@ def _has_inline_panels(model_cls):
     return holds_inline(model_cls.panels)
 
 
+def _said_of_a_form(form) -> list[str]:
+    """What is wrong with a form, a line to each field: one of the form as a whole has no field to name."""
+    return [
+        ", ".join(errors) if name == NON_FIELD_ERRORS else f"{form[name].label}: {', '.join(errors)}"
+        for name, errors in form.errors.items()
+    ]
+
+
+def _panel_widgets(panels) -> dict:
+    """``{field: widget}`` of the panels that name one, nested included: a password asked as one, not in the clear."""
+    from wagtail.admin.panels import PanelGroup
+
+    widgets = {}
+    for panel in panels:
+        if isinstance(panel, PanelGroup):
+            widgets |= _panel_widgets(panel.children)
+        elif getattr(panel, "widget", None):
+            widgets[panel.field_name] = panel.widget
+    return widgets
+
+
 def _global_config_form_class(model_cls, include_base=False, exclude=()):
     """
     Build a ModelForm for the DataFeed subclass covering:
@@ -834,7 +855,8 @@ def _global_config_form_class(model_cls, include_base=False, exclude=()):
 
     base_form_class = getattr(model_cls, "base_form_class", WagtailAdminModelForm)
 
-    return modelform_factory(model_cls, form=base_form_class, fields=fields)
+    widgets = {name: widget for name, widget in _panel_widgets(model_cls.panels).items() if name in fields}
+    return modelform_factory(model_cls, form=base_form_class, fields=fields, widgets=widgets)
 
 
 def setup_wizard_select(request):
@@ -885,6 +907,10 @@ def wizard_step1_catalog(request, model_name):
     ).order_by("name")
     catalog_defaults = model_cls.get_catalog_defaults()
     file_format_choices = Catalog.FileFormat.choices
+    # A catalog holds files of one format: one of another could not read what this source brings.
+    brings = catalog_defaults.get("file_format")
+    if brings:
+        unclaimed_catalogs = unclaimed_catalogs.filter(file_format=brings)
 
     if request.method == "POST":
         catalog_mode = request.POST.get("catalog_mode", "create")
@@ -971,6 +997,7 @@ def wizard_step1_catalog(request, model_name):
             "unclaimed_catalogs": unclaimed_catalogs,
             "catalog_defaults": catalog_defaults,
             "file_format_choices": file_format_choices,
+            "catalog_format_label": dict(file_format_choices).get(brings, ""),
             "session": session_data,
             "step": 1,
         },
@@ -1002,9 +1029,7 @@ def wizard_step2_feed(request, model_name):
         global_config = {}
         if extra_form is not None:
             if not extra_form.is_valid():
-                errors.extend(
-                    f"{extra_form.fields[f].label}: {', '.join(errs)}" for f, errs in extra_form.errors.items()
-                )
+                errors.extend(_said_of_a_form(extra_form))
             else:
                 global_config = {k: _to_json_safe(v) for k, v in extra_form.cleaned_data.items()}
 
@@ -1120,9 +1145,7 @@ def wizard_step3_collections(request, model_name):
                 if form.is_valid():
                     cfg.update(form.cleaned_data)
                 else:
-                    errors.extend(
-                        f"{defn.name} — {form.fields[f].label}: {', '.join(errs)}" for f, errs in form.errors.items()
-                    )
+                    errors.extend(f"{defn.name} — {said}" for said in _said_of_a_form(form))
 
             # Collect variable selection (only when multiple variables)
             if len(defn.variables) > 1:
@@ -1155,7 +1178,20 @@ def wizard_step3_collections(request, model_name):
         for e in errors:
             messages.error(request, e)
 
-    prefill_keys = set(session_data.get("selected_collection_keys", [k["definition"].key for k in def_entries]))
+    if request.method == "POST":
+        # Refused: the ticks stay as they were posted.
+        prefill_keys = set(selected_keys)
+    else:
+        prefill_keys = set(session_data.get("selected_collection_keys", [k["definition"].key for k in def_entries]))
+    for entry in def_entries:
+        key = entry["definition"].key
+        if request.method == "POST":
+            entry["ticked_variables"] = request.POST.getlist(f"vars_{key}")
+        else:
+            saved_config = (session_data.get("collections_config") or {}).get(key, {})
+            entry["ticked_variables"] = saved_config.get(
+                "selected_variable_keys", [variable.key for variable in entry["definition"].variables]
+            )
 
     return render(
         request,
