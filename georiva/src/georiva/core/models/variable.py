@@ -533,7 +533,9 @@ class Variable(TimeStampedModel, ClusterableModel, Orderable):
         super().clean()
         errors = {}
 
-        if not self.is_instant and not self.statistic_window:
+        if self.is_instant:
+            pass  # A window, and the hours between its resets, are a statistic's: ``save`` empties both.
+        elif not self.statistic_window:
             errors["statistic_window"] = _("Say which window this statistic is over.")
         elif self.statistic_window == self.StatisticWindow.SINCE_RESET and not self.statistic_reset_hours:
             errors["statistic_reset_hours"] = _("Say how many hours come between resets.")

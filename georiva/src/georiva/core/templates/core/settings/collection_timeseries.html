@@ -1,9 +1,9 @@
 {% extends "core/settings/tab.html" %}
-{% load i18n wagtailadmin_tags %}
+{% load conditional_tags i18n wagtailadmin_tags %}
 
 {% comment %}
     The Timeseries tab (ADR 0058): the time resolution, to set while there is none; the route, each choice explained beside it,
-    then the chunk overrides behind a disclosure. It is closed until asked for,
+    then, for Full Zarr alone, the chunk overrides behind a disclosure. It is closed until asked for,
     unless an override is in force or was refused, which the manager must see.
 {% endcomment %}
 
@@ -37,13 +37,15 @@
     </dl>
 
     <details class="gr-settings-tab__advanced"
-             {% if advanced_open %}open{% endif %}>
+             {% if advanced_open %}open{% endif %}{% shown_with form.timeseries_tile_height %}>
         <summary>{% trans "Advanced: the timeseries store's chunk" %}</summary>
         <p class="gr-settings-tab__intro">
             {% trans "GeoRiva chooses how the timeseries store is chunked. Leave these blank unless you have measured a reason to override it." %}
         </p>
         {% formattedfield form.timeseries_tile_height %}
         {% formattedfield form.timeseries_tile_width %}
-        {% formattedfield form.timeseries_chunk_period %}
+        {% if form.timeseries_chunk_period %}
+            {% formattedfield form.timeseries_chunk_period %}
+        {% endif %}
     </details>
 {% endblock %}

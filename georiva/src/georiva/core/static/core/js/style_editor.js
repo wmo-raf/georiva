@@ -116,7 +116,9 @@
             }
             const stepped = modeSelect.value === 'stepped';
             stepsField.style.display = stepped ? '' : 'none';
-            if (stepped && !stepsInput.value) {
+            // Hidden, a number the browser refuses would stop every save with nothing to see: it goes back
+            // to the default. One it accepts is kept, for when the ramp is stepped again.
+            if (stepped ? !stepsInput.value : !stepsInput.checkValidity()) {
                 stepsInput.value = form.dataset.defaultSteps;
             }
         }

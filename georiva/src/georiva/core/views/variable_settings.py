@@ -105,6 +105,15 @@ class TimeStatisticTab(VariableTab):
         "statistic_window": _("Window"),
         "statistic_reset_hours": _("Hours between resets"),
     }
+    # ``Variable.save`` empties each of the two where it does not apply.
+    _over_a_window = [value for value in Variable.TimeStatistic.values if value != Variable.TimeStatistic.INSTANT]
+    conditions = {
+        "statistic_window": {"time_statistic": _over_a_window},
+        "statistic_reset_hours": {
+            "time_statistic": _over_a_window,
+            "statistic_window": [Variable.StatisticWindow.SINCE_RESET],
+        },
+    }
     template_name = "core/settings/variable_time_statistic.html"
     form_class = _TimeStatisticForm
 

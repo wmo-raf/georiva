@@ -361,10 +361,54 @@ class HarvestStepsTests(_FeedSettings):
             "feed_settings_variable_tab", feed, collection_pk=collection.pk, variable_pk=variable.pk, tab="mapping"
         )
 
-        response = self.client.post(url, {"asset_key": "rain", "fixed_field": "on"})
+        self.assertNotContains(self.client.get(url), 'name="fixed_field"')
 
-        self.assertEqual(response.status_code, 200)
+        self.client.post(url, {"asset_key": "rain", "fixed_field": "on"})
+
+        self.assertFalse(VariableMapping.objects.get(feed=feed, variable=variable).fixed_field)
+
+    def test_a_statistic_mapped_as_a_fixed_field_is_refused_until_it_is_unticked(self):
+        feed, collection, variable = self.harvest(
+            upstream_shape=UpstreamShape.STORE,
+            store_href="s3://bucket/store.icechunk",
+            surveyed_assets=[{"key": "rain"}],
+        )
+        VariableMapping.objects.create(feed=feed, asset_key="rain", variable=variable, fixed_field=True)
+        Variable.objects.filter(pk=variable.pk).update(time_statistic="sum", statistic_window="run_start")
+        url = self.url(
+            "feed_settings_variable_tab", feed, collection_pk=collection.pk, variable_pk=variable.pk, tab="mapping"
+        )
+
+        response = self.client.post(url, {"asset_key": "rain", "fixed_field": "on"})
         self.assertContains(response, "Only an instantaneous field can be fixed")
+
+        self.client.post(url, {"asset_key": "rain"})
+        self.assertFalse(VariableMapping.objects.get(feed=feed, variable=variable).fixed_field)
+
+    def test_a_selection_goes_with_the_array_it_was_of(self):
+        feed, collection, variable = self.harvest(
+            upstream_shape=UpstreamShape.STORE,
+            store_href="s3://bucket/store.icechunk",
+            surveyed_assets=[{"key": "t", "selectable": [{"name": "level", "values": [500, 850]}]}, {"key": "rain"}],
+        )
+        VariableMapping.objects.create(feed=feed, asset_key="t", variable=variable, selection={"level": 500})
+        url = self.url(
+            "feed_settings_variable_tab", feed, collection_pk=collection.pk, variable_pk=variable.pk, tab="mapping"
+        )
+        self.assertContains(self.client.get(url), 'data-w-rules="{&quot;asset_key&quot;: [&quot;t&quot;]}"')
+
+        # An array with an axis still needs a value of it.
+        self.assertEqual(self.client.post(url, {"asset_key": "t", "selection": ""}).status_code, 200)
+
+        # Another without one takes none, whatever is left in the hidden box.
+        for left in ('{"level": 500}', "{not json"):
+            with self.subTest(left=left):
+                VariableMapping.objects.filter(feed=feed).update(asset_key="t", selection={"level": 500})
+                self.assertRedirects(self.client.post(url, {"asset_key": "rain", "selection": left}), url)
+                mapping = VariableMapping.objects.get(feed=feed, variable=variable)
+                self.assertEqual((mapping.asset_key, mapping.selection), ("rain", {}))
+
+        self.assertRedirects(self.client.post(url, {"asset_key": "", "selection": "{not json"}), url)
         self.assertFalse(VariableMapping.objects.filter(feed=feed, variable=variable).exists())
 
     def test_a_mapping_with_no_selection_shows_an_empty_box(self):

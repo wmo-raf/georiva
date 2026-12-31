@@ -495,7 +495,9 @@ document.addEventListener('DOMContentLoaded', function () {
             return;
         }
         const data = await getJson(config.findUserUrl + '?' + new URLSearchParams({email: email}));
-        if (!data) {
+        // The answer may come after "A group" was chosen, or another email typed: it is about neither.
+        const person = grantDialog.querySelector('input[name="grantee"][value="person"]').checked;
+        if (!data || !person || document.getElementById('gr-grant-email').value.trim() !== email) {
             return;
         }
         found.textContent = data.found

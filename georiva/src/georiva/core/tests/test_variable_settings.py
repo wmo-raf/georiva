@@ -340,6 +340,27 @@ class TimeStatisticTabTests(_Settings):
 
         self.assertEqual(self.saved().declared, Declared("sum", "run_start"))
 
+    def test_an_instantaneous_value_is_saved_whatever_is_left_of_a_window(self):
+        """Its window and hours are hidden: what is wrong with them could not be mended."""
+        for hours in ("", "0", "often"):
+            with self.subTest(hours):
+                Variable.objects.filter(pk=self.variable.pk).update(
+                    time_statistic="sum", statistic_window="since_reset", statistic_reset_hours=6
+                )
+                response = self.client.post(
+                    self.tab_url("time-statistic"),
+                    {"time_statistic": "instant", "statistic_window": "since_reset", "statistic_reset_hours": hours},
+                )
+                self.assertRedirects(response, self.page_url)
+                self.assertEqual(self.saved().declared, Declared("instant", ""))
+
+    def test_the_page_hides_a_window_from_an_instantaneous_value(self):
+        response = self.client.get(self.tab_url("time-statistic"))
+
+        self.assertContains(response, 'data-controller="w-rules"')
+        self.assertContains(response, 'data-w-rules-target="show"', count=2)
+        self.assertContains(response, "&quot;statistic_window&quot;: [&quot;since_reset&quot;]")
+
     def test_an_instantaneous_value_is_over_no_window(self):
         Variable.objects.filter(pk=self.variable.pk).update(time_statistic="sum", statistic_window="run_start")
 

@@ -25,6 +25,7 @@ from urllib.parse import urlencode
 from django import forms
 from django.core.exceptions import ValidationError
 from django.db.models import prefetch_related_objects
+from django.forms.utils import flatatt
 from django.http import JsonResponse
 from django.shortcuts import redirect, render
 from django.urls import reverse
@@ -33,6 +34,7 @@ from wagtail.admin import messages
 from wagtail.admin.utils import get_valid_next_url_from_request
 
 from georiva.core import style_application
+from georiva.core.conditional_fields import shown_when
 from georiva.core.machine_plane import texture_bounds, titiler_encoded_preview_url
 from georiva.core.machine_plane.colour_table import colour_table
 from georiva.core.machine_plane.legend import legend
@@ -568,6 +570,12 @@ def template_picker(templates, variable, *, with_encoding=True):
     }
 
 
+def _another_picked(picker, own_template_id) -> str:
+    """The attributes of an element shown while another template than the style's own is picked."""
+    offered = [template["pk"] for group in picker["offered"] for template in group["templates"]]
+    return flatatt(shown_when({"template": [pk for pk in offered if pk != own_template_id]}))
+
+
 def _template_encoding(template, variable):
     """What choosing ``template`` would do to ``variable``'s encoding (#800), in
     the served unit: the range and curve it is laid out for, whether they are
@@ -904,6 +912,12 @@ def variable_styling(request, collection_pk, variable_pk):
     if origin == VariableStyle.Origin.TEMPLATE and request.method == "POST":
         picked_template_id = int_or_none(request.POST.get("template")) or picked_template_id
 
+    # The chooser's, and a template style's in-place picker (#807).
+    picker = None
+    if show_chooser or origin == VariableStyle.Origin.TEMPLATE:
+        templates = scoped_queryset(request, StyleTemplate.objects.select_related("unit", "organisation"))
+        picker = template_picker(templates.in_catalogue_order(), variable)
+
     context = {
         **frame,
         # What every element id of this editor starts with: `_style_form.html`.
@@ -945,18 +959,9 @@ def variable_styling(request, collection_pk, variable_pk):
         "preview": _preview_context(variable),
         "show_chooser": show_chooser,
         "scratch": scratch,
-        "template_picker": (
-            template_picker(
-                scoped_queryset(
-                    request, StyleTemplate.objects.select_related("unit", "organisation")
-                ).in_catalogue_order(),
-                variable,
-            )
-            # The chooser's, and a template style's in-place picker (#807).
-            if show_chooser or origin == VariableStyle.Origin.TEMPLATE
-            else None
-        ),
+        "template_picker": picker,
         "offer_template_encoding": offer_template_encoding,
+        "encoding_shown": _another_picked(picker, selected.template_id) if picker and selected else "",
         "picked_template_id": picked_template_id,
         # Open, too, when the style's template no longer exists: there is
         # nothing to show closed.

@@ -71,6 +71,8 @@ georiva/src/georiva/          # Main Django application
 │   ├── build_discipline/     # Shared build discipline (ADR 0027/0054/0055): states, dispatch, heartbeat, sweep
 │   ├── publishing/           # `PublicationSink` (sink.py) and completion markers — how a plugin writes objects (ADR 0027)
 │   ├── style_catalogue/      # Bundled style-template catalogues (earthkit-plots, Magics; ADR 0050)
+│   ├── conditional_fields.py # A field shown only for what another holds: `ConditionalFieldsMixin`, `ShownWhen`; the rules
+│   │                         #   are "Conditional fields" in `.claude/docs/ui_patterns.md`
 │   ├── boundaries.py         # What a catalog's data is cut to (`boundary_to_clip_to`), and catalogs kept clipped when
 │   │                         #   boundaries are loaded again or deleted (`Catalog.lost_boundary`, ADR 0038)
 │   ├── web_apps.py           # Plugin page routes: `WebApp`, mounts, app links (ADR 0039/0063)
@@ -465,7 +467,8 @@ Check these when working on related areas:
   Also covers panel vs. card naming and when to copy markup from Wagtail's styleguide (`/admin/styleguide/`, dev only)
 - `.claude/docs/ui_patterns.md` — **Read before designing or proposing any new admin page or screen**, and suggest
   one of its layouts rather than inventing one: **Object page** (one thing: header panel, tab strip, tabs — a feed's
-  page), **Card listing**, **Tree**, **Settings tabs**, **Wizard**; when to use each and its reference page
+  page), **Card listing**, **Tree**, **Settings tabs**, **Wizard**; when to use each and its reference page. Also
+  **Conditional fields**: when a form may hide one, and how
 
 ## Adding new features or fixing bugs
 

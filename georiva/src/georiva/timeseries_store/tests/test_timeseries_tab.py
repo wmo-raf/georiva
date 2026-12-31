@@ -130,8 +130,10 @@ class ChunkOverrideTests(_TimeseriesTab):
         opening, held = self.disclosure()
 
         self.assertNotIn("open", opening.rstrip(">").split())
-        for name in ("timeseries_tile_height", "timeseries_tile_width", "timeseries_chunk_period"):
+        for name in ("timeseries_tile_height", "timeseries_tile_width"):
             self.assertIn(f'name="{name}"', held)
+        # One of forecast runs has no period to choose: its chunk spans a run.
+        self.assertNotIn('name="timeseries_chunk_period"', held)
         self.assertNotIn('name="timeseries_route"', held)
 
     def test_an_override_in_force_is_not_hidden(self):
@@ -150,6 +152,7 @@ class ChunkOverrideTests(_TimeseriesTab):
         self.assertIsNone(self.saved().timeseries_tile_height)
 
     def test_the_overrides_are_blank_and_optional_by_default(self):
+        Collection.objects.filter(pk=self.collection.pk).update(is_forecast=False)
         form = self.client.get(self.tab_url).context["form"]
 
         for name in ("timeseries_tile_height", "timeseries_tile_width", "timeseries_chunk_period"):
@@ -177,10 +180,31 @@ class ChunkOverrideTests(_TimeseriesTab):
         self.assertIn("cannot be stored by day", errors["timeseries_chunk_period"])
 
     def test_a_forecast_collection_has_no_period_to_override(self):
-        errors = self.errors(self.post(period="month"))
+        self.assertNotIn("timeseries_chunk_period", self.client.get(self.tab_url).context["form"].fields)
 
-        self.assertIn("one run", errors["timeseries_chunk_period"])
+        self.post(period="month")
+
         self.assertEqual(self.saved().timeseries_chunk_period, "")
+
+    def test_the_overrides_are_shown_for_full_zarr_alone(self):
+        opening, _ = self.disclosure()
+
+        self.assertIn('data-w-rules-target="show"', opening)
+        self.assertIn("&quot;timeseries_route&quot;: [&quot;full_zarr&quot;]", opening)
+
+    def test_a_faulty_override_does_not_stop_a_switch_to_direct(self):
+        """Hidden then, it could not be mended."""
+        response = self.post(route=DIRECT, tile_height=11, tile_width="wide")
+
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(self.saved().timeseries_route, DIRECT)
+
+    def test_a_switch_to_direct_keeps_the_overrides(self):
+        Collection.objects.filter(pk=self.collection.pk).update(timeseries_tile_height=10, timeseries_tile_width=10)
+
+        self.post(route=DIRECT, tile_height=10, tile_width=10)
+
+        self.assertEqual((self.saved().timeseries_tile_height, self.saved().timeseries_tile_width), (10, 10))
 
     def test_an_accepted_override_far_from_the_target_saves_with_a_warning(self):
         response = self.post(tile_height=5, tile_width=4)

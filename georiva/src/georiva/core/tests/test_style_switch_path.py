@@ -8,6 +8,7 @@ The live preview of a picked template, and the unsaved-changes prompts, are
 JavaScript, verified by hand like the map; the markup they hang on is asserted.
 """
 
+import json
 import re
 from html import unescape
 from urllib.parse import parse_qsl, urlsplit
@@ -259,6 +260,13 @@ class InPlacePickerTests(SwitchTestCase):
 
         self.assertIn('name="accept_encoding"', picker)
         self.assertIn("Also use its range and curve", picker)
+
+    def test_the_range_checkbox_is_shown_once_another_template_is_picked(self):
+        rule = re.search(r'data-w-rules="([^"]*)"', self.picker(self.template_style())).group(1)
+        shown_for = json.loads(unescape(rule))["template"]
+
+        self.assertIn(str(self.other_template.pk), shown_for)
+        self.assertNotIn(str(self.template.pk), shown_for)
 
     def test_a_style_that_is_not_the_default_is_not_offered_the_range_checkbox(self):
         self.custom_style()

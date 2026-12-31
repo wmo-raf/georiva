@@ -39,6 +39,8 @@ from wagtail.admin.utils import get_valid_next_url_from_request
 from wagtail.log_actions import log
 from wagtail.permission_policies import ModelPermissionPolicy
 
+from georiva.core.conditional_fields import ConditionalFieldsMixin
+
 #: The key, in an admin log entry's data, naming the Settings tab a save came from: its slug.
 #: Read back by :func:`tab_save_of`, the one reader of these keys.
 SETTINGS_TAB_LOG_KEY = "settings_tab"
@@ -76,7 +78,7 @@ def tab_save_of(entry) -> TabSave | None:
     return TabSave(tab=str(tab.label) if tab else named, of=data.get(SETTINGS_OF_LOG_KEY, ""))
 
 
-class OwnFieldsForm(WagtailAdminModelForm):
+class OwnFieldsForm(ConditionalFieldsMixin, WagtailAdminModelForm):
     """Every tab's form: a fault in a field the tab does not hold is not this tab's to raise.
 
     A model's ``clean()`` judges the whole object and reports each fault
@@ -86,6 +88,10 @@ class OwnFieldsForm(WagtailAdminModelForm):
     neither changed it nor can show it: the fault is left out, and a change on
     this tab is not blocked by it. Faults against the tab's own fields, and
     faults against no field, are reported as usual.
+
+    A tab whose fields do not all always apply says so in ``SettingsTab.conditions``, and the
+    same goes for one that does not: it is hidden, and its faults are left out
+    (:mod:`georiva.core.conditional_fields`).
 
     A tab that needs a form of its own (``SettingsTab.form_class``) extends it.
     """
@@ -122,6 +128,8 @@ class SettingsTab:
     widgets = None
     labels = None
     help_texts = None
+    #: ``{field: {other field: the values it applies for}}``: a field hidden, and not judged, otherwise.
+    conditions = {}
 
     def __init__(self, area, obj):
         self.area = area
@@ -154,7 +162,9 @@ class SettingsTab:
 
     def get_form(self, request):
         # A post of nothing is still a post: a tab of tick boxes with none ticked sends no field at all.
-        return self.get_form_class()(request.POST if request.method == "POST" else None, instance=self.object)
+        form = self.get_form_class()(request.POST if request.method == "POST" else None, instance=self.object)
+        form.conditions = self.conditions
+        return form
 
     def save(self, request, form):
         """Write the tab's fields, and nothing else, with an admin log entry of the save."""

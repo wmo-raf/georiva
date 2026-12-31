@@ -172,6 +172,13 @@ class AreaStatisticsTab(SettingsTab):
     labels = {"boundary_stats_timing": _("When area statistics are computed")}
     # Each choice is explained beside the field, in the tab's template.
     help_texts = {"boundary_stats_timing": ""}
+    # Off, no area map is offered. The levels and ticks are kept: clearing them would lose the choice, and
+    # ticking a Variable again would owe its older data nothing (``area_map_since``).
+    _not_off = [value for value in Collection.BoundaryStatsTiming.values if value != Collection.BoundaryStatsTiming.OFF]
+    conditions = {
+        "boundary_stats_levels": {"boundary_stats_timing": _not_off},
+        "area_map_variables": {"boundary_stats_timing": _not_off},
+    }
 
     def get_context(self, request, form):
         from georiva.analysis.zonal_stats.service import small_areas
@@ -186,7 +193,7 @@ class AreaStatisticsTab(SettingsTab):
             # nothing (ADR 0065 §4).
             if "boundary_stats_timing" in form.changed_data and collection.computes_area_statistics_on_arrival:
                 Collection.objects.filter(pk=collection.pk).update(boundary_stats_on_arrival_since=now)
-            if "area_map_variables" in form.changed_data:
+            if "area_map_variables" in form.changed_data and "area_map_variables" in form.cleaned_data:
                 ticked = [variable.pk for variable in form.cleaned_data["area_map_variables"]]
                 variables = Variable.objects.filter(collection=collection)
                 # Unticked is only said of what the page listed: one added since it was opened stays on.
@@ -210,6 +217,8 @@ class TimeseriesTab(SettingsTab):
     intro = _("How a timeseries of this collection is read when someone asks for one.")
     template_name = "core/settings/collection_timeseries.html"
     widgets = {"timeseries_route": forms.RadioSelect}
+    # A Collection read directly keeps no store to chunk (``timeseries_store.signals.on_override_saved``).
+    conditions = {name: {"timeseries_route": [Collection.TimeseriesRoute.FULL_ZARR]} for name in CHUNK_OVERRIDE_FIELDS}
     labels = {
         "time_resolution": _("Time resolution"),
         "timeseries_route": _("Timeseries route"),
@@ -230,8 +239,8 @@ class TimeseriesTab(SettingsTab):
         ),
         "timeseries_tile_width": _("The columns of the grid one chunk of the timeseries store spans."),
         "timeseries_chunk_period": _(
-            "For a collection without forecast runs: the calendar period one chunk of the timeseries "
-            "store spans. Leave blank to let GeoRiva choose from the collection's cadence."
+            "The calendar period one chunk of the timeseries store spans. Leave blank to let GeoRiva choose "
+            "from the collection's cadence."
         ),
     }
 
@@ -240,6 +249,9 @@ class TimeseriesTab(SettingsTab):
         if not obj.time_resolution:
             # Asked for only while there is none: what is stored already follows the one set (ADR 0059 §4).
             self.fields = ("time_resolution", *self.fields)
+        if obj.is_forecast:
+            # Its chunk spans one run: a period would only be refused (``check_override``).
+            self.fields = tuple(name for name in self.fields if name != "timeseries_chunk_period")
 
     def save(self, request, form):
         with transaction.atomic():
@@ -257,7 +269,9 @@ class TimeseriesTab(SettingsTab):
 
         return {
             "advanced_open": any(
-                form[name].value() not in (None, "") or form[name].errors for name in CHUNK_OVERRIDE_FIELDS
+                form[name].value() not in (None, "") or form[name].errors
+                for name in CHUNK_OVERRIDE_FIELDS
+                if name in form.fields
             ),
             # Said before Full Zarr is chosen, not only once its store is blocked (ADR 0058).
             "store_blocked_because": blocked_reason(form.instance),

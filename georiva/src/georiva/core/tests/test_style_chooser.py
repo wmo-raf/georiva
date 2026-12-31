@@ -6,7 +6,10 @@ starting points — a Style template, a color ramp, or scratch — instead of th
 editor. Each start is read through what it stores and the page it lands on.
 """
 
+import json
 import re
+
+from bs4 import BeautifulSoup
 
 from georiva.core import style_application
 from georiva.core.models import StyleTemplate, Variable, VariableStyle
@@ -49,6 +52,14 @@ class ChooserShownTests(ChooserPageTestCase):
 
         self.assertIsNotNone(self.chooser(response))
         self.assertTrue(self.editor_hidden(response))
+
+    def test_classes_are_asked_of_a_stepped_ramp_alone(self):
+        chooser = self.chooser(self.client.get(self.form_url))
+
+        steps = BeautifulSoup(chooser, "html.parser").select_one('input[name="steps"]')
+        for element, target in ((steps.find_parent("div", class_="vs-field"), "show"), (steps, "enable")):
+            self.assertEqual(element["data-w-rules-target"], target)
+            self.assertEqual(json.loads(element["data-w-rules"]), {"mode": ["stepped"]})
 
     def test_new_style_shows_the_same_chooser(self):
         VariableStyle.objects.create(
