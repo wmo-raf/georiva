@@ -129,12 +129,12 @@
         <div class="mup-help">{% trans "All active variables in these collections will be extracted from each uploaded file." %}</div>
     </div>
 
+    {% if asks_time %}
     <div class="w-field__wrapper mup-field" id="shared-time-field">
         <label class="w-field__label" for="shared-time-input">
-            {{ time_label }}{% if time_required %} <sup>*</sup>{% endif %}
+            {{ time_label }} <sup>*</sup>
         </label>
-        <input type="datetime-local" id="shared-time-input" class="w-field__input"
-               {% if time_required %}required{% endif %}>
+        <input type="datetime-local" id="shared-time-input" class="w-field__input" required>
         <div class="mup-help">
             {% if feed.valid_time_format != "CONTENT" %}
             {% trans "Pre-filled from the filename when it matches the" %} <code>{{ feed.valid_time_format }}</code> {% trans "format." %}
@@ -143,6 +143,7 @@
             {% endif %}
         </div>
     </div>
+    {% endif %}
     {% endif %}
 
     <div class="w-field__wrapper mup-field">

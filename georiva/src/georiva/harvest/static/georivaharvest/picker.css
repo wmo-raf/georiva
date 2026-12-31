@@ -41,9 +41,15 @@
     display: none;
 }
 
-/* An image left unticked keeps its card, quieter. */
+/* An image left unticked keeps its card, with its name and its box alone. */
 .gr-map-settings-card:has(.gr-map-settings-card__use:not(:checked)) {
     opacity: 0.6;
+}
+
+.gr-map-settings-card__fields {
+    display: flex;
+    flex-direction: column;
+    gap: 0.85rem;
 }
 
 .gr-map-settings-card--wind {

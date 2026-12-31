@@ -1,5 +1,5 @@
 {% extends "georivaingestion/wizard_base.html" %}
-{% load i18n wagtailadmin_tags %}
+{% load i18n l10n wagtailadmin_tags %}
 {% block titletag %}{% trans "New Push Feed — File & Variables" %}{% endblock %}
 
 {% block extra_css %}
@@ -81,6 +81,13 @@
                 {% trans "Yes — keep them" %}
             </label>
             <p class="w-field__help-text">{% trans "Untick to delete a forecast's maps once the time they show has passed." %}</p>
+        </div>
+
+        <div class="w-field__wrapper uwiz-field--lg" id="files-per-run-field"{% if not prefill_is_forecast %} hidden{% endif %}>
+            <label class="w-field__label" for="files_per_run">{% trans "Files per run" %}</label>
+            <input type="number" min="1" step="1" name="files_per_run" id="files_per_run" class="w-field__input"
+                   value="{{ prefill_files_per_run|unlocalize }}">
+            <p class="w-field__help-text">{% trans "How many files make up one model run." %}</p>
         </div>
 
         {% if show_filename_format %}
@@ -187,6 +194,9 @@ document.addEventListener('DOMContentLoaded', function () {
     function updateForecastWarning() {
         const isForecast = document.getElementById('is_forecast').checked;
         document.getElementById('retain-field').hidden = !isForecast;
+        document.getElementById('files-per-run-field').hidden = !isForecast;
+        // The browser checks this form, and would refuse a number nobody can see.
+        document.getElementById('files_per_run').disabled = !isForecast;
         if (!grWarning) return;
         const hasGrPrefix = GR_RE.test(currentFilename);
         const show = isForecast && !hasGrPrefix && !!currentFilename;

@@ -22,6 +22,7 @@ from django.utils.text import slugify
 from django.utils.translation import gettext as _
 
 from georiva.core import feed_permissions
+from georiva.core.unit_utils import units_offered_json
 from georiva.ingestion.push_feed_tabs import get_feed
 
 SESSION_KEY = "georiva_push_add_sample"
@@ -220,7 +221,7 @@ def push_feed_add_sample_collections(request, pk):
     new one, with its name, units, water flag and range; and wind speed or direction from two of
     the file's variables. Saving creates them all or none, and once: a second submission of the
     same variables adds nothing."""
-    from georiva.core.models import Collection, Unit
+    from georiva.core.models import Collection
     from georiva.ingestion.derived_variables import degree_unit
     from georiva.ingestion.models import PushFeed
     from georiva.ingestion.upload_wizard_views import (
@@ -308,7 +309,7 @@ def push_feed_add_sample_collections(request, pk):
                 ],
                 "existing": [{"id": c.pk, "name": c.name, "slug": c.slug} for c in feed.collections().order_by("name")],
                 "collection_base": f"{feed.catalog.name} Collection",
-                "units": list(Unit.objects.order_by("name").values("id", "name", "symbol")),
+                "units": units_offered_json(),
                 "prefill_collections": prefill["collections"],
                 "prefill_assignments": prefill["assignments"],
             },

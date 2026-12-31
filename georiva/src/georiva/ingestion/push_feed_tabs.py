@@ -7,6 +7,7 @@ from django.urls import reverse
 from django.utils.translation import gettext as _
 
 from georiva.core import feed_permissions
+from georiva.core.unit_utils import units_offered_json
 from georiva.ingestion import sender_version
 from georiva.organisations.access import get_org_object_or_404
 
@@ -127,7 +128,6 @@ def push_feed_settings_collections(request, pk):
     """A push feed's Collections step (ADR 0061 §2): the card every feed's collections share,
     each with the variables a file is read for and opening its own settings under the feed;
     and the variables it adds, worked out from two others."""
-    from georiva.core.models import Unit
     from georiva.core.views.feed_settings import COLLECTIONS, collection_url, settings_context
     from georiva.ingestion.derived_variables import degree_unit, primary_source_name, read_derived
     from georiva.ingestion.push_feed_views import _source_options
@@ -170,7 +170,7 @@ def push_feed_settings_collections(request, pk):
             "source_options": _source_options(feed),
             "collection_options": [{"id": c.pk, "name": c.name} for c in feed.filled_collections().order_by("name")],
             "degree_unit_id": degree_unit().pk,
-            "units": list(Unit.objects.order_by("name").values("id", "name", "symbol")),
+            "units": units_offered_json(),
         },
     )
 

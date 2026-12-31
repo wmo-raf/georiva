@@ -285,14 +285,6 @@ def upload_wizard_step2(request):
                 _("This catalog already has a push feed. A product that arrives in two shapes is two catalogs.")
             )
 
-        try:
-            files_per_run = int(request.POST.get("files_per_run") or 1)
-            if files_per_run < 1:
-                raise ValueError
-        except ValueError:
-            files_per_run = 1
-            errors.append(_("Files per run must be a whole number, 1 or more."))
-
         expected_hours = None
         raw_hours = request.POST.get("expected_interval_hours", "").strip()
         if raw_hours:
@@ -308,7 +300,6 @@ def upload_wizard_step2(request):
                 messages.error(request, e)
         else:
             session["feed_name"] = feed_name
-            session["files_per_run"] = files_per_run
             session["expected_interval_hours"] = expected_hours
             _save_session(request, session)
             return redirect("upload_wizard_step3")
@@ -559,6 +550,16 @@ def upload_wizard_step3(request):
             valid_time_format = "CONTENT"
 
         errors = []
+        # A forecast's alone: nothing else has runs to count the files of.
+        files_per_run = 1
+        if is_forecast:
+            try:
+                files_per_run = int(request.POST.get("files_per_run") or 1)
+                if files_per_run < 1:
+                    raise ValueError
+            except ValueError:
+                files_per_run = 1
+                errors.append(_("Files per run must be a whole number, 1 or more."))
         if not sample_filename or not variables_json_str:
             errors.append(_("Please upload a sample file first."))
         if show_fmt and valid_time_format not in dict(format_choices):
@@ -606,6 +607,7 @@ def upload_wizard_step3(request):
                     "prefill_format": valid_time_format,
                     "prefill_is_forecast": is_forecast,
                     "prefill_retain_past_forecasts": retain_past_forecasts,
+                    "prefill_files_per_run": files_per_run,
                     "sample_max_bytes": SAMPLE_MAX_BYTES,
                     "sample_too_big": _sample_too_big(),
                     **_wizard_chrome(3),
@@ -620,6 +622,7 @@ def upload_wizard_step3(request):
                 "valid_time_format": valid_time_format,
                 "is_forecast": is_forecast,
                 "retain_past_forecasts": retain_past_forecasts,
+                "files_per_run": files_per_run,
             }
         )
         _save_session(request, session)
@@ -650,6 +653,7 @@ def upload_wizard_step3(request):
             "prefill_format": prefill_format,
             "prefill_is_forecast": prefill_is_forecast,
             "prefill_retain_past_forecasts": prefill_retain_past_forecasts,
+            "prefill_files_per_run": session.get("files_per_run") or 1,
             "sample_max_bytes": SAMPLE_MAX_BYTES,
             "sample_too_big": _sample_too_big(),
             **_wizard_chrome(3),
@@ -860,7 +864,8 @@ def check_collection_setup(collections, assignments, scanned_variables, *, catal
 
 @adds_a_feed(_push_feed)
 def upload_wizard_step4(request):
-    from georiva.core.models import Collection, Unit
+    from georiva.core.models import Collection
+    from georiva.core.unit_utils import units_offered_json
 
     session = _session(request)
     if not session.get("selected_variable_names"):
@@ -871,7 +876,7 @@ def upload_wizard_step4(request):
 
     catalog_name = _catalog_name_from_session(request, session)
     collection_base_name = f"{catalog_name} Collection" if catalog_name else "Collection"
-    units = list(Unit.objects.order_by("name").values("id", "name", "symbol"))
+    units = units_offered_json()
 
     def _render(prefill_collections_json="[]", prefill_assignments_json="[]"):
         return render(

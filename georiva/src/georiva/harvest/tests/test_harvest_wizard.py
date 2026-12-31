@@ -1044,6 +1044,13 @@ class WizardChecksWhatIsChosenTests(WizardMixin, TestCase):
     def test_nothing_chosen_is_refused(self):
         self.assertIn("at least one", self.refused(use_0=None))
 
+    def test_an_image_is_shown_by_its_name_alone_while_it_is_unticked(self):
+        page = self.client.get(step(4))
+
+        self.assertContains(page, 'data-w-rules="{&quot;use_0&quot;: [&quot;on&quot;]}"', count=1)
+        # Hidden, a number the browser refuses must not stop the rest.
+        self.assertRegex(page.content.decode(), r'<form method="post"[^>]* novalidate')
+
     def test_an_image_needs_a_unit(self):
         self.assertIn("unit", self.refused(unit_0=""))
         self.assertIn("unit", self.refused(unit_0="999999"))

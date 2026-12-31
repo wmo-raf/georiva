@@ -1,5 +1,5 @@
 {% extends "georivaharvest/wizard_base.html" %}
-{% load i18n l10n wagtailadmin_tags %}
+{% load conditional_tags i18n l10n wagtailadmin_tags %}
 {% block titletag %}{% trans "Show data from an online catalog — Schedule and save" %}{% endblock %}
 {% block wizard_content %}
     <div class="hwiz-panel">
@@ -37,7 +37,7 @@
         </div>
     </div>
 
-    <form method="post" action="">
+    <form method="post" action=""{% watches_conditions %}>
         {% csrf_token %}
         {% include "georivaharvest/includes/wizard_page.html" %}
         <div class="w-field__wrapper hwiz-field">
@@ -59,7 +59,7 @@
             <input type="hidden" name="catalog_mode" value="create">
         {% endif %}
 
-        <div id="hwiz-create">
+        <div id="hwiz-create"{% shown_when "catalog_mode" "create" %}>
             <div class="w-field__wrapper hwiz-field">
                 <label class="w-field__label" for="new_catalog_name">{% trans "Catalog name" %} <sup>*</sup></label>
                 {% include "georivaharvest/includes/field_error.html" with field="new_catalog_name" error=name_errors.new_catalog_name only %}
@@ -73,13 +73,13 @@
                 {% include "georivaharvest/includes/field_error.html" with field="new_catalog_slug" error=name_errors.new_catalog_slug only %}
                 <input type="text" name="new_catalog_slug" id="new_catalog_slug" class="w-field__input"
                        maxlength="{{ name_limits.new_catalog_slug|unlocalize }}" {% if name_errors.new_catalog_slug %}aria-invalid="true" aria-describedby="new_catalog_slug-error"{% endif %}
-                       value="{{ form.new_catalog_slug }}" pattern="[a-z0-9\-]+">
+                       value="{{ form.new_catalog_slug }}" pattern="[a-z0-9\-]+"{% enabled_when "catalog_mode" "create" %}>
                 <p class="w-field__help-text">{% trans "Lowercase letters, digits and hyphens. It appears in web addresses and cannot be changed later." %}</p>
             </div>
         </div>
 
         {% if catalogs %}
-            <div id="hwiz-select">
+            <div id="hwiz-select"{% shown_when "catalog_mode" "select" %}>
                 <div class="w-field__wrapper hwiz-field">
                     <label class="w-field__label" for="catalog_id">{% trans "Existing catalog" %}</label>
                     <select name="catalog_id" id="catalog_id" class="w-field__input">
@@ -145,19 +145,6 @@
                     slug.value = this.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-/, '').slice(0, slug.maxLength).replace(/-$/, '');
                 });
             }
-
-            const mode = document.getElementById('catalog_mode');
-            if (!mode) return;
-            const create = document.getElementById('hwiz-create');
-            const select = document.getElementById('hwiz-select');
-
-            function toggle() {
-                if (create) create.hidden = mode.value !== 'create';
-                if (select) select.hidden = mode.value !== 'select';
-            }
-
-            mode.addEventListener('change', toggle);
-            toggle();
         });
     </script>
 {% endblock %}

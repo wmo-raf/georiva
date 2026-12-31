@@ -1,4 +1,4 @@
-{% load i18n l10n %}
+{% load conditional_tags i18n l10n %}
 {% comment %}
     The fields picker of an Upstream store (ADR 0044 §8, §11, §12), a whole form: confirm
     each place its data lives, pick which of its fields to show, and say how each appears.
@@ -14,7 +14,7 @@
 {% endcomment %}
 <form method="post" action="" id="hwiz-fields" data-read-url="{{ read_url }}"
       data-reading-label="{% trans 'Reading maps…' %}" data-reading-one="{% trans 'Reading one map…' %}"
-      data-failed="{% trans 'It could not be read just now: untick it and tick it again to try again.' %}">
+      data-failed="{% trans 'It could not be read just now: untick it and tick it again to try again.' %}"{% watches_conditions %}>
     {% csrf_token %}
     {# Its maps can be read only from the places allowed: those come first. #}
     <div class="hwiz-panel">

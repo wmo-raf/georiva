@@ -1,4 +1,5 @@
-{% load i18n %}
+{% load i18n static %}
+<script src="{% static 'core/js/unit_choices.js' %}"></script>
 <script>
 /**
  * The variable cards shared by the push-feed wizard (step 4) and the feed's Edit page.
@@ -83,7 +84,7 @@ window.GrVariableCards = (function () {
                 esc(T.createUnit) + ' &quot;' + esc(createSymbol) + '&quot;</option>';
         }
         cfg.units.forEach(function (u) {
-            html += '<option value="' + u.id + '"' + (selectedId === u.id ? ' selected' : '') + '>' +
+            html += '<option value="' + u.id + '" data-kind="' + esc(u.kind) + '"' + (selectedId === u.id ? ' selected' : '') + '>' +
                 esc(u.name) + ' (' + esc(u.symbol) + ')</option>';
         });
         return html;
@@ -107,6 +108,12 @@ window.GrVariableCards = (function () {
         const sel = card.querySelector('.gr-vc-in-select');
         if (sel && !sel.hidden && sel.value) return unitSymbol(parseInt(sel.value));
         return card.dataset.incomingSymbol || '';
+    }
+
+    /** The output units on offer: those the incoming unit converts to. Unknown, or no unit of ours: every one. **/
+    function narrowOutput(card) {
+        const incoming = cfg.units.find(function (u) { return u.id === unitIdBySymbol(incomingSymbol(card)); });
+        GeoRivaUnitChoices.narrow(card.querySelector('.gr-vc-out'), incoming ? incoming.kind : '');
     }
 
     function showNote(card, text, isError) {
@@ -232,6 +239,8 @@ window.GrVariableCards = (function () {
 
     function wire(card, row) {
         card.querySelector('.gr-vc-out').addEventListener('change', function () { onOutputChange(card); });
+        // As it is opened: the incoming unit may have been set since.
+        card.querySelector('.gr-vc-out').addEventListener('focusin', function () { narrowOutput(card); });
         card.querySelector('.gr-vc-min').addEventListener('input', function () { refreshState(card); });
         card.querySelector('.gr-vc-max').addEventListener('input', function () { refreshState(card); });
 
@@ -381,6 +390,19 @@ window.GrVariableCards = (function () {
         if (pre.u_source) uEl.value = pre.u_source;
         if (pre.v_source) vEl.value = pre.v_source;
 
+        // V is another variable than U, in the same unit where both are known. What is picked stays.
+        function narrowV() {
+            const u = opts.sourceOptions.find(function (o) { return o.name === uEl.value; });
+            Array.from(vEl.options).forEach(function (option) {
+                const v = opts.sourceOptions.find(function (o) { return o.name === option.value; });
+                const apart = !!(u && v && u.symbol && v.symbol && !u.assumed && !v.assumed) &&
+                    u.symbol.toLowerCase() !== v.symbol.toLowerCase();
+                const unfit = !!(u && v) && (v === u || apart) && !option.selected;
+                option.hidden = unfit;
+                option.disabled = unfit;
+            });
+        }
+
         function syncOther(sel) {
             const other = card.querySelector('.' + (sel === uEl ? 'gr-vc-u' : 'gr-vc-v') + '-other');
             if (other) other.hidden = sel.value !== '__other__';
@@ -447,6 +469,7 @@ window.GrVariableCards = (function () {
 
         transformEl.addEventListener('change', syncTransform);
         uEl.addEventListener('change', function () { syncOther(uEl); syncIncoming(); });
+        vEl.addEventListener('focusin', narrowV);
         vEl.addEventListener('change', function () { syncOther(vEl); syncIncoming(); });
         card.querySelector('.gr-vc-remove').addEventListener('click', function () { card.remove(); });
 

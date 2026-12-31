@@ -1,8 +1,8 @@
 {% extends "georivaingestion/wizard_base.html" %}
-{% load i18n wagtailadmin_tags %}
+{% load conditional_tags i18n wagtailadmin_tags %}
 {% block titletag %}{% trans "New Push Feed — Catalog" %}{% endblock %}
 {% block wizard_content %}
-<form method="post" action="">
+<form method="post" action=""{% watches_conditions %}>
     {% csrf_token %}
 
     {% if all_catalogs %}
@@ -17,7 +17,7 @@
         <input type="hidden" name="catalog_mode" value="create">
     {% endif %}
 
-    <div id="section-create">
+    <div id="section-create"{% shown_when "catalog_mode" "create" %}>
         <div class="w-field__wrapper uwiz-field">
             <label class="w-field__label" for="new_catalog_name">{% trans "Name" %} <sup>*</sup></label>
             <input type="text" name="new_catalog_name" id="new_catalog_name" class="w-field__input"
@@ -26,7 +26,7 @@
         <div class="w-field__wrapper uwiz-field">
             <label class="w-field__label" for="new_catalog_slug">{% trans "Slug" %} <sup>*</sup></label>
             <input type="text" name="new_catalog_slug" id="new_catalog_slug" class="w-field__input"
-                   value="{{ session.new_catalog_slug|default:'' }}" pattern="[a-z0-9\-]+">
+                   value="{{ session.new_catalog_slug|default:'' }}" pattern="[a-z0-9\-]+"{% enabled_when "catalog_mode" "create" %}>
             <p class="w-field__help-text">{% trans "Lowercase letters, digits, and hyphens. Type one if the name has no Latin letters. Cannot be changed after data is ingested." %}</p>
         </div>
         <div class="w-field__wrapper uwiz-field">
@@ -46,7 +46,7 @@
     </div>
 
     {% if all_catalogs %}
-    <div id="section-select" class="uwiz-hidden">
+    <div id="section-select"{% shown_when "catalog_mode" "select" %}>
         <div class="w-field__wrapper uwiz-field">
             <label class="w-field__label" for="catalog_id">{% trans "Catalog" %}</label>
             <select name="catalog_id" id="catalog_id" class="w-field__input">
@@ -79,18 +79,6 @@ document.addEventListener('DOMContentLoaded', function () {
             slugInput.value = this.value.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
         });
     }
-
-    const modeSelect = document.getElementById('catalog_mode');
-    if (!modeSelect) return;
-    const sCreate = document.getElementById('section-create');
-    const sSelect = document.getElementById('section-select');
-    function toggle() {
-        const v = modeSelect.value;
-        if (sCreate) sCreate.style.display = v === 'create' ? '' : 'none';
-        if (sSelect) sSelect.style.display = v === 'select' ? '' : 'none';
-    }
-    modeSelect.addEventListener('change', toggle);
-    toggle();
 });
 </script>
 {% endblock %}

@@ -107,6 +107,14 @@ class UploadPageRenderTests(TestCase):
         response = self.client.get(PAGE_URL.format(config.pk))
         self.assertContains(response, "Model run time")
 
+    def test_only_a_time_that_is_used_is_asked(self):
+        """A GRIB says its own valid time: one typed for a feed that is no forecast would go nowhere."""
+        _, _, config, _ = _grib_setup()
+        self.assertContains(self.client.get(PAGE_URL.format(config.pk)), 'id="shared-time-input"')
+
+        type(config).objects.filter(pk=config.pk).update(is_forecast=False)
+        self.assertNotContains(self.client.get(PAGE_URL.format(config.pk)), 'id="shared-time-input"')
+
     def test_unknown_config_returns_404(self):
         self.assertEqual(self.client.get(PAGE_URL.format(99999)).status_code, 404)
 

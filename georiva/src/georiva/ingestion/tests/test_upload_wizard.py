@@ -195,28 +195,23 @@ class Step2ConfigNameTests(TestCase):
         self.assertRedirects(response, STEP3_URL, fetch_redirect_response=False)
         self.assertEqual(self.client.session[SESSION_KEY]["feed_name"], "Surface variables")
 
-    def test_step2_stores_files_per_run_and_expected_interval(self):
-        self.client.post(
-            STEP2_URL,
-            {"feed_name": "WRF", "files_per_run": "4", "expected_interval_hours": "6"},
-        )
+    def test_step2_stores_the_expected_interval(self):
+        self.client.post(STEP2_URL, {"feed_name": "WRF", "expected_interval_hours": "6"})
         stored = self.client.session[SESSION_KEY]
-        self.assertEqual(stored["files_per_run"], 4)
         self.assertEqual(stored["expected_interval_hours"], 6.0)
 
     @override_settings(GEORIVA_ADMIN_LANGUAGE="fr")
     def test_step2_shows_the_interval_again_in_a_language_with_decimal_commas(self):
         """A number input takes 1.5 only, and shows nothing for 1,5."""
-        self.client.post(STEP2_URL, {"feed_name": "WRF", "files_per_run": "4", "expected_interval_hours": "1.5"})
+        self.client.post(STEP2_URL, {"feed_name": "WRF", "expected_interval_hours": "1.5"})
         self.assertContains(self.client.get(STEP2_URL), 'value="1.5"')
 
     def test_step2_interval_may_be_left_empty(self):
-        self.client.post(STEP2_URL, {"feed_name": "WRF", "files_per_run": "1", "expected_interval_hours": ""})
+        self.client.post(STEP2_URL, {"feed_name": "WRF", "expected_interval_hours": ""})
         self.assertIsNone(self.client.session[SESSION_KEY]["expected_interval_hours"])
 
-    def test_step2_rejects_zero_files_per_run_and_non_positive_interval(self):
+    def test_step2_rejects_a_non_positive_interval(self):
         for data in (
-            {"feed_name": "WRF", "files_per_run": "0"},
             {"feed_name": "WRF", "expected_interval_hours": "0"},
             {"feed_name": "WRF", "expected_interval_hours": "nan"},
         ):

@@ -194,7 +194,8 @@ def push_feed_upload(request, pk):
             "affected_collections": affected_collections,
             "accept_extensions": _CATALOG_FORMAT_ACCEPT.get(file_format, ""),
             "time_label": _("Model run time") if config.is_forecast else _("Observation date"),
-            "time_required": config.is_forecast or _named_for_its_time(config.catalog),
+            # Any other file says its own time, and one typed here would go nowhere.
+            "asks_time": config.is_forecast or _named_for_its_time(config.catalog),
         },
     )
 
