@@ -2,6 +2,9 @@
 slot, or a collection for each value — changed or taken away on the Steps page of Settings and of the
 wizard. Publishing then runs the units added and retracts those removed, and rebuilds no other."""
 
+import json
+
+from bs4 import BeautifulSoup
 from django.urls import reverse
 
 from georiva.geoprocessing import slots
@@ -162,13 +165,20 @@ class SettingsVariantTests(VariantTestCase):
         self.assertEqual(response.status_code, 200)
         product.refresh_from_db()
         self.assertEqual(product.variants, {})
+        # Unfolded, so that what is wrong is seen.
+        soup = BeautifulSoup(response.content, "html.parser")
+        variants = soup.select_one("#step-aggregate_period .gr-product-step__variants")
+        self.assertTrue(variants.has_attr("open"))
+        self.assertIn("is not one of the values this step takes", variants.get_text())
 
     def test_the_one_value_and_the_several_are_tied_for_the_page_to_show_one(self):
         product = self.normal()
         soup = self.soup(self.url(product))
         choice = soup.select_one('select[name="normal__slot__variant"]')
-        self.assertEqual(choice["data-gr-variant-of"], "normal__slot")
-        self.assertEqual(soup.select_one('select[name="normal__slot"]')["data-gr-single-of"], "normal__slot")
+        self.assertIsNotNone(choice)
+        for field, shown_for in (("normal__slot", [""]), ("normal__slot__values", ["items", "collections"])):
+            wrapper = soup.select_one(f'select[name="{field}"]').find_parent(class_="w-field__wrapper")
+            self.assertEqual(json.loads(wrapper["data-w-rules"]), {"normal__slot__variant": shown_for})
         self.assertIn("Make several values", soup.select_one("#step-normal .gr-product-step__variants summary").text)
 
     def test_a_variants_values_are_said_in_words(self):

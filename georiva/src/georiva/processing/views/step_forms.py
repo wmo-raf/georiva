@@ -34,6 +34,7 @@ from django.forms.utils import ErrorDict
 from django.utils.translation import gettext as _
 from django.utils.translation import gettext_lazy
 
+from georiva.core.conditional_fields import ConditionalFieldsMixin
 from georiva.geoprocessing import slots
 from georiva.geoprocessing.temporal import SEASONS
 from georiva.processing.products import level_styles
@@ -76,6 +77,10 @@ class Asker:
 
     def fields(self, current) -> dict:
         raise NotImplementedError
+
+    def conditions(self) -> dict:
+        """What each of its fields is asked for, where it is not always (``ConditionalFieldsMixin``)."""
+        return {}
 
     def value(self, cleaned: dict, form):
         return cleaned.get(self.key)
@@ -175,9 +180,12 @@ class SeasonAsker(Asker):
                 label=_("Months, by number"),
                 required=False,
                 initial=months,
-                help_text=_("When you choose “These months”: 10, 11, 12 is October to December."),
+                help_text=_("10, 11, 12 is October to December."),
             ),
         }
+
+    def conditions(self):
+        return {f"{self.key}__months": {self.key: [MONTHS]}}
 
     def value(self, cleaned, form):
         chosen = cleaned.get(self.key) or "annual"
@@ -299,6 +307,10 @@ class YearsAsker(Asker):
         )
         return found
 
+    def conditions(self):
+        # With no choice but these years, there is no field to follow, and the two always show.
+        return {f"{self.key}__from": {self.key: [YEARS]}, f"{self.key}__to": {self.key: [YEARS]}}
+
     def value(self, cleaned, form):
         chosen = cleaned.get(self.key) or YEARS
         if chosen == GIVEN:
@@ -393,7 +405,6 @@ class VariantAsker:
                 choices=choices,
                 required=False,
                 initial=becomes or "",
-                widget=forms.Select(attrs={"data-gr-variant-of": self.key}),
             )
         }
         values = values if isinstance(values, list) else []
@@ -525,7 +536,7 @@ def _free(name: str, node_id: str, taken: set) -> str:
     return f"{node_id}_{name}_{n}"
 
 
-class StepsForm(forms.Form):
+class StepsForm(ConditionalFieldsMixin, forms.Form):
     """The values every step takes; ``fields_of(node_id)`` are one step's.
 
     ``own_values`` asks a step's own arguments too: the list is being built. Without
@@ -559,6 +570,7 @@ class StepsForm(forms.Form):
         taken = workflow.parameters_named(workflow.nodes(graph)) | set(self.arguments) | set(step_list.GIVEN_PARAMETERS)
         self.asked: dict[str, Asked] = {}
         self._names: dict[str, list[str]] = {}
+        self.conditions = {}
         self.by_node: dict[str, list[str]] = {}
         #: Each step's variant fields, by step: drawn apart from its values, folded away until used.
         self.variant_by_node: dict[str, list[str]] = {}
@@ -642,15 +654,21 @@ class StepsForm(forms.Form):
                     context=context,
                 )
                 made = asker.fields(current)
+                self.conditions |= asker.conditions()
                 if name in entry.help_texts:
                     next(iter(made.values())).help_text = entry.help_texts[name]
                 varying = None
                 if kind in VARYING and name in may_vary:
                     varying = VariantAsker(key, kind, parameter.get("schema"), context.get("slot_resolutions"))
                     becomes = self.variants.get(parameter_name, "") if parameter_name else ""
-                    for single in made.values():
-                        # Shown only while "One value" is chosen (products.js).
-                        single.widget.attrs["data-gr-single-of"] = key
+                    from georiva.processing import products
+
+                    # Either the one value or the several, never both.
+                    for single in made:
+                        self.conditions[single] = {**self.conditions.get(single, {}), f"{key}{VARIANT}": [""]}
+                    self.conditions[f"{key}{VALUES}"] = {
+                        f"{key}{VARIANT}": [products.VARIANT_ITEMS, products.VARIANT_COLLECTIONS]
+                    }
                     made.update(varying.fields(becomes, self.arguments.get(parameter_name) if becomes else None))
                     if self.is_bound and self.data.get(self.add_prefix(f"{key}{VARIANT}")):
                         # Several values: the one value is not needed.
@@ -689,8 +707,14 @@ class StepsForm(forms.Form):
         return [self[name] for name in self.variant_by_node.get(node_id, [])]
 
     def varies(self, node_id: str) -> bool:
-        """Whether a value of the step is a variant: its variant fields are shown unfolded."""
-        return bool(self.variant_values(node_id))
+        """Whether a value of the step is a variant, or was just posted as one: its variant fields are shown
+        unfolded, so that what is wrong with them is seen."""
+        posted = self.is_bound and any(
+            self[f"{key}{VARIANT}"].value()
+            for key, asked in self.asked.items()
+            if asked.node_id == node_id and asked.variant is not None
+        )
+        return bool(posted or self.variant_values(node_id))
 
     def variant_values(self, node_id: str) -> list:
         """The values of each of the step's variants, as the product has them: what its card says it makes."""

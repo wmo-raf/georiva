@@ -2,6 +2,8 @@
 empty list in the wizard, a product's steps changed on its Settings, what does not fit said in words, a graph
 that is not a list read-only, and its JSON behind its own permission."""
 
+import json
+
 from django.contrib.messages import get_messages
 from django.core.exceptions import ValidationError
 from django.urls import reverse
@@ -167,6 +169,35 @@ class SettingsStepsTests(AdminTestCase):
         self.assertRedirects(response, f"{add}?lane=&at=1", fetch_redirect_response=False)
         # Save still refuses the wrong value.
         self.assertContains(self.client.post(self.url, {**wrong, "action": "save"}), "Write months by number, 1 to 12")
+
+    def test_what_is_wrong_with_a_field_out_of_sight_stops_nothing(self):
+        saved = self.client.post(self.url, {"season": "DJF", "season__months": "13", "action": "save"})
+        self.assertEqual(saved.status_code, 302)
+
+        self.made.refresh_from_db()
+        self.assertEqual(products.edited(self.made).arguments["season"], "DJF")
+
+    def test_months_are_asked_when_these_months_is_chosen(self):
+        wrapper = self.soup(self.url).select_one('input[name="season__months"]').find_parent(class_="w-field__wrapper")
+        self.assertEqual(json.loads(wrapper["data-w-rules"]), {"season": ["months"]})
+
+    def test_a_save_that_changes_nothing_rebuilds_nothing(self):
+        """Whatever is left in the fields out of sight."""
+        products.publish(self.made)
+        self.made.refresh_from_db()
+        digest = workflow.digest(self.made.graph, self.made.arguments)
+        form = self.soup(self.url).select_one("form.gr-product-builder")
+        posted = {field["name"]: field.get("value", "") for field in form.select("input[name]")}
+        for select in form.select("select[name]"):
+            chosen = select.select_one("option[selected]") or select.select_one("option")
+            posted[select["name"]] = "" if select.has_attr("multiple") else chosen["value"]
+        posted |= {name: "5" for name in posted if name.endswith(("__months", "__from", "__to", "__values"))}
+
+        self.client.post(self.url, {**posted, "action": "save"})
+
+        self.made.refresh_from_db()
+        self.assertFalse(products.has_draft(self.made))
+        self.assertEqual(workflow.digest(self.made.graph, self.made.arguments), digest)
 
     def test_a_published_products_steps_change_in_its_draft(self):
         products.publish(self.made)

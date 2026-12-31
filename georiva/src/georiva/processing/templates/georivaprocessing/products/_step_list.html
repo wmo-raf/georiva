@@ -1,4 +1,4 @@
-{% load i18n wagtailadmin_tags %}
+{% load conditional_tags i18n wagtailadmin_tags %}
 {% comment %}
     A workflow being built as a list of step cards (ADR 0066 §24): each step's number, its
     process in words and what it is for, what does not fit about it, what it does that may not be
@@ -60,13 +60,13 @@
             {% endif %}
             {% if step.fields %}
                 <div class="gr-product-step__fields">
-                    {% for field in step.fields %}{% formattedfield field %}{% endfor %}
+                    {% for field in step.fields %}{% conditionalfield field %}{% endfor %}
                 </div>
             {% endif %}
             {% if step.variant_fields %}
                 <details class="gr-product-step__variants"{% if step.varies %} open{% endif %}>
                     <summary>{% if step.varies %}{% trans "Several values, each its own output" %}{% if step.variant_text %}: {{ step.variant_text }}{% endif %}{% else %}{% trans "Make several values, each its own output" %}{% endif %}</summary>
-                    {% for field in step.variant_fields %}{% formattedfield field %}{% endfor %}
+                    {% for field in step.variant_fields %}{% conditionalfield field %}{% endfor %}
                 </details>
             {% endif %}
             {% if step.combines %}
