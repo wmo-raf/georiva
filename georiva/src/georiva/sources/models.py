@@ -18,6 +18,7 @@ from polymorphic.models import PolymorphicModel
 from wagtail.admin.forms import WagtailAdminModelForm
 from wagtail.admin.panels import FieldPanel
 
+from georiva.core.secret_fields import SecretFieldsMixin
 from georiva.events.models import DomainEvent
 from georiva.events.recording import record
 
@@ -36,8 +37,10 @@ def last_ran_before(began) -> Q:
     return Q(last_run_at__isnull=True) | Q(last_run_at__lt=began)
 
 
-class DataFeedForm(WagtailAdminModelForm):
-    """Requires a catalog, which the database still allows to be null.
+class DataFeedForm(SecretFieldsMixin, WagtailAdminModelForm):
+    """A pull feed's own fields. A plugin's key or password, asked with a ``PasswordInput``, is never shown again.
+
+    Requires a catalog, which the database still allows to be null.
 
     The column stays nullable because the wizard creates the catalog and the feed
     in one transaction and older rows predate the link. On the raw admin form,

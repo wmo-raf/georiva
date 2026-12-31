@@ -73,6 +73,7 @@ georiva/src/georiva/          # Main Django application
 │   ├── style_catalogue/      # Bundled style-template catalogues (earthkit-plots, Magics; ADR 0050)
 │   ├── conditional_fields.py # A field shown only for what another holds: `ConditionalFieldsMixin`, `ShownWhen`; the rules
 │   │                         #   are "Conditional fields" in `.claude/docs/ui_patterns.md`
+│   ├── secret_fields.py      # `SecretFieldsMixin`: a form's `PasswordInput` fields never send a saved key back to the page
 │   ├── boundaries.py         # What a catalog's data is cut to (`boundary_to_clip_to`), and catalogs kept clipped when
 │   │                         #   boundaries are loaded again or deleted (`Catalog.lost_boundary`, ADR 0038)
 │   ├── web_apps.py           # Plugin page routes: `WebApp`, mounts, app links (ADR 0039/0063)
